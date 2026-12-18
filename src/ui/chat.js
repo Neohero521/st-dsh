@@ -697,11 +697,13 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 <div class="stdsh-cmd-popup" id="stdsh-cmd-popup" hidden></div>
                 <div class="stdsh-composer-card">
                     <textarea id="stdsh-chat-input" class="stdsh-chat-input" rows="1"
-                        placeholder="给 ST DSH 发消息…  Enter 发送 / Shift+Enter 换行，输入 / 查看命令" aria-label="对话输入"></textarea>
+                        placeholder="发消息…  Enter 发送 / Shift+Enter 换行" aria-label="对话输入"></textarea>
                     <div class="stdsh-composer-row">
                         <div class="stdsh-composer-tools">
                             <button type="button" class="stdsh-composer-tool" id="stdsh-chat-command" title="斜杠命令" aria-label="斜杠命令">/</button>
-                            <button type="button" class="stdsh-composer-tool" id="stdsh-chat-tools" title="查看可用工具" aria-label="查看可用工具">🧰</button>
+                            <button type="button" class="stdsh-composer-tool" id="stdsh-chat-tools" title="查看可用工具" aria-label="查看可用工具">
+                                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-2.4 2.6-2.6z"/></svg>
+                            </button>
                         </div>
                         <div class="stdsh-composer-actions">
                             <button type="button" class="stdsh-btn stdsh-composer-stop" id="stdsh-chat-abort" title="停止生成" aria-label="停止生成" hidden disabled>■</button>
@@ -794,10 +796,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 send();
             }
         });
-        // 自适应高度 + 命令补全触发
-        inputEl.addEventListener('input', () => {
+        // 自适应高度（placeholder 换行 / 多行输入都能撑开，避免初始高度不足被裁切）
+        const autoGrowInput = () => {
+            if (!inputEl) return;
             inputEl.style.height = 'auto';
             inputEl.style.height = `${Math.min(inputEl.scrollHeight, 120)}px`;
+        };
+        inputEl.addEventListener('input', () => {
+            autoGrowInput();
             const value = inputEl.value;
             if (value.startsWith('/') && !/\s/.test(value.slice(1))) {
                 showCommandPopup(value);
@@ -809,6 +815,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             // 延迟隐藏，给 mousedown 选中留时间（mousedown 已 preventDefault，实际不会失焦，这里兜底）
             setTimeout(() => { if (cmdPopupEl && !cmdPopupEl.matches(':hover')) hideCommandPopup(); }, 150);
         });
+
+        // 移动端窄屏使用更短 placeholder，避免两行被裁；挂载后先自适应一次高度
+        try {
+            if (window.matchMedia && window.matchMedia('(max-width: 600px)').matches) {
+                inputEl.placeholder = '发消息…  Enter 发送';
+            }
+        } catch { /* matchMedia 不可用时沿用默认文案 */ }
+        autoGrowInput();
 
         bindEvents();
         refreshSessionList();

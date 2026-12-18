@@ -1077,6 +1077,7 @@ body.stdsh-lock {
 @media (min-width: 601px) {
     .stdsh-panel {
         width: min(430px, calc(100vw - 24px));
+        height: min(680px, calc(100vh - 100px));
         max-height: min(84vh, 780px);
         border-radius: var(--stdsh-radius-panel);
     }
@@ -1469,6 +1470,8 @@ body.stdsh-lock {
     gap: 0;
 }
 .stdsh-composer-card {
+    display: flex;
+    flex-direction: column;
     background: var(--stdsh-surface);
     border: 1px solid var(--stdsh-border);
     border-radius: 18px;
@@ -1481,12 +1484,13 @@ body.stdsh-lock {
     box-shadow: 0 0 0 3px rgba(65, 118, 230, 0.14), 0 10px 30px rgba(0, 0, 0, 0.35);
 }
 .stdsh-chat-input {
+    flex: 0 0 auto;
     width: 100%;
     background: transparent;
     border: none;
     border-radius: 0;
-    padding: 4px 2px;
-    min-height: 36px;
+    padding: 6px 2px;
+    min-height: 40px;
     max-height: 120px;
     font-size: 14px;
     line-height: 1.55;
@@ -1496,11 +1500,12 @@ body.stdsh-lock {
 .stdsh-chat-input:focus { border: none; outline: none; }
 .stdsh-chat-input::placeholder { color: var(--stdsh-text-3); }
 .stdsh-composer-row {
+    flex: 0 0 auto;
     display: flex;
     align-items: flex-end;
     justify-content: space-between;
     gap: 8px;
-    margin-top: 3px;
+    margin-top: 4px;
 }
 .stdsh-composer-tools { display: flex; align-items: center; gap: 4px; }
 .stdsh-composer-tool {
@@ -1636,14 +1641,14 @@ body.stdsh-lock {
 
 /* ---------- v0.7.0 移动竖屏精修（保留旧 bottom-sheet 几何契约） ---------- */
 @media (max-width: 600px) and (orientation: portrait) {
-    .stdsh-panel { max-height: 94dvh; }
+    .stdsh-panel { height: 96dvh; max-height: 96dvh; }
     .stdsh-chat-scroll { padding: 12px 12px 8px; gap: 12px; }
     .stdsh-msg-assistant::before { width: 26px; height: 26px; margin-right: 8px; border-radius: 8px; }
     .stdsh-msg-assistant .stdsh-bubble { font-size: 14px; }
     .stdsh-msg-actions { margin-left: 34px; }
     .stdsh-composer { padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); }
     .stdsh-composer-card { border-radius: 16px; padding: 7px 8px 7px 11px; }
-    .stdsh-chat-input { font-size: 16px; min-height: 38px; }
+    .stdsh-chat-input { font-size: 16px; min-height: 42px; padding: 7px 2px; }
     .stdsh-composer .stdsh-composer-actions .stdsh-btn { width: 42px; height: 42px; min-height: 42px; }
     .stdsh-composer-tool { width: 36px; height: 36px; }
     .stdsh-hero { padding: 24px 16px; gap: 9px; }

@@ -170,7 +170,7 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.7.0'",
+        "VERSION = '0.7.1'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
@@ -221,4 +221,14 @@ test('v0.6.0 流式打字机：chat.js 订阅 AGENT_STREAM 并维护临时气泡
     assert.ok(css.includes('.stdsh-stream-cursor'), 'CSS 应包含流式光标');
     assert.ok(/@keyframes\s+stdsh-stream-blink/.test(css), 'CSS 应包含光标闪烁关键帧');
     assert.ok(css.includes('prefers-reduced-motion'), '应尊重减少动态偏好');
+});
+
+test('v0.7.1 composer 初始高度自适应、移动端短 placeholder 与竖屏近全屏防回归', () => {
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    assert.ok(chat.includes('autoGrowInput'), '应抽取 autoGrowInput 并在挂载时调用，避免 placeholder 裁切');
+    assert.ok(/matchMedia\('\(max-width: 600px\)'\)/.test(chat), '应按视口缩短移动端 placeholder');
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    assert.ok(/\.stdsh-composer-card\s*\{[^}]*display:\s*flex/.test(css), 'composer 卡片应为 flex 列布局');
+    const portraitBlock = lastMediaBlock('(max-width: 600px) and (orientation: portrait)');
+    assert.ok(/\.stdsh-panel\s*\{[^}]*height:\s*96dvh/.test(portraitBlock), '竖屏面板应接近全屏 96dvh');
 });

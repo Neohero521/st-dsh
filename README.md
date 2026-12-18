@@ -1,6 +1,6 @@
 # ST DSH · 酒馆内的 dsh
 
-SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.7.0**：在既有内核（Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝、工具审批、会话持久化）之上，持续打磨**酒馆内 dsh 风格对话工作台**——v0.7.0 前端高保真复刻官方 dsh web 观感：deepseek 蓝 + neutral-bluish 深色设计令牌、助手全宽安全 Markdown 排版（代码块/标题/列表/引用/链接）与一键复制、dsh 风格 Hero 空状态（示例快捷指令）、卡片式 Composer（自适应输入 + 圆形发送/停止键 + 快捷工具钮）、菜单表面化的工具卡/Todo/命令浮层，并强化移动端竖屏（100dvh 贴底、安全区、16px 输入防缩放、42px 触控目标）；此前已具备消息流 / 输入发送 / 中止 / 工具调用卡片 / 审批卡片 / 会话列表与 localStorage 持久化恢复、**dsh 风格 Todo 任务清单**（`todo_write` 整体快照 + 实时面板 + 勾选/进度）、**斜杠命令系统**（`/help /new /clear /todo /tools /approve /model /abort /compact`，中英文别名 + 输入补全）、**开箱内置工具**（`calculator` 安全求值、`datetime`）与**流式打字机**（`agent/assistant-stream` 瞬态帧 + 临时气泡光标，最终消息持久落盘），零服务端改动；移动端竖屏 bottom-sheet 全量适配。
+SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.7.1**：在既有内核（Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝、工具审批、会话持久化）之上，持续打磨**酒馆内 dsh 风格对话工作台**——v0.7.0 前端高保真复刻官方 dsh web 观感：deepseek 蓝 + neutral-bluish 深色设计令牌、助手全宽安全 Markdown 排版（代码块/标题/列表/引用/链接）与一键复制、dsh 风格 Hero 空状态（示例快捷指令）、卡片式 Composer（自适应输入 + 圆形发送/停止键 + 快捷工具钮）、菜单表面化的工具卡/Todo/命令浮层，并强化移动端竖屏（贴底、安全区、16px 输入防缩放、42px 触控目标）；v0.7.1 修复真机复验发现的 Composer 初始 placeholder 换行裁切（挂载即自适应高度 + 移动端短文案）、竖屏面板提升至 96dvh、桌面面板固定舒适高度、工具钮换线性 SVG；此前已具备消息流 / 输入发送 / 中止 / 工具调用卡片 / 审批卡片 / 会话列表与 localStorage 持久化恢复、**dsh 风格 Todo 任务清单**（`todo_write` 整体快照 + 实时面板 + 勾选/进度）、**斜杠命令系统**（`/help /new /clear /todo /tools /approve /model /abort /compact`，中英文别名 + 输入补全）、**开箱内置工具**（`calculator` 安全求值、`datetime`）与**流式打字机**（`agent/assistant-stream` 瞬态帧 + 临时气泡光标，最终消息持久落盘），零服务端改动；移动端竖屏 bottom-sheet 全量适配。
 
 > 架构、命名与事件语义参考 deepseek-ai/deepseek-harness（MIT License, Copyright (c) 2026 DeepSeek）。本扩展是面向浏览器运行时的**语义级精简移植**，不是 dsh TypeScript + Cordis + Node monorepo 的逐文件复制；对应关系见 [NOTICE.md](./NOTICE.md)。
 
@@ -161,7 +161,7 @@ st-dsh/
 npm test
 ```
 
-当前 **124 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、对话工作台发送/Markdown/复制/Hero/审批/Todo/命令/会话恢复、离线自检、真实生成、中止与移动端布局。
+当前 **125 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、对话工作台发送/Markdown/复制/Hero/审批/Todo/命令/会话恢复、离线自检、真实生成、中止与移动端布局。
 
 ## 路线图
 
@@ -184,6 +184,7 @@ npm test
 
 ## 更新日志
 
+- **v0.7.1**：v0.7.0 Windows 真机双视口（390×844 移动 + 1280×800 桌面）复验后的视觉 polish。①修复卡片式 Composer 在空会话时长 placeholder 换行被 textarea 固定高度裁切、与底部工具行拥挤的问题：抽取 `autoGrowInput()`，挂载后与每次输入都按 `scrollHeight` 自适应（上限 120px），移动端按视口改用短 placeholder「发消息… Enter 发送」，textarea 初始 min-height 提升至 40/42px 并让 composer-card 采用 flex 列布局。②移动竖屏面板由 90dvh 提升到 96dvh，更接近 dsh 移动端全屏对话；桌面面板固定 `height: min(680px, calc(100vh - 100px))`，Hero 居中、Composer 贴底。③Composer 左侧工具钮由彩色 emoji 换成与 dsh 一致的线性 SVG（扳手）。新增 1 个 composer 自适应/竖屏高度防回归测试（累计 125 个）。
 - **v0.7.0**：前端高保真复刻官方 dsh web 观感与移动端竖屏体验。①新增 `src/ui/markdown.js` 安全轻量 Markdown 渲染器（先 HTML 转义，再支持围栏代码块/行内代码/标题/粗斜体/无序有序列表/引用/分割线/段落，链接仅放行 http/https/mailto/相对路径，拒绝 `javascript:`/`data:` 协议），助手正式气泡由纯文本升级为 Markdown 排版并新增「复制」操作按钮（clipboard API + execCommand 降级）；流式期间仍用 textContent 避免半截标签闪烁，END 后正式气泡渲染完整 Markdown。②空状态升级为 dsh 风格 Hero（品牌 SVG 标识 + 渐变标题 + 副标题 + 三个可点击示例 chips，点击直接发送）。③Composer 卡片化：输入区包入 elevated 圆角卡片（focus-within 蓝色光环），底部工具行左侧 `/` 与 🧰 快捷钮、右侧 34–42px 圆形发送键（蓝色渐变箭头）/停止键（运行中替换发送），保留 `#stdsh-chat-input/#stdsh-chat-send/#stdsh-chat-abort/.stdsh-composer-actions` 既有 id 与契约。④`style.css` 追加 v0.7.0 覆盖段：dsh neutral-bluish 深色令牌 + deepseek 业务蓝、助手全宽无气泡排版 + 品牌头像块、用户蓝色右气泡、工具卡/Todo/命令浮层菜单表面（backdrop-blur + 面板阴影 + 状态胶囊）、细滚动条与焦点环；移动竖屏强化 94dvh 面板、16px 输入防 iOS 缩放、42px 圆形触控键、安全区与 Hero chips 触控目标，横屏小高度压缩 composer，超窄屏 chips 纵向铺满。新增 15 个 Markdown 安全/语法测试（累计 124 个），移动防回归静态测试同步升级到 0.7.0。
 - **v0.6.0**：对齐官方 dsh 的流式生成体感。①`src/dsh/llm.js` 新增 `ctx.llm.stream(request, {onChunk})`：优先调用适配器可选的 `completeStream`（async generator，yield `{delta,text}`），未实现时回退 `complete` 并按 24 字符切片回调；注册校验放宽为 `complete`/`completeStream` 至少其一，支持纯流式适配器。②`src/dsh/agent-loop.js` 每个 step 在模型调用前后发射 `agent/assistant-stream` 的 `start/chunk/end` 瞬态帧（带 `attemptId/step`），帧只驱动 UI、不进会话日志，最终完整响应仍照常追加 `assistant/message` 持久落盘，刷新恢复不受影响；abort 时 generator 响应 signal 并以 aborted 闭合。③`src/planner.js` 抽出纯函数 `buildDemoResponse`，Demo 适配器新增 `completeStream`（按 1~2 字符分片、可配 `streamDelay`，真机 14ms 形成打字机，测试 0 延迟）。④`src/ui/chat.js` 订阅流式帧，首个文本 chunk 才创建临时助手气泡（带闪烁光标），chunk 增量渲染，`end`/持久 `assistant/message`/`turn/end`/切换会话/中止时清理，避免重复气泡与残留；`style.css` 增加光标动画并尊重 `prefers-reduced-motion`。新增 8 个流式测试（累计 109 个）。
 - **v0.5.2**：修复 Todo 面板在真机上永久不可见的缺陷。面板模板自带 `hidden` 属性，而 CSS 存在 `.stdsh-todo-panel[hidden]{display:none}`（特异性高于 `.stdsh-todo-panel{display:flex}`），`renderTodoPanel` 显示时仅清内联 `display`、未移除 `hidden`，导致 `todo_write` 数据已写入但面板始终 `display:none`；现显式切换 `hidden` 属性（显示 `false`/隐藏 `true`），并在移动端静态测试中加入 Todo/命令浮层 `hidden` 切换防回归断言（累计 101 个测试）。
