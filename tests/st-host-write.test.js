@@ -140,11 +140,17 @@ test('normalizeApiSourceSwitchArgs 枚举校验 CONNECT_API_MAP', () => {
 function makeWriteHost(overrides = {}) {
     const calls = {
         slash: [], updateBlock: [], saveChat: [], rename: [], loadWI: [], saveWI: [],
-        reloadEditor: [],
+        reloadEditor: [], http: [],
     };
     const host = {
         characters: [{ name: '艾拉', avatar: 'ella.png' }],
         characterId: 0,
+        getCharacters: async () => {},
+        getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'test-token' }),
+        fetch: async (url, opts) => {
+            calls.http.push({ url, opts });
+            return { ok: true, status: 200, text: async () => '' };
+        },
         chat: [
             { is_user: true, name: '我', mes: '旧消息' },
             { is_user: false, name: '艾拉', mes: '旧回复', swipes: ['旧回复', '滑动档2'] },
@@ -235,23 +241,46 @@ test('st_chat_rename 高危：缺省用当前 chatId，显式 oldName 优先', a
     assert.equal(bad.ok, false);
 });
 
-test('st_character_write 高危：拼 /char-update 并校验角色存在', async () => {
+test('st_character_write：merge-attributes V1/V2 双写、备用开场白数组与 avatar 解析', async () => {
     const host = makeWriteHost();
     const { registry } = setup(host);
-    const r = await registry.get('st_character_write').execute({ char: '艾拉', description: '新描述', favorite: true });
+    const r = await registry.get('st_character_write').execute({
+        char: '艾拉', description: '新描述', favorite: true, alternateGreetings: ['备用开场白'],
+    });
     assert.equal(r.ok, true);
-    assert.equal(r.fields.length, 2);
-    assert.match(host._calls.slash[0], /^\/char-update /);
-    assert.match(host._calls.slash[0], /char="艾拉"/);
-    assert.match(host._calls.slash[0], /description="新描述"/);
-    assert.match(host._calls.slash[0], /favorite="true"/);
+    assert.deepEqual(r.changed, ['description', 'favorite', 'alternateGreetings']);
+    const req = host._calls.http.find((x) => String(x.url).includes('/api/characters/merge-attributes'));
+    assert.ok(req, '应 POST merge-attributes');
+    assert.equal(req.opts.method, 'POST');
+    assert.equal(req.opts.headers['X-CSRF-Token'], 'test-token');
+    const body = JSON.parse(req.opts.body);
+    assert.equal(body.avatar, 'ella.png');
+    // V1 顶层与 V2 data 双写
+    assert.equal(body.description, '新描述');
+    assert.equal(body.data.description, '新描述');
+    assert.equal(body.fav, true);
+    assert.equal(body.data.extensions.fav, true);
+    assert.deepEqual(body.data.alternate_greetings, ['备用开场白']);
+    // 不再走 /char-update 斜杠
+    assert.equal(host._calls.slash.length, 0);
 
     const notFound = await registry.get('st_character_write').execute({ char: '不存在', description: 'x' });
     assert.equal(notFound.ok, false);
     assert.equal(notFound.error, 'ST_CHARACTER_NOT_FOUND');
-    const noFields = await registry.get('st_character_write').execute({});
+    const noFields = await registry.get('st_character_write').execute({ char: '艾拉' });
     assert.equal(noFields.ok, false);
     assert.equal(noFields.error, 'INVALID_ARGS');
+});
+
+test('st_character_write：merge 接口 400（TavernCardValidator）透传错误且不谎报成功', async () => {
+    const host = makeWriteHost({
+        fetch: async () => ({ ok: false, status: 400, text: async () => 'Validation failed' }),
+    });
+    const { registry } = setup(host);
+    const r = await registry.get('st_character_write').execute({ char: '艾拉', description: 'x' });
+    assert.equal(r.ok, false);
+    assert.equal(r.error, 'ST_CHARACTER_WRITE_ERROR');
+    assert.match(r.message, /400/);
 });
 
 test('st_api_source_switch 高危：枚举校验后走 /api quiet', async () => {
@@ -265,7 +294,7 @@ test('st_api_source_switch 高危：枚举校验后走 /api quiet', async () => 
     assert.equal(bad.error, 'INVALID_ARGS');
 });
 
-test('st_world_info_entry_write：create/update 走斜杠，delete 走 load→删→save', async () => {
+test('st_world_info_entry_write：create 走 /createentry；update 批量 load→改→save；delete load→删→save', async () => {
     const host = makeWriteHost();
     const { registry } = setup(host);
 
@@ -273,20 +302,43 @@ test('st_world_info_entry_write：create/update 走斜杠，delete 走 load→�
     assert.equal(create.ok, true);
     assert.match(host._calls.slash[0], /^\/createentry file="书A" key="剑" "剑身发光"$/);
 
-    const update = await registry.get('st_world_info_entry_write').execute({ book: '书A', action: 'update', uid: '7', field: 'disable', value: true });
+    // update 不再走 /setentryfield，而是 load→Object.assign→save，并回读投影。
+    const update = await registry.get('st_world_info_entry_write').execute({
+        book: '书A', action: 'update', uid: '7',
+        fields: { disable: true, position: 'at_depth', depth: 2, role: 'system', keysecondary: ['发光'] },
+    });
     assert.equal(update.ok, true);
-    assert.match(host._calls.slash[1], /^\/setentryfield file="书A" uid="7" field="disable" "true"$/);
+    assert.deepEqual(update.updated, ['disable', 'position', 'depth', 'role', 'keysecondary']);
+    assert.equal(update.entry.settings.position, 4);
+    assert.equal(update.entry.settings.depth, 2);
+    assert.equal(update.entry.settings.role, 0);
+    assert.deepEqual(update.entry.secondaryKeys, ['发光']);
+    assert.equal(host._calls.saveWI[0].immediately, true);
+    assert.equal(host._calls.saveWI[0].has7, true);
+    assert.equal(host._calls.reloadEditor[0], '书A');
+    // create 简单条目无附加设置时不额外 save；update 是第一次 save。
+    assert.equal(host._calls.saveWI.length, 1);
 
     const del = await registry.get('st_world_info_entry_write').execute({ book: '书A', action: 'delete', uid: '7' });
     assert.equal(del.ok, true);
-    assert.equal(host._calls.saveWI.length, 1);
-    assert.equal(host._calls.saveWI[0].immediately, true);
-    assert.equal(host._calls.saveWI[0].has7, false);
-    assert.equal(host._calls.reloadEditor[0], '书A');
+    assert.equal(host._calls.saveWI.length, 2);
+    assert.equal(host._calls.saveWI[1].has7, false);
+    assert.equal(host._calls.reloadEditor[1], '书A');
 
     const missing = await registry.get('st_world_info_entry_write').execute({ book: '书A', action: 'delete', uid: '999' });
     assert.equal(missing.ok, false);
     assert.equal(missing.error, 'ST_WORLD_ENTRY_NOT_FOUND');
+});
+
+test('st_world_info_entry_write update：旧 field+value 单字段与三态 null 仍可用', async () => {
+    const host = makeWriteHost();
+    const { registry } = setup(host);
+    const r = await registry.get('st_world_info_entry_write').execute({
+        book: '书A', action: 'update', uid: '7', field: 'caseSensitive', value: null,
+    });
+    assert.equal(r.ok, true);
+    assert.equal(r.field, 'caseSensitive');
+    assert.equal(r.entry.settings.caseSensitive, null);
 });
 
 test('st_world_info_entry_write create：slash 返回对象时回读提取真实 uid（不把对象 String 成 [object Object]）', async () => {

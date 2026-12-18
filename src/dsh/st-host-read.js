@@ -368,6 +368,198 @@ export function normalizeCharacterCreateArgs(args = {}) {
     return { ok: true, chName, fields };
 }
 
+/** 备用开场白/深度提示等复杂字段长度上限。 */
+const CHARACTER_GREETING_MAX = 20000;
+const CHARACTER_DEPTH_PROMPT_MAX = 20000;
+
+/**
+ * 规范化备用开场白（ST V2 `data.alternate_greetings`，字符串数组）。
+ * 开场白本身可多行，故字符串入参视为「单条」而不按逗号/换行拆分；多条必须传数组。
+ * @returns {{ok:true, value:string[]|null}} null 表示未提供（不更新）；空数组表示显式清空。
+ */
+export function normalizeAlternateGreetings(value) {
+    if (value === undefined || value === null) return { ok: true, value: null };
+    const list = Array.isArray(value) ? value : [value];
+    const out = [];
+    for (const item of list) {
+        if (item == null) continue;
+        const text = truncateChars(String(item).trim(), CHARACTER_GREETING_MAX);
+        if (text) out.push(text);
+    }
+    return { ok: true, value: out };
+}
+
+/** 深度注入提示的角色取值（depth_prompt.role 在卡内以字符串存储，区别于 WI 的数字 role）。 */
+export const DEPTH_PROMPT_ROLES = { system: 'system', user: 'user', assistant: 'assistant' };
+
+/**
+ * 规范化角色深度提示 `data.extensions.depth_prompt`：{prompt, depth, role}。
+ * 任一字段可部分提供（深合并）；depth 为 ≥0 整数，role 为 system/user/assistant。
+ * @returns {{ok:true, value:object|null}|{ok:false,error:string,message:string}}
+ */
+export function normalizeDepthPrompt(value) {
+    if (value === undefined || value === null) return { ok: true, value: null };
+    if (typeof value !== 'object' || Array.isArray(value)) {
+        return { ok: false, error: 'INVALID_ARGS', message: 'depthPrompt 必须是对象 {prompt, depth, role}。' };
+    }
+    const out = {};
+    if (value.prompt !== undefined && value.prompt !== null) {
+        out.prompt = truncateChars(String(value.prompt), CHARACTER_DEPTH_PROMPT_MAX);
+    }
+    if (value.depth !== undefined && value.depth !== null && value.depth !== '') {
+        const n = Number(value.depth);
+        if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0 || n > 1000) {
+            return { ok: false, error: 'INVALID_ARGS', message: 'depthPrompt.depth 必须是 0~1000 的整数。' };
+        }
+        out.depth = n;
+    }
+    if (value.role !== undefined && value.role !== null && value.role !== '') {
+        const key = String(value.role).trim().toLowerCase();
+        if (!(key in DEPTH_PROMPT_ROLES)) {
+            return { ok: false, error: 'INVALID_ARGS', message: 'depthPrompt.role 必须是 system / user / assistant。' };
+        }
+        out.role = DEPTH_PROMPT_ROLES[key];
+    }
+    if (Object.keys(out).length === 0) {
+        return { ok: false, error: 'INVALID_ARGS', message: 'depthPrompt 至少提供 prompt/depth/role 之一。' };
+    }
+    return { ok: true, value: out };
+}
+
+/** 角色文本字段：输入驼峰 → V1 顶层键（可空）与 V2 data 键。对齐 charaFormatData（characters.js:579-626）。 */
+const CHARACTER_TEXT_BODY_MAP = [
+    ['description', 'description', 'description'],
+    ['personality', 'personality', 'personality'],
+    ['scenario', 'scenario', 'scenario'],
+    ['firstMessage', 'first_mes', 'first_mes'],
+    ['messageExamples', 'mes_example', 'mes_example'],
+    ['creatorNotes', 'creatorcomment', 'creator_notes'],
+    ['systemPrompt', null, 'system_prompt'],
+    ['postHistoryInstructions', null, 'post_history_instructions'],
+    ['creator', null, 'creator'],
+    ['characterVersion', null, 'character_version'],
+];
+
+function normalizeTagsArray(value) {
+    if (Array.isArray(value)) return value.map((t) => String(t).trim()).filter(Boolean);
+    return String(value ?? '').split(',').map((t) => t.trim()).filter(Boolean);
+}
+
+function normalizeFavoriteBool(value) {
+    if (typeof value === 'boolean') return value;
+    const s = String(value).trim().toLowerCase();
+    if (['true', '1', 'on', 'yes'].includes(s)) return true;
+    if (['false', '0', 'off', 'no'].includes(s)) return false;
+    return undefined;
+}
+
+/**
+ * 构造 `/api/characters/merge-attributes` 请求体（ST 自定义 deepMerge：对象深合并、数组整体替换）。
+ * 关键：ST 运行时读 V2 `data.*`，仅写 V1 顶层不会更新角色描述/开场白，故文本字段 V1/V2 双写；
+ * favorite/talkativeness/world/depthPrompt 落到 `data.extensions`（fav/talkativeness 同时写 V1 顶层）；
+ * tags 与 alternate_greetings 为数组整体替换。
+ *
+ * @param {object} args 工具入参（驼峰字段）
+ * @param {string} [avatar] 目标头像文件名（merge 端点按它定位 PNG）
+ * @returns {{ok:true, body:object, changed:string[]} | {ok:false,error:string,message:string}}
+ */
+export function buildCharacterMergeBody(args = {}, avatar = null) {
+    const v1 = {};
+    const data = {};
+    const extensions = {};
+    const changed = [];
+
+    // 显示名（不重命名头像文件；avatar 定位不变）。
+    if (args.name !== undefined && args.name !== null && String(args.name).trim()) {
+        const name = truncateChars(String(args.name).trim(), 100);
+        v1.name = name;
+        data.name = name;
+        changed.push('name');
+    }
+
+    for (const [inputKey, v1Key, dataKey] of CHARACTER_TEXT_BODY_MAP) {
+        if (args[inputKey] === undefined || args[inputKey] === null) continue;
+        const text = truncateChars(String(args[inputKey]).trim(), CHARACTER_TEXT_MAX);
+        if (!text) continue; // 空串跳过，避免误清空（清空请在 ST 编辑器操作或用 unset 哨兵）。
+        data[dataKey] = text;
+        if (v1Key) v1[v1Key] = text;
+        changed.push(inputKey);
+    }
+
+    if (args.tags !== undefined && args.tags !== null && String(args.tags).trim() !== '') {
+        const tags = normalizeTagsArray(args.tags);
+        if (tags.length) {
+            v1.tags = tags;
+            data.tags = tags;
+            changed.push('tags');
+        }
+    }
+
+    if (args.favorite !== undefined && args.favorite !== null && args.favorite !== '') {
+        const fav = normalizeFavoriteBool(args.favorite);
+        if (fav === undefined) {
+            return { ok: false, error: 'INVALID_ARGS', message: 'favorite 必须是布尔值 true/false。' };
+        }
+        v1.fav = fav;
+        extensions.fav = fav;
+        changed.push('favorite');
+    }
+
+    if (args.talkativeness !== undefined && args.talkativeness !== null && args.talkativeness !== '') {
+        const n = Number(args.talkativeness);
+        if (!Number.isFinite(n) || n < 0 || n > 1) {
+            return { ok: false, error: 'INVALID_ARGS', message: 'talkativeness 必须是 0.0~1.0 的数字。' };
+        }
+        v1.talkativeness = n;
+        extensions.talkativeness = n;
+        changed.push('talkativeness');
+    }
+
+    if (args.world !== undefined && args.world !== null && String(args.world).trim()) {
+        extensions.world = truncateChars(String(args.world).trim(), 100);
+        changed.push('world');
+    }
+
+    const alt = normalizeAlternateGreetings(args.alternateGreetings);
+    if (alt.ok && alt.value !== null) {
+        data.alternate_greetings = alt.value;
+        changed.push('alternateGreetings');
+    }
+
+    const depth = normalizeDepthPrompt(args.depthPrompt);
+    if (!depth.ok) return depth;
+    if (depth.value) {
+        extensions.depth_prompt = depth.value;
+        changed.push('depthPrompt');
+    }
+
+    if (Object.keys(extensions).length) data.extensions = extensions;
+
+    if (changed.length === 0) {
+        return { ok: false, error: 'INVALID_ARGS', message: '至少提供一个要更新的角色字段（description/firstMessage/alternateGreetings/personality 等）。' };
+    }
+
+    const body = { ...v1, data };
+    if (avatar) body.avatar = avatar;
+    return { ok: true, body, changed };
+}
+
+/**
+ * 新建角色卡 multipart 成功后，补充 create 表单不可靠承载的复杂字段
+ * （备用开场白数组、深度提示）。返回 merge-attributes 的 `data` 片段；无需补充时返回 null。
+ */
+export function buildCharacterComplexData(args = {}) {
+    const data = {};
+    const extensions = {};
+    const alt = normalizeAlternateGreetings(args.alternateGreetings);
+    if (alt.value && alt.value.length) data.alternate_greetings = alt.value;
+    const depth = normalizeDepthPrompt(args.depthPrompt);
+    if (!depth.ok) return depth;
+    if (depth.value) extensions.depth_prompt = depth.value;
+    if (Object.keys(extensions).length) data.extensions = extensions;
+    return Object.keys(data).length ? { data } : null;
+}
+
 /**
  * 在宿主 characters 清单中按角色名或 avatar 文件名查找（大小写不敏感；avatar 可带或不带 .png）。
  * @returns {object|null} 命中的角色对象，未命中 null。
@@ -384,46 +576,218 @@ export function findCharacterMatch(characters, nameOrAvatar) {
     }) || null;
 }
 
-/** 世界书条目允许结构化写的字段（对齐 ST newWorldInfoEntryDefinition 的常用标量/数组字段）。 */
-export const WORLD_ENTRY_FIELDS = [
-    'key', 'keysecondary', 'comment', 'content', 'constant', 'vectorized', 'selective',
-    'selectiveLogic', 'addMemo', 'order', 'position', 'disable', 'ignoreBudget',
-    'excludeRecursion', 'preventRecursion', 'displayIndex', 'probability', 'useProbability',
-    'depth', 'scanDepth', 'caseSensitive', 'matchWholeWords', 'useGroupScoring', 'automationId',
-    'role', 'sticky', 'cooldown', 'delay',
-];
+/**
+ * 世界书条目字段类型表（对齐 ST 1.19 `newWorldInfoEntryDefinition`，
+ * public/scripts/world-info.js:4082-4125）。条目在存档中是扁平对象，直接赋值即可。
+ *
+ * 暂不开放：
+ *  - characterFilterNames/Tags/Exclude：真实存储在嵌套 `entry.characterFilter`，且名称需解析成
+ *    角色文件名 / tag id（见 setEntryFieldCallback 的特殊分支），结构化写成本高，后续版本再做；
+ *  - triggers：生成类型白名单数组（GENERATION_TYPE_TRIGGERS），需额外枚举校验。
+ */
+export const WORLD_ENTRY_SPEC = {
+    // 关键词与正文
+    key: 'stringArray',
+    keysecondary: 'stringArray',
+    comment: 'string',
+    content: 'longString',
+    outletName: 'string',
+    automationId: 'string',
+    group: 'string',
+    // 触发开关
+    constant: 'bool',
+    selective: 'bool',
+    selectiveLogic: 'logic',
+    disable: 'bool',
+    addMemo: 'bool',
+    vectorized: 'bool',
+    ignoreBudget: 'bool',
+    useProbability: 'bool',
+    probability: 'probability',
+    // 插入位置 / 顺序 / 深度 / 角色
+    order: 'int',
+    position: 'position',
+    depth: 'nonNegInt',
+    scanDepth: 'nullableInt',
+    role: 'role',
+    // 递归
+    excludeRecursion: 'bool',
+    preventRecursion: 'bool',
+    delayUntilRecursion: 'nonNegInt',
+    // 匹配选项（null = 跟随全局设置）
+    caseSensitive: 'nullableBool',
+    matchWholeWords: 'nullableBool',
+    useGroupScoring: 'nullableBool',
+    // 匹配范围（附加扫描目标）
+    matchPersonaDescription: 'bool',
+    matchCharacterDescription: 'bool',
+    matchCharacterPersonality: 'bool',
+    matchCharacterDepthPrompt: 'bool',
+    matchScenario: 'bool',
+    matchCreatorNotes: 'bool',
+    // 分组
+    groupOverride: 'bool',
+    groupWeight: 'nonNegNumber',
+    // 定时效果（null = 未设置）
+    sticky: 'nullableInt',
+    cooldown: 'nullableInt',
+    delay: 'nullableInt',
+};
 
-/** 世界书条目字段值规范化：数组字段接受数组/逗号串，布尔/数字按类型转换，其余字符串。 */
+/** 次关键词触发逻辑（world_info_logic，world-info.js:33-38）。 */
+export const WORLD_LOGIC_VALUES = {
+    and_any: 0,   // AND_ANY：任一主关键词 + 任一次关键词
+    not_all: 1,   // NOT_ALL：未命中全部次关键词
+    not_any: 2,   // NOT_ANY：未命中任一次关键词
+    and_all: 3,   // AND_ALL：全部次关键词都命中
+};
+
+/** 插入位置（world_info_position，world-info.js:855-864）。 */
+export const WORLD_POSITION_VALUES = {
+    before_char: 0, before: 0, char_before: 0,
+    after_char: 1, after: 1, char_after: 1,
+    before_an: 2, an_top: 2,
+    after_an: 3, an_bottom: 3,
+    at_depth: 4, depth: 4,
+    before_em: 5, em_top: 5,
+    after_em: 6, em_bottom: 6,
+    outlet: 7,
+};
+
+/** atDepth 插入时的消息角色（extension_prompt_roles）。 */
+export const WORLD_ROLE_VALUES = { system: 0, user: 1, assistant: 2 };
+
+/** 可空字段中表示「跟随全局 / 未设置」的输入 token。 */
+const NULL_TOKENS = new Set(['', 'null', 'default', 'global', 'inherit', 'unset']);
+
+/** 世界书条目允许结构化写的字段名（由权威类型表生成）。 */
+export const WORLD_ENTRY_FIELDS = Object.keys(WORLD_ENTRY_SPEC);
+
+function invalidField(field, message) {
+    return { ok: false, error: 'INVALID_ARGS', message: `世界书字段「${field}」${message}` };
+}
+
+function normalizeEnumValue(field, value, map, label) {
+    const allowedNums = [...new Set(Object.values(map))];
+    if (typeof value === 'number' && Number.isInteger(value)) {
+        if (allowedNums.includes(value)) return { ok: true, value };
+        return invalidField(field, `枚举值必须是 ${allowedNums.join('/')} 之一，或可读名称（${label}）。`);
+    }
+    const raw = String(value ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (raw in map) return { ok: true, value: map[raw] };
+    if (/^-?\d+$/.test(raw)) {
+        const n = Number(raw);
+        if (allowedNums.includes(n)) return { ok: true, value: n };
+    }
+    return invalidField(field, `取值无法识别：${String(value)}。可用名称：${Object.keys(map).filter((k) => !/^(before|after|depth|user)$/.test(k)).join('、')}（或数字 ${allowedNums.join('/')}）。`);
+}
+
+/**
+ * 世界书单个字段值规范化（按 WORLD_ENTRY_SPEC 类型转换）。
+ * 数组接受数组或逗号（含中文逗号）分隔串；枚举接受可读名或数字；
+ * nullable* 字段接受 null / "default" / "global" 等表示跟随全局。
+ */
 export function normalizeWorldEntryField(field, value) {
-    if (!WORLD_ENTRY_FIELDS.includes(field)) {
+    const type = WORLD_ENTRY_SPEC[field];
+    if (!type) {
         return { ok: false, error: 'INVALID_ARGS', message: `不支持的世界书条目字段「${field}」。允许：${WORLD_ENTRY_FIELDS.join('、')}` };
     }
-    const ARRAY_FIELDS = ['key', 'keysecondary'];
-    const BOOL_FIELDS = ['constant', 'vectorized', 'selective', 'addMemo', 'disable', 'ignoreBudget',
-        'excludeRecursion', 'preventRecursion', 'useProbability', 'caseSensitive', 'matchWholeWords',
-        'useGroupScoring', 'sticky'];
-    const NUMBER_FIELDS = ['order', 'position', 'displayIndex', 'probability', 'depth', 'scanDepth',
-        'role', 'cooldown', 'delay'];
-    if (ARRAY_FIELDS.includes(field)) {
-        const arr = Array.isArray(value)
-            ? value.map((v) => String(v).trim()).filter(Boolean)
-            : String(value ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-        if (arr.length === 0) return { ok: false, error: 'INVALID_ARGS', message: `字段 ${field} 至少需要一个值。` };
-        return { ok: true, value: arr };
+
+    // 可空类型：显式 null / 空串 / default 等 → null（跟随全局或清除定时效果）。
+    if (type.startsWith('nullable') && (value === null || value === undefined || NULL_TOKENS.has(String(value).trim().toLowerCase()))) {
+        return { ok: true, value: null };
     }
-    if (BOOL_FIELDS.includes(field)) {
-        if (typeof value === 'boolean') return { ok: true, value };
-        const s = String(value).trim().toLowerCase();
-        if (s === 'true' || s === '1' || s === 'on') return { ok: true, value: true };
-        if (s === 'false' || s === '0' || s === 'off') return { ok: true, value: false };
-        return { ok: false, error: 'INVALID_ARGS', message: `字段 ${field} 必须是布尔值。` };
+
+    switch (type) {
+        case 'stringArray': {
+            if (Array.isArray(value)) {
+                return { ok: true, value: value.map((v) => String(v ?? '').trim()).filter(Boolean) };
+            }
+            const arr = String(value ?? '').split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+            return { ok: true, value: arr };
+        }
+        case 'bool': {
+            if (typeof value === 'boolean') return { ok: true, value };
+            const s = String(value).trim().toLowerCase();
+            if (['true', '1', 'on', 'yes'].includes(s)) return { ok: true, value: true };
+            if (['false', '0', 'off', 'no'].includes(s)) return { ok: true, value: false };
+            return invalidField(field, '必须是布尔值 true/false。');
+        }
+        case 'nullableBool': {
+            if (typeof value === 'boolean') return { ok: true, value };
+            const s = String(value).trim().toLowerCase();
+            if (['true', '1', 'on', 'yes'].includes(s)) return { ok: true, value: true };
+            if (['false', '0', 'off', 'no'].includes(s)) return { ok: true, value: false };
+            return invalidField(field, '必须是 true/false，或 null/default（跟随全局）。');
+        }
+        case 'int':
+        case 'nonNegInt': {
+            const n = Number(value);
+            if (!Number.isFinite(n) || !Number.isInteger(n)) return invalidField(field, '必须是整数。');
+            if (type === 'nonNegInt' && n < 0) return invalidField(field, '必须是 ≥ 0 的整数。');
+            return { ok: true, value: n };
+        }
+        case 'nullableInt': {
+            const n = Number(value);
+            if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0) {
+                return invalidField(field, '必须是 ≥ 0 的整数，或 null/default（未设置/跟随全局）。');
+            }
+            return { ok: true, value: n };
+        }
+        case 'probability': {
+            const n = Number(value);
+            if (!Number.isFinite(n) || n < 0 || n > 100) return invalidField(field, '必须是 0~100 的数字（百分比）。');
+            return { ok: true, value: n };
+        }
+        case 'nonNegNumber': {
+            const n = Number(value);
+            if (!Number.isFinite(n) || n < 0) return invalidField(field, '必须是 ≥ 0 的数字。');
+            return { ok: true, value: n };
+        }
+        case 'logic':
+            return normalizeEnumValue(field, value, WORLD_LOGIC_VALUES, '触发逻辑');
+        case 'position':
+            return normalizeEnumValue(field, value, WORLD_POSITION_VALUES, '插入位置');
+        case 'role':
+            return normalizeEnumValue(field, value, WORLD_ROLE_VALUES, '消息角色');
+        case 'longString':
+            return { ok: true, value: truncateChars(String(value ?? ''), 100000) };
+        case 'string':
+        default:
+            return { ok: true, value: truncateChars(String(value ?? ''), 20000) };
     }
-    if (NUMBER_FIELDS.includes(field)) {
-        const n = Number(value);
-        if (!Number.isFinite(n)) return { ok: false, error: 'INVALID_ARGS', message: `字段 ${field} 必须是数字。` };
-        return { ok: true, value: n };
+}
+
+/**
+ * 批量规范化世界书条目设置（仅包含 input 中显式提供且值非 undefined 的白名单字段）。
+ * @returns {{ok:true, settings:Object} | {ok:false,error:string,message:string}}
+ */
+export function normalizeWorldEntrySettings(input) {
+    const settings = {};
+    if (!input || typeof input !== 'object') return { ok: true, settings };
+    for (const [field, raw] of Object.entries(input)) {
+        if (raw === undefined) continue;
+        const result = normalizeWorldEntryField(field, raw);
+        if (!result.ok) return result;
+        settings[field] = result.value;
     }
-    return { ok: true, value: truncateChars(String(value ?? ''), 20000) };
+    return { ok: true, settings };
+}
+
+/** 不参与条目字段收集的保留参数。 */
+const WI_WRITE_RESERVED = new Set([
+    'book', 'file', 'action', 'uid', 'field', 'value', 'fields', 'settings', 'createBookIfMissing',
+]);
+
+/** 合并平铺字段、fields 对象与 settings 对象（后者优先级更高），返回原始键值映射。 */
+function collectEntryFieldInput(args = {}) {
+    const merged = {};
+    for (const [k, v] of Object.entries(args)) {
+        if (!WI_WRITE_RESERVED.has(k) && WORLD_ENTRY_SPEC[k] && v !== undefined) merged[k] = v;
+    }
+    if (args.fields && typeof args.fields === 'object') Object.assign(merged, args.fields);
+    if (args.settings && typeof args.settings === 'object') Object.assign(merged, args.settings);
+    return merged;
 }
 
 /** 校验世界书条目 upsert 入参（action=create/update/delete）。 */
@@ -436,42 +800,102 @@ export function normalizeWorldEntryWriteArgs(args = {}) {
     }
     const uid = args.uid === undefined || args.uid === null ? '' : String(args.uid).trim();
     if (action === 'create') {
-        const key = args.key != null ? String(args.key).trim() : '';
-        const content = args.content != null ? String(args.content) : '';
-        if (!key && !content.trim()) {
+        // key/content 既支持顶层参数，也支持放在 fields/settings 内。
+        const input = collectEntryFieldInput(args);
+        if (args.key !== undefined && input.key === undefined) input.key = args.key;
+        if (args.content !== undefined && input.content === undefined) input.content = args.content;
+        const keyRaw = input.key;
+        const contentRaw = input.content;
+        const keyArr = normalizeWorldEntryField('key', keyRaw ?? []);
+        const content = contentRaw == null ? '' : String(contentRaw);
+        const keyString = Array.isArray(keyRaw)
+            ? keyRaw.map((v) => String(v ?? '').trim()).filter(Boolean).join(',')
+            : String(keyRaw ?? '').trim();
+        if ((!keyArr.value || keyArr.value.length === 0) && !content.trim()) {
             return { ok: false, error: 'INVALID_ARGS', message: '新建条目至少提供 key 或 content。' };
         }
-        return { ok: true, action, book, uid: null, key, content: truncateChars(content, 20000) };
+        const settingsNorm = normalizeWorldEntrySettings(input);
+        if (!settingsNorm.ok) return settingsNorm;
+        return {
+            ok: true, action, book, uid: null,
+            key: keyString,
+            content: truncateChars(content, 100000),
+            settings: settingsNorm.settings,
+        };
     }
     if (!uid) return { ok: false, error: 'INVALID_ARGS', message: `${action} 操作必须提供 uid（来自 st_world_info 或 st_world_entry_list）。` };
     if (action === 'delete') return { ok: true, action, book, uid };
-    // update
-    const field = String(args.field ?? 'content').trim() || 'content';
-    if (args.value === undefined || args.value === null) {
-        return { ok: false, error: 'INVALID_ARGS', message: 'update 操作必须提供 value（要写入字段的值）。' };
+
+    // update：兼容旧的单字段 field+value，也支持 fields/settings/平铺批量。
+    const hasSingle = args.field !== undefined && args.field !== null && args.field !== ''
+        && args.value !== undefined;
+    if (hasSingle) {
+        const field = String(args.field).trim();
+        const norm = normalizeWorldEntryField(field, args.value);
+        if (!norm.ok) return norm;
+        // 若同时给了批量对象，合并（单字段先入，批量覆盖）。
+        const merged = { [field]: args.value };
+        const batch = collectEntryFieldInput(args);
+        Object.assign(merged, batch);
+        const all = normalizeWorldEntrySettings(merged);
+        if (!all.ok) return all;
+        return {
+            ok: true, action, book, uid,
+            field, value: all.settings[field],
+            settings: all.settings,
+        };
     }
-    const norm = normalizeWorldEntryField(field, args.value);
-    if (!norm.ok) return norm;
-    return { ok: true, action, book, uid, field, value: norm.value };
+    const input = collectEntryFieldInput(args);
+    const settingsNorm = normalizeWorldEntrySettings(input);
+    if (!settingsNorm.ok) return settingsNorm;
+    if (Object.keys(settingsNorm.settings).length === 0) {
+        return { ok: false, error: 'INVALID_ARGS', message: 'update 操作必须提供至少一个要更新的字段（field+value、fields 对象，或 position/depth/constant 等平铺参数）。' };
+    }
+    return { ok: true, action, book, uid, settings: settingsNorm.settings };
 }
 
-/** 投影世界书条目列表（供 st_world_entry_list 只读工具，uid/key/comment/content 预览/启用态）。 */
+/** 投影单个世界书条目的高级设置（白名单内、宿主实际存储值；不含正文与关键词大字段）。 */
+export function projectWorldEntrySettings(entry) {
+    const settings = {};
+    for (const field of WORLD_ENTRY_FIELDS) {
+        if (field === 'key' || field === 'content' || field === 'comment') continue;
+        if (Object.prototype.hasOwnProperty.call(entry, field) && entry[field] !== undefined) {
+            settings[field] = entry[field];
+        }
+    }
+    return settings;
+}
+
+/** 投影世界书条目列表（供 st_world_entry_list 只读工具）。 */
 export function projectWorldEntryList(bookData, { limit = 200 } = {}) {
     if (!bookData || typeof bookData !== 'object' || !bookData.entries) {
         return { count: 0, entries: [] };
     }
     const entriesObj = bookData.entries;
     const list = Array.isArray(entriesObj) ? entriesObj : Object.values(entriesObj);
-    const out = list.filter((e) => e && typeof e === 'object').map((e) => ({
-        uid: e.uid ?? null,
-        key: Array.isArray(e.key) ? e.key.join(', ') : String(e.key ?? ''),
-        comment: String(e.comment ?? ''),
-        contentPreview: truncateChars(String(e.content ?? ''), 200),
-        disabled: e.disable === true,
-        constant: e.constant === true,
-        selective: e.selective !== false,
-        order: e.order ?? null,
-    }));
+    const toStringArray = (v) => Array.isArray(v)
+        ? v.map((x) => String(x ?? '')).filter(Boolean)
+        : (v == null ? [] : String(v).split(/[,，]/).map((s) => s.trim()).filter(Boolean));
+    const out = list.filter((e) => e && typeof e === 'object').map((e) => {
+        const keys = toStringArray(e.key);
+        const secondaryKeys = toStringArray(e.keysecondary);
+        return {
+            uid: e.uid ?? null,
+            // 兼容旧投影：key 为逗号拼接字符串。
+            key: keys.join(', '),
+            keys,
+            secondaryKeys,
+            comment: String(e.comment ?? ''),
+            contentPreview: truncateChars(String(e.content ?? ''), 200),
+            contentLength: String(e.content ?? '').length,
+            disabled: e.disable === true,
+            constant: e.constant === true,
+            selective: e.selective !== false,
+            order: e.order ?? null,
+            // 完整触发/注入设置（position/depth/role/probability/递归/冷却/分组/匹配范围等）。
+            settings: projectWorldEntrySettings(e),
+        };
+    });
     const n = Math.min(500, Math.max(1, Number(limit) || 200));
     return { count: out.length, entries: out.slice(0, n) };
 }

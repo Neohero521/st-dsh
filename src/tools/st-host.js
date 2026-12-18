@@ -30,6 +30,7 @@ import {
     normalizeWorldEntryWriteArgs, normalizeWorldBookName, normalizeMessageEditArgs,
     normalizeChatRenameArgs, normalizeApiSourceSwitchArgs,
     isWorldBookKnown, extractCreatedEntryUid, worldBookNameMatches, pickWorldBookList,
+    buildCharacterMergeBody, buildCharacterComplexData,
 } from '../dsh/st-host-read.js';
 
 function hostUnavailable() {
@@ -142,6 +143,78 @@ function pickWorldEntries(data) {
 }
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 取宿主 fetch（ST 上下文通常注入；否则回退全局）。 */
+function hostFetch(host) {
+    if (typeof host?.fetch === 'function') return host.fetch.bind(host);
+    return typeof fetch === 'function' ? fetch : null;
+}
+
+/** 带官方 CSRF/JSON 头的 POST JSON；返回原始 Response（调用方判 ok 并读文本）。 */
+async function postJson(host, url, body) {
+    const http = hostFetch(host);
+    if (!http) return { ok: false, status: 0, text: async () => 'fetch unavailable' };
+    let headers = { 'Content-Type': 'application/json' };
+    try {
+        if (typeof host?.getRequestHeaders === 'function') {
+            headers = host.getRequestHeaders() || headers;
+        }
+    } catch { /* 用默认 JSON 头 */ }
+    return http(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body || {}),
+        cache: 'no-cache',
+    });
+}
+
+/**
+ * 把已规范化的条目设置写入指定 uid：loadWorldInfo → Object.assign → saveWorldInfo → 刷新编辑器。
+ * 这是 ST 官方 /setentryfield 的等价持久化路径，但支持一次多字段、数组、枚举数字与 null 三态，
+ * 且不依赖斜杠字符串解析。返回更新后的条目（宿主存储原值）。
+ */
+async function applyEntrySettings(host, book, uid, settings) {
+    if (typeof host.loadWorldInfo !== 'function' || typeof host.saveWorldInfo !== 'function') {
+        return { ok: false, error: 'ST_WORLDINFO_UNAVAILABLE', message: '宿主未暴露 loadWorldInfo/saveWorldInfo。' };
+    }
+    const data = await host.loadWorldInfo(book);
+    const entries = pickWorldEntries(data);
+    if (!entries) {
+        return { ok: false, error: 'ST_WORLD_BOOK_NOT_FOUND', message: `未找到世界书「${book}」。` };
+    }
+    const key = Object.prototype.hasOwnProperty.call(entries, uid) ? uid : String(uid);
+    const entry = entries[key] ?? entries[uid];
+    if (!entry || typeof entry !== 'object') {
+        return { ok: false, error: 'ST_WORLD_ENTRY_NOT_FOUND', message: `世界书「${book}」中不存在 uid=${uid} 的条目。` };
+    }
+    Object.assign(entry, settings);
+    await host.saveWorldInfo(book, data, true);
+    if (typeof host.reloadWorldInfoEditor === 'function') {
+        try { host.reloadWorldInfoEditor(book); } catch { /* 编辑器刷新失败不影响落盘 */ }
+    }
+    return { ok: true, entry };
+}
+
+/** 解析写角色时的目标 avatar 文件名：显式 char 查找；缺省用当前角色上下文。 */
+function resolveCharacterAvatar(host, char) {
+    const characters = Array.isArray(host?.characters) ? host.characters : [];
+    if (char) {
+        const found = findCharacterMatch(characters, char);
+        return found ? { avatar: found.avatar, character: found } : { avatar: null, notFound: true };
+    }
+    // 缺省当前角色：优先 context 直接给出的 avatar/characterId，其次按当前名匹配。
+    if (host?.avatar && typeof host.avatar === 'string') return { avatar: host.avatar };
+    const currentName = host?.name ?? host?.characterName ?? host?.currentCharacterName ?? null;
+    if (currentName) {
+        const found = findCharacterMatch(characters, currentName);
+        if (found) return { avatar: found.avatar, character: found };
+    }
+    const cid = host?.characterId ?? host?.this_chid;
+    if (cid !== undefined && cid !== null && characters[Number(cid)]) {
+        return { avatar: characters[Number(cid)].avatar, character: characters[Number(cid)] };
+    }
+    return { avatar: null, notFound: true, currentUnresolved: true };
+}
 
 function requireString(value, field, max = 4000) {
     const s = String(value ?? '').trim();
@@ -936,55 +1009,76 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
         },
     })));
 
-    // 28) 结构化写角色卡字段（高危，审批；拼官方 /char-update，merge-attributes 落盘）
+    // 28) 结构化写角色卡字段（高危，审批；官方 POST /api/characters/merge-attributes，V1/V2 双写）
     unregisters.push(ctx.tools.register(defineTool({
         name: 'st_character_write',
-        description: '结构化更新 SillyTavern 角色卡字段（走官方 /char-update → /api/characters/merge-attributes，自动刷新角色数据）。可改 name/description/personality/scenario/firstMessage/messageExamples/creatorNotes/systemPrompt/postHistoryInstructions/creator/characterVersion/tags/favorite/talkativeness/world。char 传角色名或 avatar 键，缺省当前角色。只更新提供的字段，未提供的不变。高危，需要用户审批。',
+        description: '结构化更新 SillyTavern 角色卡（官方 /api/characters/merge-attributes 深合并并过 TavernCardValidator）。可改：name 显示名、description 角色描述、personality 性格、scenario 场景、firstMessage 主开场白、alternateGreetings 备用开场白（字符串数组，整体替换；多条必须用数组，字符串视为单条且不按换行拆分）、messageExamples 示例对话、systemPrompt、postHistoryInstructions、creatorNotes、creator、characterVersion、tags（数组或逗号串）、favorite、talkativeness、world 绑定世界书、depthPrompt 深度注入 {prompt,depth,role}。char 传角色名或 avatar 文件名，缺省当前角色。只更新提供的字段；数组（tags/alternateGreetings）为整体替换。落盘后刷新角色列表，当前聊天需新开聊天才会完全应用新卡设定。高危，需要用户审批。',
         risk: 'high',
         timeoutMs: 60000,
         parameters: {
             type: 'object',
             properties: {
-                char: { type: 'string', description: '目标角色名或 avatar 键；缺省当前激活角色' },
-                name: { type: 'string', description: '角色名' },
-                description: { type: 'string', description: '角色描述' },
+                char: { type: 'string', description: '目标角色名或 avatar 键（.png 可省略）；缺省尝试当前激活角色' },
+                name: { type: 'string', description: '显示名（只改卡内名称，不重命名头像文件）' },
+                description: { type: 'string', description: '角色描述（人设/背景/外貌，V1 与 data 双写）' },
                 personality: { type: 'string', description: '性格' },
                 scenario: { type: 'string', description: '场景' },
-                firstMessage: { type: 'string', description: '开场白' },
-                messageExamples: { type: 'string', description: '示例对话' },
+                firstMessage: { type: 'string', description: '主开场白（first_mes）' },
+                alternateGreetings: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: '备用开场白数组（data.alternate_greetings，整体替换；传空数组清空）。多条务必用数组。',
+                },
+                messageExamples: { type: 'string', description: '示例对话（mes_example，使用 <START> 分段）' },
                 creatorNotes: { type: 'string', description: '创作者备注' },
-                systemPrompt: { type: 'string', description: '系统提示词' },
-                postHistoryInstructions: { type: 'string', description: '历史后指令（越狱提示）' },
-                creator: { type: 'string', description: '创作者' },
-                characterVersion: { type: 'string', description: '角色版本' },
-                tags: { type: 'string', description: '卡片标签，逗号分隔（数组也可）' },
+                systemPrompt: { type: 'string', description: '系统提示词（data.system_prompt）' },
+                postHistoryInstructions: { type: 'string', description: '历史后指令/越狱提示（post_history_instructions）' },
+                creator: { type: 'string', description: '创作者署名' },
+                characterVersion: { type: 'string', description: '角色版本号' },
+                tags: { type: 'array', items: { type: 'string' }, description: '标签数组（也接受逗号分隔字符串），整体替换' },
                 favorite: { type: 'boolean', description: '是否收藏' },
                 talkativeness: { type: 'number', description: '群聊发言倾向 0.0~1.0' },
-                world: { type: 'string', description: '绑定的世界书名' },
+                world: { type: 'string', description: '绑定的世界书逻辑名（data.extensions.world，需已存在）' },
+                depthPrompt: {
+                    type: 'object',
+                    description: '深度注入提示 data.extensions.depth_prompt：{prompt 文本, depth 整数深度, role: system/user/assistant}',
+                    properties: {
+                        prompt: { type: 'string' },
+                        depth: { type: 'number' },
+                        role: { type: 'string', enum: ['system', 'user', 'assistant'] },
+                    },
+                },
             },
             required: [],
         },
         execute: async (args = {}) => {
             const host = resolveHost();
             if (!host) return hostUnavailable();
-            const norm = normalizeCharacterWriteArgs(args);
-            if (!norm.ok) return norm;
-            const runner = typeof host.executeSlashCommandsWithOptions === 'function'
-                ? host.executeSlashCommandsWithOptions.bind(host)
-                : null;
-            if (!runner) return { ok: false, error: 'ST_SLASH_UNAVAILABLE', message: '宿主未暴露 executeSlashCommandsWithOptions。' };
-            // 若指定 char，先在本地 characters 中校验存在，避免 ST 端静默失败。
-            if (norm.char && Array.isArray(host.characters)) {
-                const found = host.characters.some((c) => c && (
-                    String(c.name ?? '').toLowerCase() === norm.char.toLowerCase()
-                    || String(c.avatar ?? '').toLowerCase() === norm.char.toLowerCase()
-                ));
-                if (!found) return { ok: false, error: 'ST_CHARACTER_NOT_FOUND', message: `未找到角色「${norm.char}」。` };
+            const built = buildCharacterMergeBody(args);
+            if (!built.ok) return built;
+            const target = resolveCharacterAvatar(host, args.char);
+            if (!target.avatar) {
+                return target.currentUnresolved
+                    ? { ok: false, error: 'ST_CHARACTER_AVATAR_UNRESOLVED', message: '无法确定当前角色的 avatar 文件名，请显式传入 char（角色名或 avatar）。' }
+                    : { ok: false, error: 'ST_CHARACTER_NOT_FOUND', message: `未找到角色「${args.char}」。可用 st_character_list 核对名称/avatar。` };
             }
-            const command = buildCharUpdateCommand(norm);
+            built.body.avatar = target.avatar;
             try {
-                const result = await runner(command, { handleParserErrors: true, handleExecutionErrors: false });
-                return { ok: true, command, char: norm.char || 'current', fields: Object.keys(norm.fields), result: result === undefined ? null : String(result) };
+                const resp = await postJson(host, '/api/characters/merge-attributes', built.body);
+                if (!resp || !resp.ok) {
+                    const detail = resp ? await resp.text().catch(() => '') : 'no response';
+                    return {
+                        ok: false, error: 'ST_CHARACTER_WRITE_ERROR',
+                        message: `保存角色失败（HTTP ${resp?.status ?? '?'}）。${String(detail).slice(0, 500)}`,
+                    };
+                }
+                try { await host.getCharacters?.(); } catch { /* 列表刷新失败不影响已落盘 */ }
+                return {
+                    ok: true, action: 'character_write', avatar: target.avatar,
+                    name: target.character?.name ?? args.name ?? null,
+                    changed: built.changed,
+                    message: `角色「${target.character?.name ?? target.avatar}」已更新：${built.changed.join('、')}。新聊天生效。`,
+                };
             } catch (err) {
                 return { ok: false, error: 'ST_CHARACTER_WRITE_ERROR', message: String(err?.message || err) };
             }
@@ -1025,20 +1119,66 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
     // 30) 世界书条目新建/更新/删除（高危，审批；create/update 走官方斜杠，delete 走 load→改→save）
     unregisters.push(ctx.tools.register(defineTool({
         name: 'st_world_info_entry_write',
-        description: '结构化写 SillyTavern 世界书条目：action=create 新建（key/content，返回 uid）；action=update 按 uid 改字段（field 默认 content，支持 key/comment/constant/disable/order/position/selective 等，value 类型自动转换）；action=delete 按 uid 删除（不可恢复）。create/update 走官方 /createentry、/setentryfield；delete 走 loadWorldInfo→delete entries[uid]→saveWorldInfo。书不存在时默认报错；仅 action=create 且显式 createBookIfMissing=true 才会先建书再写首条（update/delete 不自动建书）。高危，需要用户审批。',
+        description: '结构化写 SillyTavern 世界书条目，支持 ST 1.19 全部常用条目设置。action=create 新建（可同时带任意设置，返回 uid）；action=update 按 uid 批量改字段（可直接平铺 position/depth/constant/keysecondary 等，或用 fields 对象；兼容旧的单字段 field+value）；action=delete 删除。写入走官方 loadWorldInfo→改 entries[uid]→saveWorldInfo→刷新编辑器（create 先用 /createentry 取 uid）。\n字段取值：key/keysecondary 为关键词数组（或逗号串）；selectiveLogic 触发逻辑 and_any(0)/not_all(1)/not_any(2)/and_all(3)；position 插入位置 before_char(0)/after_char(1)/before_an(2)/after_an(3)/at_depth(4)/before_em(5)/after_em(6)/outlet(7)；role 为 at_depth 消息角色 system(0)/user(1)/assistant(2)；probability 0~100 且 useProbability=true 才生效；depth/scanDepth/order/delayUntilRecursion 为整数；caseSensitive/matchWholeWords/useGroupScoring 传 null 表示跟随全局；sticky/cooldown/delay 为整数或 null；另有 excludeRecursion/preventRecursion、matchPersonaDescription/matchCharacterDescription/matchCharacterPersonality/matchCharacterDepthPrompt/matchScenario/matchCreatorNotes 匹配范围开关、group/groupOverride/groupWeight、outletName/automationId/addMemo/vectorized/ignoreBudget。书不存在默认报错；仅 create 且显式 createBookIfMissing=true 才先建书。高危，需要用户审批。',
         risk: 'high',
         timeoutMs: 60000,
         parameters: {
             type: 'object',
             properties: {
-                book: { type: 'string', description: '世界书名称（必填）' },
+                book: { type: 'string', description: '世界书名称（必填，不含 .json）' },
                 action: { type: 'string', enum: ['create', 'update', 'delete'], description: '操作类型，默认 update' },
                 uid: { type: 'string', description: '条目 uid（update/delete 必填，来自 st_world_entry_list）' },
-                key: { type: 'string', description: 'create 时的主关键词（可选，逗号分隔多个）' },
-                content: { type: 'string', description: 'create 时的条目正文（可选）' },
-                field: { type: 'string', description: 'update 字段名，默认 content（如 key/comment/constant/disable/order）' },
-                value: { description: 'update 字段值（字符串/数字/布尔/数组）' },
-                createBookIfMissing: { type: 'boolean', description: '仅 action=create 有效：书确实不存在时先创建该世界书再写条目（默认 false；true 表示授权建书，审批卡参数可见）。update/delete 不自动建书。' },
+                // 关键词与正文
+                key: { type: 'array', items: { type: 'string' }, description: '主关键词数组（也接受逗号分隔字符串）' },
+                keysecondary: { type: 'array', items: { type: 'string' }, description: '次关键词数组（selective 选择性触发时配合 selectiveLogic）' },
+                comment: { type: 'string', description: '条目备注名（仅编辑器显示）' },
+                content: { type: 'string', description: '条目正文（注入给 AI 的内容）' },
+                // 触发
+                constant: { type: 'boolean', description: '常量条目（蓝灯）：无视关键词始终注入' },
+                selective: { type: 'boolean', description: '是否启用次关键词选择性过滤' },
+                selectiveLogic: { type: 'string', description: '次键逻辑：and_any/not_all/not_any/and_all（或 0-3）' },
+                disable: { type: 'boolean', description: '是否禁用该条目' },
+                addMemo: { type: 'boolean', description: '是否把备注作为注入标题' },
+                vectorized: { type: 'boolean', description: '是否参与向量匹配' },
+                ignoreBudget: { type: 'boolean', description: '是否忽略上下文预算强制注入' },
+                useProbability: { type: 'boolean', description: '是否启用概率触发' },
+                probability: { type: 'number', description: '触发概率 0~100（useProbability=true 时生效）' },
+                // 位置/深度/顺序
+                order: { type: 'number', description: '插入顺序（同位置内排序，默认 100）' },
+                position: { type: 'string', description: '插入位置：before_char/after_char/before_an/after_an/at_depth/before_em/after_em/outlet（或 0-7）' },
+                depth: { type: 'number', description: 'position=at_depth 时距最新消息的深度' },
+                scanDepth: { type: 'number', description: '扫描深度（整数或 null 跟随全局）' },
+                role: { type: 'string', description: 'at_depth 注入角色：system/user/assistant（或 0/1/2）' },
+                outletName: { type: 'string', description: 'position=outlet 时的出口槽名称' },
+                // 递归
+                excludeRecursion: { type: 'boolean', description: '排除递归：本条目内容不参与后续关键词扫描' },
+                preventRecursion: { type: 'boolean', description: '阻止递归：命中后不再由它触发其他条目' },
+                delayUntilRecursion: { type: 'number', description: '延迟到第 N 层递归才允许触发（整数）' },
+                // 匹配选项（null=全局）
+                caseSensitive: { type: 'boolean', description: '区分大小写；null 跟随全局' },
+                matchWholeWords: { type: 'boolean', description: '整词匹配；null 跟随全局' },
+                useGroupScoring: { type: 'boolean', description: '启用分组评分；null 跟随全局' },
+                // 附加匹配范围
+                matchPersonaDescription: { type: 'boolean', description: '关键词也匹配用户人设描述' },
+                matchCharacterDescription: { type: 'boolean', description: '关键词也匹配角色描述' },
+                matchCharacterPersonality: { type: 'boolean', description: '匹配角色性格' },
+                matchCharacterDepthPrompt: { type: 'boolean', description: '匹配角色深度提示' },
+                matchScenario: { type: 'boolean', description: '匹配场景' },
+                matchCreatorNotes: { type: 'boolean', description: '匹配创作者备注' },
+                // 分组
+                group: { type: 'string', description: '条目分组名' },
+                groupOverride: { type: 'boolean', description: '是否覆盖分组默认设置' },
+                groupWeight: { type: 'number', description: '分组评分权重（≥0）' },
+                // 定时效果
+                sticky: { type: 'number', description: '粘性持续轮数（整数或 null 关闭）' },
+                cooldown: { type: 'number', description: '触发后冷却轮数（整数或 null）' },
+                delay: { type: 'number', description: '首次触发延迟轮数（整数或 null）' },
+                automationId: { type: 'string', description: '关联的自动化 ID' },
+                // 批量/旧通道
+                fields: { type: 'object', description: '批量设置对象，键为上述任一字段（如 {"position":"at_depth","depth":2,"role":"system"}）；与平铺参数合并' },
+                field: { type: 'string', description: '【旧版兼容】单字段更新名，配合 value' },
+                value: { description: '【旧版兼容】单字段更新值' },
+                createBookIfMissing: { type: 'boolean', description: '仅 action=create：书明确不存在时先建书再写首条（默认 false）。update/delete 不自动建书。' },
             },
             required: ['book'],
         },
@@ -1112,31 +1252,56 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                             }
                         } catch { /* 重试 */ }
                     }
+                    // 若创建时还带了 key/content 之外的结构化设置（位置/深度/概率/次键等），
+                    // 回读到 uid 后走与 update 相同的 load→改→save 通道一次性应用。
+                    const extraSettingKeys = Object.keys(norm.settings || {})
+                        .filter((k) => k !== 'key' && k !== 'content');
+                    let appliedSettings = null;
+                    let entryProjection = null;
+                    let settingsWarning = null;
+                    if (extraSettingKeys.length && uid !== null) {
+                        const applied = await applyEntrySettings(host, norm.book, uid, norm.settings);
+                        if (applied.ok) {
+                            appliedSettings = extraSettingKeys;
+                            try {
+                                entryProjection = projectWorldEntryList({ entries: { [uid]: applied.entry } }).entries[0] || null;
+                            } catch { /* 投影仅用于回显 */ }
+                        } else {
+                            settingsWarning = `条目已创建（uid=${uid}），但附加设置写入失败：${applied.message}`;
+                        }
+                    } else if (extraSettingKeys.length && uid === null) {
+                        settingsWarning = '条目已创建但未能回读 uid，附加设置未写入；请用 st_world_entry_list 查到 uid 后再 update。';
+                    }
                     return {
                         ok: true, action: 'create', book: norm.book, command: cmd,
                         bookCreated,
                         uid,
                         uidResolved: uid !== null,
+                        appliedSettings,
+                        entry: entryProjection,
                         slashResult: result === undefined ? null : String(result),
+                        warning: settingsWarning || undefined,
                         message: uid === null ? '条目已创建，但未能回读 uid；请用 st_world_entry_list 查询后再 update/delete。' : undefined,
                     };
                 }
 
                 if (norm.action === 'update') {
-                    if (!runner) return { ok: false, error: 'ST_SLASH_UNAVAILABLE', message: '宿主未暴露 executeSlashCommandsWithOptions。' };
                     const wi = requireWI();
                     if (!wi.ok) return wi;
-                    // 执行前校验 uid 真实存在，避免 /setentryfield 对无效 uid 静默失败
-                    const data = await host.loadWorldInfo(norm.book);
-                    const entries = pickWorldEntries(data);
-                    if (!entries) return { ok: false, error: 'ST_WORLD_BOOK_NOT_FOUND', message: `未找到世界书「${norm.book}」。` };
-                    if (!Object.prototype.hasOwnProperty.call(entries, norm.uid)) {
-                        return { ok: false, error: 'ST_WORLD_ENTRY_NOT_FOUND', message: `世界书「${norm.book}」中不存在 uid=${norm.uid} 的条目。` };
-                    }
-                    const rawValue = Array.isArray(norm.value) ? norm.value.join(',') : String(norm.value);
-                    const cmd = `/setentryfield file=${quote(norm.book)} uid=${quote(norm.uid)} field=${quote(norm.field)} ${quote(rawValue)}`;
-                    const result = await runner(cmd, { handleParserErrors: true, handleExecutionErrors: false });
-                    return { ok: true, action: 'update', book: norm.book, uid: norm.uid, field: norm.field, command: cmd, result: result === undefined ? null : String(result) };
+                    // 官方等价持久化路径：load→校验 uid→批量 assign（数组/枚举/null 三态已规范化）→save→刷新编辑器。
+                    const applied = await applyEntrySettings(host, norm.book, norm.uid, norm.settings);
+                    if (!applied.ok) return applied;
+                    let entryProjection = null;
+                    try {
+                        entryProjection = projectWorldEntryList({ entries: { [norm.uid]: applied.entry } }).entries[0] || null;
+                    } catch { /* 投影仅用于回显 */ }
+                    return {
+                        ok: true, action: 'update', book: norm.book, uid: norm.uid,
+                        updated: Object.keys(norm.settings),
+                        field: norm.field || null,
+                        entry: entryProjection,
+                        saved: true,
+                    };
                 }
 
                 // delete：官方无斜杠命令，直接 load→删→save（审批内核已把关，不弹 ST 原生确认）
@@ -1186,6 +1351,20 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 favorite: { type: 'boolean', description: '是否收藏' },
                 talkativeness: { type: 'number', description: '群聊发言倾向 0.0~1.0' },
                 world: { type: 'string', description: '绑定的世界书名（需已存在）' },
+                alternateGreetings: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: '备用开场白数组（多条开场白；数组可靠落盘，推荐）。字符串视为单条。',
+                },
+                depthPrompt: {
+                    type: 'object',
+                    description: '深度注入 {prompt, depth, role: system/user/assistant}',
+                    properties: {
+                        prompt: { type: 'string' },
+                        depth: { type: 'number' },
+                        role: { type: 'string', enum: ['system', 'user', 'assistant'] },
+                    },
+                },
             },
             required: ['name'],
         },
@@ -1231,11 +1410,32 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                     };
                 }
                 const avatar = (await resp.text().catch(() => '')).trim();
+                // 备用开场白数组 / depth_prompt 嵌套对象走 merge-attributes 补写
+                // （multipart 对同名数组与 JSON 嵌套不可靠；基础文本字段已由 create 双写）。
+                let supplemental = null;
+                let supplementalError = null;
+                const complex = buildCharacterComplexData(args);
+                if (complex && complex.ok === false) {
+                    supplementalError = complex.message || '复杂字段校验失败';
+                } else if (complex && complex.data && avatar) {
+                    try {
+                        const mResp = await postJson(host, '/api/characters/merge-attributes', { avatar, ...complex.data });
+                        if (!mResp.ok) {
+                            supplementalError = `HTTP ${mResp.status} ${(await mResp.text().catch(() => '')).slice(0, 200)}`;
+                        } else {
+                            supplemental = Object.keys(complex.data);
+                        }
+                    } catch (err) {
+                        supplementalError = String(err?.message || err);
+                    }
+                }
                 // 刷新宿主角色清单（getCharacters 会重建 characters 数组）；失败不影响已落盘的卡。
                 try { await host.getCharacters?.(); } catch { /* 列表刷新可由 ST 自行重试 */ }
                 return {
                     ok: true, created: true, name: norm.chName, avatar: avatar || null,
                     fields: Object.keys(norm.fields),
+                    supplementalMerged: supplemental,
+                    warning: supplementalError ? `角色已创建，但备用开场白/深度提示补写失败：${supplementalError}` : undefined,
                     message: `角色「${norm.chName}」已创建${avatar ? `（${avatar}）` : ''}；未自动切换，需要切换请调用 st_character_select。`,
                 };
             } catch (err) {
