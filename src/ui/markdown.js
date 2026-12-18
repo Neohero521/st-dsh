@@ -8,6 +8,7 @@
 // 该模块为纯函数，便于 Node 单测；不依赖 document。
 
 import { escapeHtml } from './chat-model.js';
+import { stripToolMarkup } from '../tool-protocol.js';
 
 /** 行内语法：先转义，再处理行内代码、粗体、斜体、链接。输入为原始文本。 */
 function renderInline(input) {
@@ -73,6 +74,10 @@ export function renderMarkdown(text) {
         blocks.push({ lang: langLabel, code: code.replace(/\n$/, '') });
         return `\u0000BLOCK${idx}\u0000`;
     });
+
+    // 1b) 兜底剥离未被解析器消费的工具调用原文（DSML/<tool_call>），避免标签裸露成乱码；
+    //     此时围栏代码块已替换为占位符，不会误删代码示例里的标签文本。
+    protected_ = stripToolMarkup(protected_);
 
     // 2) 按行解析块级结构
     const lines = protected_.split('\n');

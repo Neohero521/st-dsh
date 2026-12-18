@@ -103,3 +103,20 @@ test('多段落之间空行分段', () => {
     const html = renderMarkdown('para one\n\npara two');
     assert.equal((html.match(/<p class="stdsh-md-p">/g) || []).length, 2);
 });
+
+test('DSML 工具调用原文在渲染层被剥离，不裸露标签', () => {
+    const md = '前文\n<|DSML| calls><|DSML| invoke name="todo_write"><|DSML| parameter name="todos" string="false">[]</|DSML| parameter></|DSML| invoke></|DSML| calls>\n后文';
+    const html = renderMarkdown(md);
+    assert.ok(!html.includes('DSML'), '不得出现 DSML 标记');
+    assert.ok(!html.includes('invoke'), '不得出现 invoke 标签文本');
+    assert.ok(!html.includes('parameter'), '不得出现 parameter 标签文本');
+    assert.ok(html.includes('前文'), '前文应保留');
+    assert.ok(html.includes('后文'), '后文应保留');
+});
+
+test('围栏代码块内的 DSML 示例被保留（strip 不误伤代码）', () => {
+    const md = '```\n<|DSML| calls><|DSML| invoke name="x"></|DSML| invoke></|DSML| calls>\n```';
+    const html = renderMarkdown(md);
+    assert.ok(html.includes('DSML'), '代码块内 DSML 示例应原样保留并转义');
+    assert.ok(html.includes('stdsh-md-pre'), '应渲染为代码块');
+});

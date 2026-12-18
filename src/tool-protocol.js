@@ -147,9 +147,131 @@ function scanCallBlocks(src) {
     return out;
 }
 
+// ===== DeepSeek DSML 文本工具调用协议（兼容移植，对齐 vLLM deepseekv32/v4 解析器）=====
+// 竖线兼容：半角 |、全角 ｜(U+FF5C)、双竖线、代理转码后的 ASCII 空格变体（< | DSML | calls>）。
+// 外层关键字兼容 calls(V4.1) / function_calls(V3.2) / tool_calls(V4)；内层 invoke/parameter。
+const DSML_BAR = '[|｜]';
+const DSML_KINDS = 'calls|function_calls|tool_calls|invoke|parameter';
+// 匹配任意 DSML 开/闭标签 token（捕获：1=闭合斜杠 2=关键字 3=属性串 4=自闭合斜杠）。
+const DSML_TAG_RE = new RegExp(
+    `<\\s*(/?)\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*DSML\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*` +
+    `(${DSML_KINDS})\\b([^>]*?)(/?)\\s*>`,
+    'gi',
+);
+// 完整块（展示层剥离用）：wrapper / invoke / parameter，DOTALL 兼容多行参数体。
+const DSML_WRAPPER_BLOCK_RE = new RegExp(
+    `<\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*DSML\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*(?:calls|function_calls|tool_calls)\\b[^>]*>[\\s\\S]*?` +
+    `<\\s*/\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*DSML\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*(?:calls|function_calls|tool_calls)\\s*>`,
+    'gi',
+);
+const DSML_INVOKE_BLOCK_RE = new RegExp(
+    `<\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*DSML\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*invoke\\b[^>]*>[\\s\\S]*?` +
+    `<\\s*/\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*DSML\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*invoke\\s*>`,
+    'gi',
+);
+const DSML_PARAM_BLOCK_RE = new RegExp(
+    `<\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*DSML\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*parameter\\b[^>]*>[\\s\\S]*?` +
+    `<\\s*/\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*DSML\\s*${DSML_BAR}\\s*${DSML_BAR}?\\s*parameter\\s*>`,
+    'gi',
+);
+
+/**
+ * 解析单个 DSML parameter 值。
+ * string="true" → 原样字符串（若被 JSON 引号包裹则解包）；
+ * string="false"（默认）→ JSON 值（number/bool/array/object，含 repairJson 容错）；
+ * JSON 解析失败时退化为原始字符串，避免整个调用因参数格式漂移而丢失。
+ */
+function parseDsmlParamValue(rawBody, stringAttr) {
+    const body = String(rawBody || '').trim();
+    if (body === '') return '';
+    if (stringAttr === 'true') {
+        try {
+            const parsed = JSON.parse(body);
+            if (typeof parsed === 'string') return parsed;
+        } catch { /* 裸文本字符串 */ }
+        return body;
+    }
+    const parsed = tryJson(body);
+    if (parsed !== null) return parsed;
+    return body;
+}
+
+/**
+ * 从模型输出中扫描 DSML 工具调用（状态机，容错未闭合/裸 invoke/多 wrapper）。
+ * @returns {Array<{name:string, args:object, raw:string}>}
+ */
+function parseDsmlCalls(src) {
+    const text = String(src || '');
+    const tags = [];
+    DSML_TAG_RE.lastIndex = 0;
+    let m;
+    while ((m = DSML_TAG_RE.exec(text))) {
+        tags.push({
+            index: m.index,
+            end: m.index + m[0].length,
+            closing: m[1] === '/',
+            kind: m[2],
+            attrs: m[3] || '',
+            selfClose: m[4] === '/',
+        });
+    }
+    if (!tags.length) return [];
+
+    const calls = [];
+    let current = null;       // 当前 invoke：{name, args}
+    let pendingParam = null;   // 待闭合 parameter：{name, string, start}
+
+    const flushParam = (endIndex) => {
+        if (!pendingParam) return;
+        const body = endIndex == null ? text.slice(pendingParam.start) : text.slice(pendingParam.start, endIndex);
+        if (current && pendingParam.name) {
+            current.args[pendingParam.name] = parseDsmlParamValue(body, pendingParam.string);
+        }
+        pendingParam = null;
+    };
+    const pushCurrent = () => {
+        if (current && current.name) {
+            calls.push({ name: current.name, args: current.args, raw: '' });
+        }
+        current = null;
+    };
+
+    for (const t of tags) {
+        if (t.kind === 'invoke') {
+            if (!t.closing) {
+                if (current) { flushParam(); pushCurrent(); }
+                current = { name: pickName(t.attrs), args: {} };
+                if (t.selfClose) pushCurrent(); // <invoke .../> 无参自闭合
+            } else {
+                flushParam(t.index);
+                pushCurrent();
+            }
+        } else if (t.kind === 'parameter') {
+            if (!t.closing) {
+                flushParam(); // 上一个 parameter 未闭合（截断），先按其起点收口
+                const name = pickName(t.attrs);
+                const strMatch = /string\s*=\s*("|')?(true|false)\1?/i.exec(t.attrs);
+                pendingParam = { name, string: strMatch ? strMatch[2].toLowerCase() : '', start: t.end };
+            } else {
+                flushParam(t.index);
+            }
+        }
+        // calls/function_calls/tool_calls 仅作外壳标记，不影响 invoke 收集（支持裸 invoke）。
+    }
+    // 截断容错：收尾未闭合的 parameter / invoke。
+    flushParam();
+    pushCurrent();
+    return calls;
+}
+
 /** 把模型输出里的调用/结果原始标签剥掉，得到可展示的最终正文。 */
 export function stripToolMarkup(text) {
     let s = String(text == null ? '' : text);
+    // DSML 文本协议：先剥完整 wrapper，再剥裸 invoke/parameter，最后清孤立标签 token。
+    s = s.replace(DSML_WRAPPER_BLOCK_RE, '');
+    s = s.replace(DSML_INVOKE_BLOCK_RE, '');
+    s = s.replace(DSML_PARAM_BLOCK_RE, '');
+    s = s.replace(DSML_TAG_RE, '');
     s = s.replace(/<[A-Za-z_]{0,12}call\b[^>]*>[\s\S]*?<\/[A-Za-z_]{0,12}call\s*>/gi, '');
     s = s.replace(/<tool_result\b[^>]*>[\s\S]*?<\/tool_result\s*>/gi, '');
     s = s.replace(/<[A-Za-z_]{0,12}call\b[^>]*>/gi, '');
@@ -232,7 +354,21 @@ export function parseToolCalls(text) {
         }
     }
 
-    return calls;
+    // 4) DeepSeek DSML 文本协议（<|DSML| calls><|DSML| invoke name="...">...）
+    for (const c of parseDsmlCalls(src)) {
+        if (c && c.name) calls.push(c);
+    }
+
+    // 多种写法可能命中同一调用，按 name+参数 去重（保留首次出现）。
+    const seen = new Set();
+    const deduped = [];
+    for (const c of calls) {
+        const key = `${c.name}|${JSON.stringify(c.args || {})}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        deduped.push(c);
+    }
+    return deduped;
 }
 
 /** 生成给模型看的工具协议系统提示词。 */
@@ -253,6 +389,7 @@ export function buildToolSystemPrompt(tools = []) {
         '工具调用协议（严格遵守）：',
         '1. 需要调用工具时，只输出一个或多个 <tool_call name="工具名">JSON参数</tool_call> 块，块内参数必须是 JSON 对象；',
         '2. 示例：<tool_call name="echo">{"text":"你好"}</tool_call>；',
+        '2b. 若你更习惯 DeepSeek DSML 文本协议，也可输出 <|DSML| calls><|DSML| invoke name="工具名"><|DSML| parameter name="参数名" string="false">JSON值</|DSML| parameter></|DSML| invoke></|DSML| calls>，解析器同样支持；string="true" 表示字符串原值，string="false" 表示 JSON 值（对象/数组/数字/布尔）；',
         '3. 工具执行结果会以用户消息形式返回，你据此继续规划；',
         '4. 不需要调用工具时，直接用自然语言回复用户，不要输出工具标签；',
         '5. 不要伪造工具执行结果，也不要在参数里写注释。',
