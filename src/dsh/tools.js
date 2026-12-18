@@ -258,14 +258,14 @@ export class ToolsService {
                 );
                 outcome = { callId: call.callId, name: call.name, ok: true, result: wrapped };
             } catch (err) {
-                outcome = { callId: call.callId, name: call.name, ok: false, code: classifyError(err, execCtx.signal), error: String(err?.message || err) };
+                outcome = { ok: false, code: classifyError(err, execCtx.signal), error: String(err?.message || err) };
             }
 
             // 6) post-execute 环绕（可检查/替换结果）
             try {
                 await this.ctx.waterfall(TOOL_EVENTS.TOOLS_POST_EXECUTE, { ...base, outcome }, async payload => payload.outcome);
             } catch (err) {
-                outcome = { callId: call.callId, name: call.name, ok: false, code: TOOL_ERROR_CODES.TOOL_ERROR, error: `post-execute 失败：${String(err?.message || err)}` };
+                outcome = { ok: false, code: TOOL_ERROR_CODES.TOOL_ERROR, error: `post-execute 失败：${String(err?.message || err)}` };
             }
 
             // 7) result 只观察

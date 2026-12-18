@@ -70,7 +70,8 @@
     position: fixed;
     right: 18px;
     bottom: calc(18px + env(safe-area-inset-bottom));
-    z-index: 100000;
+    /* 接近 int32 上限，确保压过其他扩展常驻浮动球（如写卡器 100004）与 ST 原生层 */
+    z-index: 2147483646;
     width: 52px;
     height: 52px;
     border-radius: 50%;
@@ -99,7 +100,7 @@
 .stdsh-overlay {
     position: fixed;
     inset: 0;
-    z-index: 100001;
+    z-index: 2147483645;
     display: none;
     background: rgba(0, 0, 0, 0.52);
     opacity: 0;
@@ -123,7 +124,7 @@ body.stdsh-lock {
     position: fixed;
     right: 18px;
     bottom: calc(82px + env(safe-area-inset-bottom));
-    z-index: 100002;
+    z-index: 2147483647;
     width: min(380px, calc(100vw - 24px));
     max-height: min(72vh, 660px);
     display: none;
@@ -291,6 +292,34 @@ body.stdsh-lock {
 .stdsh-log-warn .stdsh-log-text { color: #ffd479; }
 .stdsh-log-error .stdsh-log-text { color: #ff8a8a; }
 
+/* ------------------------------ 移动端定位修复（关键） ------------------------------ */
+/* ST 在 ≤1000px 时给 body 设 position:fixed，并在 <html> 上挂 transform/perspective
+   （--doc-height 动态视口方案）。这会让 append 到 body 的 position:fixed 元素以高度塌缩为 0
+   的 <html> 为包含块，bottom 定位被推到视口上方（FAB top 为负、面板/遮罩不可见），表现为
+   “手机竖屏打不开”。移动端改为 absolute：body 自身 position:fixed 且盒尺寸=视口、内部聊天区
+   独立滚动，absolute 相对 body 定位在视觉上等同 fixed 且几何正确。断点对齐 ST mobile-styles。 */
+@media (max-width: 1000px) {
+    .stdsh-fab,
+    .stdsh-panel,
+    .stdsh-overlay {
+        position: absolute;
+    }
+}
+
+/* 触摸手势：ST 移动端 body 设 touch-action:none，需显式放开我们自己的交互区。
+   按钮/遮罩用 manipulation（保留点击、去掉双击缩放延迟），面板与日志区允许纵向平移滚动。 */
+.stdsh-fab,
+.stdsh-btn,
+.stdsh-icon-btn,
+.stdsh-overlay {
+    touch-action: manipulation;
+}
+
+.stdsh-panel,
+.stdsh-log {
+    touch-action: pan-y;
+}
+
 /* ------------------------------ 触摸设备通用 ------------------------------ */
 
 @media (pointer: coarse) {
@@ -319,9 +348,11 @@ body.stdsh-lock {
 /* ------------------------------ 移动端竖屏（核心） ------------------------------ */
 
 @media (max-width: 600px) and (orientation: portrait) {
-    /* 悬浮球上移避开 ST 移动端底部输入栏，并适配左右安全区 */
+    /* 悬浮球放左下角：右下角是 ST 发送键与其他扩展常驻浮动球（如写卡器角色球）高发区，
+       放左下并上移避开底部输入栏，同时适配左右安全区。 */
     .stdsh-fab {
-        right: max(16px, env(safe-area-inset-right));
+        left: max(16px, env(safe-area-inset-left));
+        right: auto;
         bottom: calc(78px + env(safe-area-inset-bottom));
         width: 52px;
         height: 52px;
@@ -454,7 +485,8 @@ body.stdsh-lock {
 
 @media (max-height: 500px) and (orientation: landscape) {
     .stdsh-fab {
-        right: 12px;
+        left: max(12px, env(safe-area-inset-left));
+        right: auto;
         bottom: calc(12px + env(safe-area-inset-bottom));
         width: 46px;
         height: 46px;

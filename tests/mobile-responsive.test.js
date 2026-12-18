@@ -54,3 +54,29 @@ test('竖屏面板在移动端贴底且宽度占满（bottom-sheet 几何）', (
     assert.ok(/border-radius:\s*18px\s+18px\s+0\s+0/.test(portraitBlock), '竖屏面板应为顶部圆角 bottom-sheet');
     assert.ok(portraitBlock.includes('stdsh-sheet-up'), '竖屏面板应使用上滑动画');
 });
+
+// v0.3.3 致命回归：ST 移动端给 <html> 挂 transform/perspective 且 body position:fixed，
+// 导致 fixed 浮层以高度塌缩为 0 的 <html> 为包含块，FAB 被推到视口上方（手机打不开）。
+test('移动端 ≤1000px 浮层改用 absolute 相对 body，规避 html transform 包含块塌缩', () => {
+    const mobileBlock = css.split('@media (max-width: 1000px)')[1] || '';
+    assert.ok(mobileBlock.includes('position: absolute'), '≤1000px 媒体查询内应把浮层改为 absolute');
+    for (const sel of ['.stdsh-fab', '.stdsh-panel', '.stdsh-overlay']) {
+        assert.ok(mobileBlock.includes(sel), `≤1000px 块应覆盖 ${sel}`);
+    }
+});
+
+test('浮层 z-index 接近 int32 上限以压过第三方常驻浮动球', () => {
+    const zIndices = [...css.matchAll(/z-index:\s*(\d+)/g)].map(m => Number(m[1]));
+    assert.ok(zIndices.some(z => z >= 2000000000), '至少一个浮层 z-index 应 ≥2e9，压过写卡器等 100004 级浮动球');
+});
+
+test('竖屏 FAB 位于左下角以避开右下角第三方浮动球与发送键', () => {
+    const portraitBlock = css.split('@media (max-width: 600px) and (orientation: portrait)')[1] || '';
+    assert.ok(/\.stdsh-fab\s*\{[^}]*left:\s*max\(16px/.test(portraitBlock), '竖屏 FAB 应设 left 定位');
+    assert.ok(/\.stdsh-fab\s*\{[^}]*right:\s*auto/.test(portraitBlock), '竖屏 FAB 应重置 right:auto');
+});
+
+test('触摸区显式声明 touch-action，避免被 ST body none 继承影响滚动/点击', () => {
+    assert.ok(/\.stdsh-log\s*\{[^}]*touch-action:\s*pan-y/.test(css), '日志区应允许纵向触摸滚动');
+    assert.ok(/\.stdsh-fab\s*,\s*\.stdsh-btn/.test(css), '按钮应声明 touch-action:manipulation');
+});

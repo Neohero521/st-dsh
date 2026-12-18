@@ -6,7 +6,7 @@ import { getSettings, saveSettings } from './settings.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from './planner.js';
 import { SESSION_EVENTS, AGENT_EVENTS } from './dsh/events.js';
 
-const VERSION = '0.3.2';
+const VERSION = '0.3.3';
 
 let panelEl = null;
 let overlayEl = null;
