@@ -265,7 +265,7 @@ test('v0.9.0 消息级操作（编辑/重生成/删除）与模型选择器前�
         'regenerateAssistant', 'deleteMessage', 'regenerateLast', 'editLastUser',
         'openModelPicker', 'closeModelPicker', 'setProvider', 'readCurrentStModel',
         'stdsh-model-modal', 'stdsh-model-sheet', 'stdsh-msg-edit', 'commandArgHint',
-        'truncateFromSeq', 'lastUserSeqBefore', 'removeEvent',
+        'truncateFromSeq', 'lastUserSeqBefore', 'removeEvent', 'seq: event.seq',
     ]) {
         assert.ok(chat.includes(token), `chat.js 缺少 v0.9.0 标记：${token}`);
     }

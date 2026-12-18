@@ -1217,13 +1217,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             const d = event.data || {};
             switch (event.type) {
                 case SESSION_EVENTS.USER_MESSAGE:
-                    appendMessage({ kind: 'user', id: `u_${event.seq}`, content: String(d.content ?? '') });
+                    // 必须透传数字 seq：消息操作（编辑/删除）委托依赖节点 data-seq 定位事件
+                    appendMessage({ kind: 'user', id: `u_${event.seq}`, seq: event.seq, content: String(d.content ?? '') });
                     break;
                 case SESSION_EVENTS.ASSISTANT_MESSAGE: {
                     // 持久消息到达：移除打字机临时气泡，由正式气泡接管（内容一致，无跳变）
                     finishStreaming();
                     if (d.content && String(d.content).trim()) {
-                        appendMessage({ kind: 'assistant', id: `a_${event.seq}`, content: String(d.content) });
+                        appendMessage({ kind: 'assistant', id: `a_${event.seq}`, seq: event.seq, content: String(d.content) });
                     }
                     for (const call of Array.isArray(d.toolCalls) ? d.toolCalls : []) {
                         upsertToolCard({ callId: call.callId, name: call.name, arguments: call.arguments || {}, status: 'running', result: null, isError: false });
