@@ -154,8 +154,9 @@ test('复刻 ST 目录布局后入口可被真实 ESM 加载并完成初始化�
     assert.ok(mod, '入口模块应成功链接');
 
     // readyState=complete 时 boot() 同步执行 initialize()
+    const expectedVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'manifest.json'), 'utf8')).version;
     assert.ok(globalThis.window.STDSH, 'window.STDSH 调试出口应在初始化后挂载');
-    assert.equal(globalThis.window.STDSH.version, '0.3.1');
+    assert.equal(globalThis.window.STDSH.version, expectedVersion);
     assert.equal(globalThis.window.__stdshBooted, true);
 
     fs.rmSync(tmp, { recursive: true, force: true });
