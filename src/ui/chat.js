@@ -1266,10 +1266,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
     async function send() {
         const text = (inputEl?.value || '').trim();
-        if (!text || sendLock) return;
+        if (!text) return;
 
         // 生成中：普通消息进入发送队列（对齐 dsh QueueDock），不再静默丢弃；
         // 斜杠命令不排队（命令需即时执行，且多为控制类）。
+        // 注意：此分支必须在 sendLock 重入检查之前——turn 进行期间 sendLock 恒为 true，
+        // 若先判 sendLock 会把 busy 时的入队/命令全部挡掉（v0.11.0 真机回归抓到的 bug）。
         if (busy) {
             if (text.startsWith('/') && commandRegistry) {
                 const parsed = parseCommand(text);
@@ -1299,6 +1301,9 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             }
             return;
         }
+
+        // 非 busy：sendLock 仅保护「resolveMentions 异步解析期间」的重复点击重入
+        if (sendLock) return;
 
         // 斜杠命令：在发送给 LLM 前拦截，由命令注册表执行（不进入 agent turn）
         if (text.startsWith('/') && commandRegistry) {

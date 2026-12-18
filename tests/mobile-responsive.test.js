@@ -410,6 +410,12 @@ test('v0.11.0 发送队列/反馈/草稿：模块、chat.js 接线与移动竖�
     }
     // 生成中发送必须入队而非静默 return
     assert.ok(/if \(busy\) \{[\s\S]*?sendQueue\?\.enqueue/.test(chat), 'busy 时普通消息应进入发送队列');
+    // 回归 v0.11.0 真机 bug：busy 入队分支必须在 sendLock 重入检查之前，
+    // 否则 turn 期间 sendLock 恒 true 会把 busy 时的入队/命令全部挡掉。
+    const sendFn = chat.slice(chat.indexOf('async function send()'));
+    const busyIdx = sendFn.indexOf('if (busy)');
+    const lockIdx = sendFn.indexOf('if (sendLock) return');
+    assert.ok(busyIdx !== -1 && lockIdx !== -1 && busyIdx < lockIdx, 'send() 中 busy 队列分支必须先于 sendLock 检查');
     // turn 结束应触发队列续跑
     assert.ok(/scheduleQueueDrain\(\)/.test(chat), 'runUserTurn finally 应触发队列 drain');
 
