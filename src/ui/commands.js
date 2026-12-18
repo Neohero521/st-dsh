@@ -406,7 +406,7 @@ export function createCommandRegistry(deps) {
         {
             name: 'st',
             aliases: ['酒馆', '宿主'],
-            description: '酒馆深度桥接：status/context/export/macro/tools/chat/chars/groups/regex/vars/gen/models/settings/slash/send/call',
+            description: '酒馆深度桥接：status/context/export/macro/tools/chat/chars/groups/regex/vars/gen/models/settings/slash/send/call（深度写：message_edit/chat_rename/character_write/api_source_switch/world_entry_write 等经 call 调用）',
             usage: '/st <status|context|export|macro|tools|chat|chars|groups|regex|vars|gen|models|settings|slash|send|call> ...',
             params: [{
                 name: 'sub',
@@ -606,7 +606,7 @@ export function createCommandRegistry(deps) {
                             else appendSystem(`工具 ${fullName} 失败：${r?.message || r?.error || '未知'}`, 'error');
                             return;
                         }
-                        appendSystem(`未知 /st 子命令「${sub}」。可用：status context export macro tools chat chars groups regex vars gen models settings slash send call。`, 'warn');
+                        appendSystem(`未知 /st 子命令「${sub}」。可用：status context export macro tools chat chars groups regex vars gen models settings slash send call。深度写工具（st_message_edit/st_chat_rename/st_character_write/st_api_source_switch/st_world_entry_list/st_world_info_entry_write）请用 /st call <工具名> [JSON] 调用。`, 'warn');
                     } catch (err) {
                         appendSystem(`/st 执行异常：${String(err?.message || err)}`, 'error');
                     }

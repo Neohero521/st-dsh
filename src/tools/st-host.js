@@ -1,18 +1,20 @@
 // src/tools/st-host.js
-// 酒馆宿主动作工具集（v0.14.0「完美操控」扩展到 24 个工具）。
+// 酒馆宿主动作工具集（v0.15.0「完美操控」扩展到 30 个工具 = 15 low + 15 high）。
 // 让 dsh agent 在审批管线保护下操控 SillyTavern 四大面：
 //   ① 聊天消息：st_chat_list / st_chat_search / st_chat_export / st_message_delete /
-//               st_send_message / st_generation_regenerate
+//               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate
 //   ② 角色卡/群/世界书/正则：st_character_list / st_character_read / st_character_select /
-//               st_group_list / st_group_select / st_world_info / st_regex_list
+//               st_character_write / st_group_list / st_group_select / st_world_info /
+//               st_world_entry_list / st_world_info_entry_write / st_regex_list
 //   ③ 生成与模型：st_generation_status / st_generation_start / st_generation_abort /
-//               st_model_list / st_model_select
+//               st_model_list / st_model_select / st_api_source_switch
 //   ④ STscript 与设置/变量：st_slash / st_macro / st_settings_read / st_mvu_read / st_mvu_write /
 //               st_get_context
 // 风险分级：
 //   只读低危（risk=low，默认自动放行）：所有 *_list/*_read/*_search/status/export/macro/context；
-//   写/执行高危（risk=high，经 approval 弹卡，默认拒绝无 UI 场景）：删除消息、触发生成、中止、
-//               重生成、切角色/群、切模型、写变量、执行斜杠命令、追加消息。
+//   写/执行高危（risk=high，经 approval 弹卡，默认拒绝无 UI 场景）：删除/编辑消息、重命名聊天、
+//               触发生成、中止、重生成、切角色/群、切模型/API 源、写角色卡/世界书条目/变量、
+//               执行斜杠命令、追加消息。
 // 安全：宿主缺失返回结构化错误而非抛异常；参数严格校验；所有宿主调用 try/catch；
 //       设置读取走白名单脱敏；高危动作的原生确认（如 deleteMessage askConfirmation=false）
 //       统一由本扩展 approval 内核把关，不重复弹 ST 原生框。
@@ -22,7 +24,10 @@ import { getStHost, readStSnapshot, serializeChatTail, truncateChars } from '../
 import {
     projectChatList, searchChat, projectCharacterList, projectCharacterRead,
     projectGroupList, projectRegexList, projectMvuRead, projectGenerationStatus,
-    projectModelList, projectSettingsRead,
+    projectModelList, projectSettingsRead, projectWorldEntryList,
+    normalizeCharacterWriteArgs, buildCharUpdateCommand,
+    normalizeWorldEntryWriteArgs, normalizeMessageEditArgs,
+    normalizeChatRenameArgs, normalizeApiSourceSwitchArgs,
 } from '../dsh/st-host-read.js';
 
 function hostUnavailable() {
@@ -700,6 +705,272 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 return { ok: true, scope, name, value: args.value, index: writeArgs.index ?? null };
             } catch (err) {
                 return { ok: false, error: 'ST_MVU_WRITE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // ============ v0.15.0 深度结构化写：世界书条目只读列表 ============
+
+    // 25) 世界书条目列表（只读，供条目写工具取 uid）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_world_entry_list',
+        description: '列出指定世界书内的条目（uid/主关键词/备注/内容预览/是否禁用/常量）。只读，供 st_world_info_entry_write 的 uid 参数使用。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                book: { type: 'string', description: '世界书名称（必填）' },
+                limit: { type: 'number', description: '最多返回条数，默认 200，最大 500' },
+            },
+            required: ['book'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const book = String(args.book ?? '').trim();
+            if (!book) return { ok: false, error: 'INVALID_ARGS', message: '参数 book（世界书名称）必填。' };
+            if (typeof host.loadWorldInfo !== 'function') {
+                return { ok: false, error: 'ST_WORLDINFO_UNAVAILABLE', message: '宿主未暴露 loadWorldInfo。' };
+            }
+            try {
+                const data = await host.loadWorldInfo(book);
+                if (!data || typeof data !== 'object' || !data.entries) {
+                    return { ok: false, error: 'ST_WORLD_BOOK_NOT_FOUND', message: `未找到世界书「${book}」或其结构缺少 entries。` };
+                }
+                return { ok: true, book, ...projectWorldEntryList(data, { limit: args.limit }) };
+            } catch (err) {
+                return { ok: false, error: 'ST_WORLD_ENTRY_LIST_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // ============ v0.15.0 高危深度写：消息编辑 / 聊天重命名 / 角色卡写 / API 源 / 世界书条目 ============
+
+    // 26) 编辑单条聊天消息（高危，审批；改 chat 数组 + 重渲染 + 持久化）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_message_edit',
+        description: '编辑 SillyTavern 当前聊天中指定 id 消息的正文（id 来自 st_chat_list）。直接改写 chat 数组对应消息，调用 updateMessageBlock 重渲染并 saveChat 持久化。仅改正文 mes，不改角色/时间/滑动档；swipe 可选指定滑动档下标。不可恢复，高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'number', description: '消息在 chat 数组中的下标（必填）' },
+                text: { type: 'string', description: '新的消息正文（必填，非空）' },
+                swipe: { type: 'number', description: '可选滑动档下标（默认当前档）' },
+            },
+            required: ['id', 'text'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const norm = normalizeMessageEditArgs(args);
+            if (!norm.ok) return norm;
+            if (!Array.isArray(host.chat) || !host.chat[norm.id]) {
+                return { ok: false, error: 'ST_MESSAGE_NOT_FOUND', message: `消息 id ${norm.id} 不存在。` };
+            }
+            if (typeof host.updateMessageBlock !== 'function') {
+                return { ok: false, error: 'ST_MESSAGE_EDIT_UNAVAILABLE', message: '宿主未暴露 updateMessageBlock。' };
+            }
+            const message = host.chat[norm.id];
+            const previous = String(message.mes ?? '');
+            try {
+                message.mes = norm.text;
+                if (norm.swipe !== null && Array.isArray(message.swipes) && message.swipes[norm.swipe] !== undefined) {
+                    message.mes = norm.text; // 主档 mes 始终更新；swipe 档同步写
+                    message.swipes[norm.swipe] = norm.text;
+                }
+                host.updateMessageBlock(norm.id, message, { rerenderMessage: true });
+                if (typeof host.saveChat === 'function') {
+                    await host.saveChat();
+                }
+                return { ok: true, editedId: norm.id, previousLength: previous.length, newLength: norm.text.length, saved: true };
+            } catch (err) {
+                return { ok: false, error: 'ST_MESSAGE_EDIT_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 27) 重命名当前聊天文件（高危，审批；走官方 renameChat）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_chat_rename',
+        description: '重命名 SillyTavern 当前角色/群聊天文件（调用官方 renameChat，自动带当前角色/群上下文）。oldName 缺省使用当前聊天 id；newName 为新文件名（不含扩展名也可）。会改变聊天文件名，高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                newName: { type: 'string', description: '新聊天文件名（必填）' },
+                oldName: { type: 'string', description: '旧聊天文件名（可选，缺省当前聊天）' },
+            },
+            required: ['newName'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const norm = normalizeChatRenameArgs(args);
+            if (!norm.ok) return norm;
+            if (typeof host.renameChat !== 'function') {
+                return { ok: false, error: 'ST_CHAT_RENAME_UNAVAILABLE', message: '宿主未暴露 renameChat。' };
+            }
+            const oldName = norm.oldName || String(host.chatId ?? '');
+            if (!oldName) return { ok: false, error: 'ST_CHAT_ID_MISSING', message: '无法确定当前聊天文件名，请显式提供 oldName。' };
+            try {
+                const result = await host.renameChat(oldName, norm.newName);
+                return { ok: true, oldName, newName: norm.newName, result: result === undefined ? null : String(result) };
+            } catch (err) {
+                return { ok: false, error: 'ST_CHAT_RENAME_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 28) 结构化写角色卡字段（高危，审批；拼官方 /char-update，merge-attributes 落盘）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_character_write',
+        description: '结构化更新 SillyTavern 角色卡字段（走官方 /char-update → /api/characters/merge-attributes，自动刷新角色数据）。可改 name/description/personality/scenario/firstMessage/messageExamples/creatorNotes/systemPrompt/postHistoryInstructions/creator/characterVersion/tags/favorite/talkativeness/world。char 传角色名或 avatar 键，缺省当前角色。只更新提供的字段，未提供的不变。高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 60000,
+        parameters: {
+            type: 'object',
+            properties: {
+                char: { type: 'string', description: '目标角色名或 avatar 键；缺省当前激活角色' },
+                name: { type: 'string', description: '角色名' },
+                description: { type: 'string', description: '角色描述' },
+                personality: { type: 'string', description: '性格' },
+                scenario: { type: 'string', description: '场景' },
+                firstMessage: { type: 'string', description: '开场白' },
+                messageExamples: { type: 'string', description: '示例对话' },
+                creatorNotes: { type: 'string', description: '创作者备注' },
+                systemPrompt: { type: 'string', description: '系统提示词' },
+                postHistoryInstructions: { type: 'string', description: '历史后指令（越狱提示）' },
+                creator: { type: 'string', description: '创作者' },
+                characterVersion: { type: 'string', description: '角色版本' },
+                tags: { type: 'string', description: '卡片标签，逗号分隔（数组也可）' },
+                favorite: { type: 'boolean', description: '是否收藏' },
+                talkativeness: { type: 'number', description: '群聊发言倾向 0.0~1.0' },
+                world: { type: 'string', description: '绑定的世界书名' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const norm = normalizeCharacterWriteArgs(args);
+            if (!norm.ok) return norm;
+            const runner = typeof host.executeSlashCommandsWithOptions === 'function'
+                ? host.executeSlashCommandsWithOptions.bind(host)
+                : null;
+            if (!runner) return { ok: false, error: 'ST_SLASH_UNAVAILABLE', message: '宿主未暴露 executeSlashCommandsWithOptions。' };
+            // 若指定 char，先在本地 characters 中校验存在，避免 ST 端静默失败。
+            if (norm.char && Array.isArray(host.characters)) {
+                const found = host.characters.some((c) => c && (
+                    String(c.name ?? '').toLowerCase() === norm.char.toLowerCase()
+                    || String(c.avatar ?? '').toLowerCase() === norm.char.toLowerCase()
+                ));
+                if (!found) return { ok: false, error: 'ST_CHARACTER_NOT_FOUND', message: `未找到角色「${norm.char}」。` };
+            }
+            const command = buildCharUpdateCommand(norm);
+            try {
+                const result = await runner(command, { handleParserErrors: true, handleExecutionErrors: false });
+                return { ok: true, command, char: norm.char || 'current', fields: Object.keys(norm.fields), result: result === undefined ? null : String(result) };
+            } catch (err) {
+                return { ok: false, error: 'ST_CHARACTER_WRITE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 29) 跨 API 源切换（高危，审批；走官方 /api <source> quiet=true）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_api_source_switch',
+        description: '切换 SillyTavern 当前 API 源（走官方 /api <source> quiet=true，由 CONNECT_API_MAP 驱动，会联动 main_api 与 chat_completion_source 并尝试连接）。source 必须是已注册源键（如 openai/claude/openrouter/custom/makersuite）。切换后可用 st_model_select 在该源内选模型。高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 60000,
+        parameters: {
+            type: 'object',
+            properties: { source: { type: 'string', description: 'API 源键（必填，来自 st_model_list 的 apiSources）' } },
+            required: ['source'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const sources = host.CONNECT_API_MAP && typeof host.CONNECT_API_MAP === 'object' ? Object.keys(host.CONNECT_API_MAP) : [];
+            const norm = normalizeApiSourceSwitchArgs(args, sources);
+            if (!norm.ok) return norm;
+            const runner = typeof host.executeSlashCommandsWithOptions === 'function'
+                ? host.executeSlashCommandsWithOptions.bind(host)
+                : null;
+            if (!runner) return { ok: false, error: 'ST_SLASH_UNAVAILABLE', message: '宿主未暴露 executeSlashCommandsWithOptions。' };
+            const command = `/api ${norm.source} quiet=true`;
+            try {
+                const result = await runner(command, { handleParserErrors: true, handleExecutionErrors: false });
+                return { ok: true, command, source: norm.source, result: result === undefined ? null : String(result) };
+            } catch (err) {
+                return { ok: false, error: 'ST_API_SOURCE_SWITCH_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 30) 世界书条目新建/更新/删除（高危，审批；create/update 走官方斜杠，delete 走 load→改→save）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_world_info_entry_write',
+        description: '结构化写 SillyTavern 世界书条目：action=create 新建（key/content，返回 uid）；action=update 按 uid 改字段（field 默认 content，支持 key/comment/constant/disable/order/position/selective 等，value 类型自动转换）；action=delete 按 uid 删除（不可恢复）。create/update 走官方 /createentry、/setentryfield；delete 走 loadWorldInfo→delete entries[uid]→saveWorldInfo。高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 60000,
+        parameters: {
+            type: 'object',
+            properties: {
+                book: { type: 'string', description: '世界书名称（必填）' },
+                action: { type: 'string', enum: ['create', 'update', 'delete'], description: '操作类型，默认 update' },
+                uid: { type: 'string', description: '条目 uid（update/delete 必填，来自 st_world_entry_list）' },
+                key: { type: 'string', description: 'create 时的主关键词（可选，逗号分隔多个）' },
+                content: { type: 'string', description: 'create 时的条目正文（可选）' },
+                field: { type: 'string', description: 'update 字段名，默认 content（如 key/comment/constant/disable/order）' },
+                value: { description: 'update 字段值（字符串/数字/布尔/数组）' },
+            },
+            required: ['book'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const norm = normalizeWorldEntryWriteArgs(args);
+            if (!norm.ok) return norm;
+            const runner = typeof host.executeSlashCommandsWithOptions === 'function'
+                ? host.executeSlashCommandsWithOptions.bind(host)
+                : null;
+            const quote = (v) => `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+            try {
+                if (norm.action === 'create') {
+                    if (!runner) return { ok: false, error: 'ST_SLASH_UNAVAILABLE', message: '宿主未暴露 executeSlashCommandsWithOptions。' };
+                    const cmd = `/createentry file=${quote(norm.book)}${norm.key ? ` key=${quote(norm.key)}` : ''}${norm.content ? ` ${quote(norm.content)}` : ''}`;
+                    const result = await runner(cmd, { handleParserErrors: true, handleExecutionErrors: false });
+                    return { ok: true, action: 'create', book: norm.book, command: cmd, uid: result === undefined ? null : String(result), result: result === undefined ? null : String(result) };
+                }
+                if (norm.action === 'update') {
+                    if (!runner) return { ok: false, error: 'ST_SLASH_UNAVAILABLE', message: '宿主未暴露 executeSlashCommandsWithOptions。' };
+                    const rawValue = Array.isArray(norm.value) ? norm.value.join(',') : String(norm.value);
+                    const cmd = `/setentryfield file=${quote(norm.book)} uid=${quote(norm.uid)} field=${quote(norm.field)} ${quote(rawValue)}`;
+                    const result = await runner(cmd, { handleParserErrors: true, handleExecutionErrors: false });
+                    return { ok: true, action: 'update', book: norm.book, uid: norm.uid, field: norm.field, command: cmd, result: result === undefined ? null : String(result) };
+                }
+                // delete：官方无斜杠命令，直接 load→删→save（审批内核已把关，不弹 ST 原生确认）
+                if (typeof host.loadWorldInfo !== 'function' || typeof host.saveWorldInfo !== 'function') {
+                    return { ok: false, error: 'ST_WORLDINFO_UNAVAILABLE', message: '宿主未暴露 loadWorldInfo/saveWorldInfo。' };
+                }
+                const data = await host.loadWorldInfo(norm.book);
+                if (!data || typeof data !== 'object' || !data.entries) {
+                    return { ok: false, error: 'ST_WORLD_BOOK_NOT_FOUND', message: `未找到世界书「${norm.book}」。` };
+                }
+                if (!Object.prototype.hasOwnProperty.call(data.entries, norm.uid)) {
+                    return { ok: false, error: 'ST_WORLD_ENTRY_NOT_FOUND', message: `世界书「${norm.book}」中不存在 uid=${norm.uid} 的条目。` };
+                }
+                delete data.entries[norm.uid];
+                await host.saveWorldInfo(norm.book, data, true);
+                if (typeof host.reloadWorldInfoEditor === 'function') {
+                    try { host.reloadWorldInfoEditor(norm.book); } catch { /* 编辑器刷新失败不影响落盘 */ }
+                }
+                return { ok: true, action: 'delete', book: norm.book, uid: norm.uid, saved: true };
+            } catch (err) {
+                return { ok: false, error: 'ST_WORLD_ENTRY_WRITE_ERROR', message: String(err?.message || err) };
             }
         },
     })));

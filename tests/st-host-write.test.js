@@ -1,0 +1,291 @@
+// tests/st-host-write.test.js
+// v0.15.0 酒馆宿主「深度结构化写」：纯函数校验/投影 + 新增 st_* 工具注册/高危适配/闭环。
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { ToolRegistry } from '../src/dsh/tools.js';
+import { registerStHostTools } from '../src/tools/st-host.js';
+import {
+    normalizeCharacterWriteArgs, buildCharUpdateCommand,
+    normalizeWorldEntryWriteArgs, normalizeWorldEntryField, projectWorldEntryList,
+    normalizeMessageEditArgs, normalizeChatRenameArgs, normalizeApiSourceSwitchArgs,
+    CHARACTER_WRITE_FIELDS, WORLD_ENTRY_FIELDS,
+} from '../src/dsh/st-host-read.js';
+
+/* ---------------- 纯函数：角色卡写 ---------------- */
+
+test('normalizeCharacterWriteArgs 白名单字段、布尔/数字/标签规范化', () => {
+    const r = normalizeCharacterWriteArgs({
+        description: '  新描述  ', favorite: true, talkativeness: '0.8',
+        tags: ['A', ' B ', ''], unknown: 'x',
+    });
+    assert.equal(r.ok, true);
+    assert.equal(r.fields.description, '新描述');
+    assert.equal(r.fields.favorite, 'true');
+    assert.equal(r.fields.talkativeness, '0.8');
+    assert.equal(r.fields.tags, 'A,B'); // 数组标签规范化为逗号分隔字符串（/char-update 内部再 split）
+    assert.equal('unknown' in r.fields, false);
+    assert.equal(r.char, undefined);
+});
+
+test('normalizeCharacterWriteArgs 接受 char 定位与数组标签，空字段报错', () => {
+    const r = normalizeCharacterWriteArgs({ char: 'Alice', name: '爱丽丝' });
+    assert.equal(r.ok, true);
+    assert.equal(r.char, 'Alice');
+    assert.equal(r.fields.name, '爱丽丝');
+    const empty = normalizeCharacterWriteArgs({});
+    assert.equal(empty.ok, false);
+    assert.equal(empty.error, 'INVALID_ARGS');
+    const badFav = normalizeCharacterWriteArgs({ favorite: 'yes' });
+    assert.equal(badFav.ok, false);
+    const badTalk = normalizeCharacterWriteArgs({ talkativeness: 2 });
+    assert.equal(badTalk.ok, false);
+});
+
+test('buildCharUpdateCommand 拼官方 /char-update 并转义引号', () => {
+    const cmd = buildCharUpdateCommand({
+        char: 'A"li', fields: { description: 'he said "hi"', favorite: 'true' },
+    });
+    assert.match(cmd, /^\/char-update /);
+    assert.match(cmd, /char="A\\"li"/);
+    assert.match(cmd, /description="he said \\"hi\\""/);
+    assert.match(cmd, /favorite="true"/);
+});
+
+/* ---------------- 纯函数：世界书条目 ---------------- */
+
+test('normalizeWorldEntryField 数组/布尔/数字/字符串类型转换与白名单', () => {
+    assert.deepEqual(normalizeWorldEntryField('key', ['a', 'b']).value, ['a', 'b']);
+    assert.deepEqual(normalizeWorldEntryField('key', 'a, b ,c').value, ['a', 'b', 'c']);
+    assert.equal(normalizeWorldEntryField('constant', 'true').value, true);
+    assert.equal(normalizeWorldEntryField('disable', 0).value, false);
+    assert.equal(normalizeWorldEntryField('order', '12').value, 12);
+    assert.equal(normalizeWorldEntryField('content', 'x').value, 'x');
+    const bad = normalizeWorldEntryField('evilField', 'x');
+    assert.equal(bad.ok, false);
+    const badBool = normalizeWorldEntryField('constant', 'maybe');
+    assert.equal(badBool.ok, false);
+});
+
+test('normalizeWorldEntryWriteArgs create/update/delete 分支与必填校验', () => {
+    const create = normalizeWorldEntryWriteArgs({ book: '书A', action: 'create', key: '剑', content: '正文' });
+    assert.equal(create.ok, true);
+    assert.equal(create.action, 'create');
+    assert.equal(create.uid, null);
+
+    const upd = normalizeWorldEntryWriteArgs({ book: '书A', action: 'update', uid: '7', field: 'disable', value: true });
+    assert.equal(upd.ok, true);
+    assert.equal(upd.uid, '7');
+    assert.equal(upd.value, true);
+
+    const del = normalizeWorldEntryWriteArgs({ book: '书A', action: 'delete', uid: '7' });
+    assert.equal(del.ok, true);
+    assert.equal(del.action, 'delete');
+
+    assert.equal(normalizeWorldEntryWriteArgs({ action: 'create', key: 'k' }).ok, false); // 缺 book
+    assert.equal(normalizeWorldEntryWriteArgs({ book: '书A', action: 'update', uid: '1' }).ok, false); // 缺 value
+    assert.equal(normalizeWorldEntryWriteArgs({ book: '书A', action: 'delete' }).ok, false); // 缺 uid
+    assert.equal(normalizeWorldEntryWriteArgs({ book: '书A', action: 'explode' }).ok, false);
+    // create 既无 key 也无 content
+    assert.equal(normalizeWorldEntryWriteArgs({ book: '书A', action: 'create' }).ok, false);
+});
+
+test('projectWorldEntryList 投影 uid/key/预览/禁用态', () => {
+    const data = { entries: {
+        1: { uid: 1, key: ['剑', '武器'], comment: '备注', content: 'x'.repeat(250), disable: true, constant: false, order: 5 },
+        2: { uid: 2, key: '盾', content: '短', constant: true },
+    } };
+    const r = projectWorldEntryList(data, { limit: 10 });
+    assert.equal(r.count, 2);
+    assert.equal(r.entries[0].uid, 1);
+    assert.equal(r.entries[0].key, '剑, 武器');
+    assert.equal(r.entries[0].disabled, true);
+    assert.equal(r.entries[1].constant, true);
+    assert.equal(projectWorldEntryList(null).count, 0);
+});
+
+/* ---------------- 纯函数：消息编辑 / 重命名 / API 源 ---------------- */
+
+test('normalizeMessageEditArgs 校验 id/text/swipe', () => {
+    const ok = normalizeMessageEditArgs({ id: '3', text: ' 新正文 ', swipe: '2' });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.id, 3);
+    assert.equal(ok.text, '新正文');
+    assert.equal(ok.swipe, 2);
+    assert.equal(normalizeMessageEditArgs({ id: -1, text: 'x' }).ok, false);
+    assert.equal(normalizeMessageEditArgs({ id: 1, text: '  ' }).ok, false);
+    assert.equal(normalizeMessageEditArgs({ id: 1, text: 'x', swipe: -1 }).ok, false);
+});
+
+test('normalizeChatRenameArgs 缺省 oldName、newName 必填', () => {
+    const r = normalizeChatRenameArgs({ newName: '新聊天' });
+    assert.equal(r.ok, true);
+    assert.equal(r.oldName, null);
+    assert.equal(r.newName, '新聊天');
+    assert.equal(normalizeChatRenameArgs({}).ok, false);
+});
+
+test('normalizeApiSourceSwitchArgs 枚举校验 CONNECT_API_MAP', () => {
+    const ok = normalizeApiSourceSwitchArgs({ source: 'OpenAI' }, ['openai', 'claude']);
+    assert.equal(ok.ok, true);
+    assert.equal(ok.source, 'openai');
+    assert.equal(normalizeApiSourceSwitchArgs({ source: 'nope' }, ['openai']).ok, false);
+    // 宿主未提供源清单时不做枚举拦截（执行器仍可尝试）
+    assert.equal(normalizeApiSourceSwitchArgs({ source: 'custom' }, []).ok, true);
+    assert.equal(normalizeApiSourceSwitchArgs({}).ok, false);
+});
+
+/* ---------------- 工具注册与宿主适配 ---------------- */
+
+function makeWriteHost(overrides = {}) {
+    const calls = {
+        slash: [], updateBlock: [], saveChat: [], rename: [], loadWI: [], saveWI: [],
+        reloadEditor: [],
+    };
+    const host = {
+        characters: [{ name: '艾拉', avatar: 'ella.png' }],
+        characterId: 0,
+        chat: [
+            { is_user: true, name: '我', mes: '旧消息' },
+            { is_user: false, name: '艾拉', mes: '旧回复', swipes: ['旧回复', '滑动档2'] },
+        ],
+        chatId: 'old-chat.json',
+        CONNECT_API_MAP: { openai: { selected: 'openai' }, claude: { selected: 'openai' } },
+        executeSlashCommandsWithOptions: async (cmd) => { calls.slash.push(cmd); return 'ok'; },
+        updateMessageBlock: (id, msg, opts) => { calls.updateBlock.push({ id, mes: msg.mes, rerender: opts.rerenderMessage }); },
+        saveChat: async () => { calls.saveChat.push(1); },
+        renameChat: async (oldName, newName) => { calls.rename.push({ oldName, newName }); return newName; },
+        loadWorldInfo: async (name) => {
+            calls.loadWI.push(name);
+            return { entries: {
+                7: { uid: 7, key: ['剑'], content: '旧内容', disable: false },
+            } };
+        },
+        saveWorldInfo: async (name, data, immediately) => { calls.saveWI.push({ name, immediately, uid: data.entries[7] ? 7 : null, has7: !!data.entries[7] }); },
+        reloadWorldInfoEditor: (name) => { calls.reloadEditor.push(name); },
+        ...overrides,
+    };
+    host._calls = calls;
+    return host;
+}
+
+function setup(host) {
+    const registry = new ToolRegistry();
+    const unregister = registerStHostTools({ tools: registry }, { getHost: () => host });
+    return { registry, unregister };
+}
+
+test('st_world_entry_list 只读：真实 loadWorldInfo 并投影', async () => {
+    const host = makeWriteHost();
+    const { registry } = setup(host);
+    const r = await registry.get('st_world_entry_list').execute({ book: '书A' });
+    assert.equal(r.ok, true);
+    assert.equal(r.count, 1);
+    assert.equal(r.entries[0].uid, 7);
+    assert.equal(host._calls.loadWI[0], '书A');
+    const missing = await registry.get('st_world_entry_list').execute({});
+    assert.equal(missing.ok, false);
+    assert.equal(missing.error, 'INVALID_ARGS');
+});
+
+test('st_message_edit 高危：改数组+重渲染+saveChat，缺 id/不存在报错', async () => {
+    const host = makeWriteHost();
+    const { registry } = setup(host);
+    const r = await registry.get('st_message_edit').execute({ id: 1, text: '新回复' });
+    assert.equal(r.ok, true);
+    assert.equal(host.chat[1].mes, '新回复');
+    assert.deepEqual(host._calls.updateBlock[0], { id: 1, mes: '新回复', rerender: true });
+    assert.equal(host._calls.saveChat.length, 1);
+
+    const bad = await registry.get('st_message_edit').execute({ id: 99, text: 'x' });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.error, 'ST_MESSAGE_NOT_FOUND');
+    const invalid = await registry.get('st_message_edit').execute({ id: -1, text: 'x' });
+    assert.equal(invalid.ok, false);
+    assert.equal(invalid.error, 'INVALID_ARGS');
+});
+
+test('st_chat_rename 高危：缺省用当前 chatId，显式 oldName 优先', async () => {
+    const host = makeWriteHost();
+    const { registry } = setup(host);
+    const r = await registry.get('st_chat_rename').execute({ newName: '新名字' });
+    assert.equal(r.ok, true);
+    assert.deepEqual(host._calls.rename[0], { oldName: 'old-chat.json', newName: '新名字' });
+    const r2 = await registry.get('st_chat_rename').execute({ oldName: 'a.json', newName: 'b' });
+    assert.equal(host._calls.rename[1].oldName, 'a.json');
+    const bad = await registry.get('st_chat_rename').execute({});
+    assert.equal(bad.ok, false);
+});
+
+test('st_character_write 高危：拼 /char-update 并校验角色存在', async () => {
+    const host = makeWriteHost();
+    const { registry } = setup(host);
+    const r = await registry.get('st_character_write').execute({ char: '艾拉', description: '新描述', favorite: true });
+    assert.equal(r.ok, true);
+    assert.equal(r.fields.length, 2);
+    assert.match(host._calls.slash[0], /^\/char-update /);
+    assert.match(host._calls.slash[0], /char="艾拉"/);
+    assert.match(host._calls.slash[0], /description="新描述"/);
+    assert.match(host._calls.slash[0], /favorite="true"/);
+
+    const notFound = await registry.get('st_character_write').execute({ char: '不存在', description: 'x' });
+    assert.equal(notFound.ok, false);
+    assert.equal(notFound.error, 'ST_CHARACTER_NOT_FOUND');
+    const noFields = await registry.get('st_character_write').execute({});
+    assert.equal(noFields.ok, false);
+    assert.equal(noFields.error, 'INVALID_ARGS');
+});
+
+test('st_api_source_switch 高危：枚举校验后走 /api quiet', async () => {
+    const host = makeWriteHost();
+    const { registry } = setup(host);
+    const r = await registry.get('st_api_source_switch').execute({ source: 'claude' });
+    assert.equal(r.ok, true);
+    assert.equal(host._calls.slash[0], '/api claude quiet=true');
+    const bad = await registry.get('st_api_source_switch').execute({ source: 'nope' });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.error, 'INVALID_ARGS');
+});
+
+test('st_world_info_entry_write：create/update 走斜杠，delete 走 load→删→save', async () => {
+    const host = makeWriteHost();
+    const { registry } = setup(host);
+
+    const create = await registry.get('st_world_info_entry_write').execute({ book: '书A', action: 'create', key: '剑', content: '剑身发光' });
+    assert.equal(create.ok, true);
+    assert.match(host._calls.slash[0], /^\/createentry file="书A" key="剑" "剑身发光"$/);
+
+    const update = await registry.get('st_world_info_entry_write').execute({ book: '书A', action: 'update', uid: '7', field: 'disable', value: true });
+    assert.equal(update.ok, true);
+    assert.match(host._calls.slash[1], /^\/setentryfield file="书A" uid="7" field="disable" "true"$/);
+
+    const del = await registry.get('st_world_info_entry_write').execute({ book: '书A', action: 'delete', uid: '7' });
+    assert.equal(del.ok, true);
+    assert.equal(host._calls.saveWI.length, 1);
+    assert.equal(host._calls.saveWI[0].immediately, true);
+    assert.equal(host._calls.saveWI[0].has7, false);
+    assert.equal(host._calls.reloadEditor[0], '书A');
+
+    const missing = await registry.get('st_world_info_entry_write').execute({ book: '书A', action: 'delete', uid: '999' });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.error, 'ST_WORLD_ENTRY_NOT_FOUND');
+});
+
+test('v0.15.0 新工具宿主缺失统一 ST_HOST_UNAVAILABLE', async () => {
+    const registry = new ToolRegistry();
+    registerStHostTools({ tools: registry }, { getHost: () => null });
+    for (const name of ['st_world_entry_list', 'st_message_edit', 'st_chat_rename',
+        'st_character_write', 'st_api_source_switch', 'st_world_info_entry_write']) {
+        const r = await registry.get(name).execute({ id: 1, text: 'x', newName: 'n', source: 'openai', book: 'b', uid: '1', field: 'content', value: 'v', description: 'd' });
+        assert.equal(r.ok, false, `${name} 应 ok:false`);
+        assert.equal(r.error, 'ST_HOST_UNAVAILABLE', `${name} 应 ST_HOST_UNAVAILABLE`);
+    }
+});
+
+test('字段白名单常量完整', () => {
+    assert.equal(typeof CHARACTER_WRITE_FIELDS, 'object');
+    assert.equal(CHARACTER_WRITE_FIELDS.description, 'description');
+    assert.equal(CHARACTER_WRITE_FIELDS.firstMessage, 'firstMessage');
+    assert.ok(WORLD_ENTRY_FIELDS.includes('content'));
+    assert.ok(WORLD_ENTRY_FIELDS.includes('key'));
+});

@@ -219,6 +219,214 @@ export function projectModelList(host) {
     };
 }
 
+/* ==================== v0.15.0 深度结构化写：纯函数校验/投影层 ==================== */
+
+/**
+ * 角色卡可结构化写字段白名单（对齐 ST 1.19 官方 /char-update 的 getCharacterFieldArgs）。
+ * 键为扩展工具入参（camelCase），值为最终拼给 /char-update 的命名参数名（ST 同样 camelCase）。
+ * 注意：/char-update 内部再映射到角色数据字段（firstMessage→first_mes 等）并 POST /api/characters/merge-attributes。
+ */
+export const CHARACTER_WRITE_FIELDS = {
+    name: 'name',
+    description: 'description',
+    personality: 'personality',
+    scenario: 'scenario',
+    firstMessage: 'firstMessage',
+    messageExamples: 'messageExamples',
+    creatorNotes: 'creatorNotes',
+    systemPrompt: 'systemPrompt',
+    postHistoryInstructions: 'postHistoryInstructions',
+    creator: 'creator',
+    characterVersion: 'characterVersion',
+    tags: 'tags',
+    favorite: 'favorite',
+    talkativeness: 'talkativeness',
+    world: 'world',
+};
+
+/** 角色卡文本类字段最大长度（防止超长参数撑爆斜杠命令/请求体）。 */
+const CHARACTER_TEXT_MAX = 20000;
+
+/**
+ * 校验并规范化角色卡写参数。
+ * @param {object} args 工具入参
+ * @returns {{ok:true, char?:string, fields:object} | {ok:false, error:string, message:string}}
+ */
+export function normalizeCharacterWriteArgs(args = {}) {
+    const char = args.char != null ? String(args.char).trim() : '';
+    const fields = {};
+    for (const [inputKey, cmdKey] of Object.entries(CHARACTER_WRITE_FIELDS)) {
+        if (args[inputKey] === undefined || args[inputKey] === null || args[inputKey] === '') continue;
+        let value = args[inputKey];
+        if (inputKey === 'favorite') {
+            if (typeof value === 'boolean') value = value ? 'true' : 'false';
+            else value = String(value).trim().toLowerCase();
+            if (value !== 'true' && value !== 'false') {
+                return { ok: false, error: 'INVALID_ARGS', message: 'favorite 必须是布尔值 true/false。' };
+            }
+        } else if (inputKey === 'talkativeness') {
+            const n = Number(value);
+            if (!Number.isFinite(n) || n < 0 || n > 1) {
+                return { ok: false, error: 'INVALID_ARGS', message: 'talkativeness 必须是 0.0~1.0 的数字。' };
+            }
+            value = String(n);
+        } else if (inputKey === 'tags') {
+            // 接受数组或逗号分隔字符串，统一成逗号分隔字符串（/char-update 内部再 split）。
+            if (Array.isArray(value)) value = value.map((t) => String(t).trim()).filter(Boolean).join(',');
+            else value = String(value).trim();
+            if (!value) continue;
+        } else {
+            value = truncateChars(String(value).trim(), CHARACTER_TEXT_MAX);
+            if (!value) continue;
+        }
+        fields[cmdKey] = value;
+    }
+    if (Object.keys(fields).length === 0) {
+        return { ok: false, error: 'INVALID_ARGS', message: '至少提供一个要更新的角色字段（如 description、firstMessage、personality）。' };
+    }
+    return { ok: true, char: char || undefined, fields };
+}
+
+/**
+ * 把角色写参数拼成官方 /char-update 命令字符串（命名参数，值做双引号转义）。
+ * 纯函数，便于单测；执行器在 st-host.js。
+ */
+export function buildCharUpdateCommand({ char, fields } = {}) {
+    const quote = (v) => `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    const parts = [];
+    if (char) parts.push(`char=${quote(char)}`);
+    for (const [k, v] of Object.entries(fields || {})) {
+        parts.push(`${k}=${quote(v)}`);
+    }
+    return `/char-update ${parts.join(' ')}`.trim();
+}
+
+/** 世界书条目允许结构化写的字段（对齐 ST newWorldInfoEntryDefinition 的常用标量/数组字段）。 */
+export const WORLD_ENTRY_FIELDS = [
+    'key', 'keysecondary', 'comment', 'content', 'constant', 'vectorized', 'selective',
+    'selectiveLogic', 'addMemo', 'order', 'position', 'disable', 'ignoreBudget',
+    'excludeRecursion', 'preventRecursion', 'displayIndex', 'probability', 'useProbability',
+    'depth', 'scanDepth', 'caseSensitive', 'matchWholeWords', 'useGroupScoring', 'automationId',
+    'role', 'sticky', 'cooldown', 'delay',
+];
+
+/** 世界书条目字段值规范化：数组字段接受数组/逗号串，布尔/数字按类型转换，其余字符串。 */
+export function normalizeWorldEntryField(field, value) {
+    if (!WORLD_ENTRY_FIELDS.includes(field)) {
+        return { ok: false, error: 'INVALID_ARGS', message: `不支持的世界书条目字段「${field}」。允许：${WORLD_ENTRY_FIELDS.join('、')}` };
+    }
+    const ARRAY_FIELDS = ['key', 'keysecondary'];
+    const BOOL_FIELDS = ['constant', 'vectorized', 'selective', 'addMemo', 'disable', 'ignoreBudget',
+        'excludeRecursion', 'preventRecursion', 'useProbability', 'caseSensitive', 'matchWholeWords',
+        'useGroupScoring', 'sticky'];
+    const NUMBER_FIELDS = ['order', 'position', 'displayIndex', 'probability', 'depth', 'scanDepth',
+        'role', 'cooldown', 'delay'];
+    if (ARRAY_FIELDS.includes(field)) {
+        const arr = Array.isArray(value)
+            ? value.map((v) => String(v).trim()).filter(Boolean)
+            : String(value ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+        if (arr.length === 0) return { ok: false, error: 'INVALID_ARGS', message: `字段 ${field} 至少需要一个值。` };
+        return { ok: true, value: arr };
+    }
+    if (BOOL_FIELDS.includes(field)) {
+        if (typeof value === 'boolean') return { ok: true, value };
+        const s = String(value).trim().toLowerCase();
+        if (s === 'true' || s === '1' || s === 'on') return { ok: true, value: true };
+        if (s === 'false' || s === '0' || s === 'off') return { ok: true, value: false };
+        return { ok: false, error: 'INVALID_ARGS', message: `字段 ${field} 必须是布尔值。` };
+    }
+    if (NUMBER_FIELDS.includes(field)) {
+        const n = Number(value);
+        if (!Number.isFinite(n)) return { ok: false, error: 'INVALID_ARGS', message: `字段 ${field} 必须是数字。` };
+        return { ok: true, value: n };
+    }
+    return { ok: true, value: truncateChars(String(value ?? ''), 20000) };
+}
+
+/** 校验世界书条目 upsert 入参（action=create/update/delete）。 */
+export function normalizeWorldEntryWriteArgs(args = {}) {
+    const book = String(args.book ?? args.file ?? '').trim();
+    if (!book) return { ok: false, error: 'INVALID_ARGS', message: '参数 book（世界书名称）必填。' };
+    const action = String(args.action ?? 'update').toLowerCase();
+    if (!['create', 'update', 'delete'].includes(action)) {
+        return { ok: false, error: 'INVALID_ARGS', message: 'action 必须是 create / update / delete。' };
+    }
+    const uid = args.uid === undefined || args.uid === null ? '' : String(args.uid).trim();
+    if (action === 'create') {
+        const key = args.key != null ? String(args.key).trim() : '';
+        const content = args.content != null ? String(args.content) : '';
+        if (!key && !content.trim()) {
+            return { ok: false, error: 'INVALID_ARGS', message: '新建条目至少提供 key 或 content。' };
+        }
+        return { ok: true, action, book, uid: null, key, content: truncateChars(content, 20000) };
+    }
+    if (!uid) return { ok: false, error: 'INVALID_ARGS', message: `${action} 操作必须提供 uid（来自 st_world_info 或 st_world_entry_list）。` };
+    if (action === 'delete') return { ok: true, action, book, uid };
+    // update
+    const field = String(args.field ?? 'content').trim() || 'content';
+    if (args.value === undefined || args.value === null) {
+        return { ok: false, error: 'INVALID_ARGS', message: 'update 操作必须提供 value（要写入字段的值）。' };
+    }
+    const norm = normalizeWorldEntryField(field, args.value);
+    if (!norm.ok) return norm;
+    return { ok: true, action, book, uid, field, value: norm.value };
+}
+
+/** 投影世界书条目列表（供 st_world_entry_list 只读工具，uid/key/comment/content 预览/启用态）。 */
+export function projectWorldEntryList(bookData, { limit = 200 } = {}) {
+    if (!bookData || typeof bookData !== 'object' || !bookData.entries) {
+        return { count: 0, entries: [] };
+    }
+    const entriesObj = bookData.entries;
+    const list = Array.isArray(entriesObj) ? entriesObj : Object.values(entriesObj);
+    const out = list.filter((e) => e && typeof e === 'object').map((e) => ({
+        uid: e.uid ?? null,
+        key: Array.isArray(e.key) ? e.key.join(', ') : String(e.key ?? ''),
+        comment: String(e.comment ?? ''),
+        contentPreview: truncateChars(String(e.content ?? ''), 200),
+        disabled: e.disable === true,
+        constant: e.constant === true,
+        selective: e.selective !== false,
+        order: e.order ?? null,
+    }));
+    const n = Math.min(500, Math.max(1, Number(limit) || 200));
+    return { count: out.length, entries: out.slice(0, n) };
+}
+
+/** 校验聊天消息编辑入参（id 非负整数、text 非空、可选 swipe）。 */
+export function normalizeMessageEditArgs(args = {}) {
+    const id = Number(args.id);
+    if (!Number.isInteger(id) || id < 0) {
+        return { ok: false, error: 'INVALID_ARGS', message: '参数 id 必须是非负整数（消息下标，来自 st_chat_list）。' };
+    }
+    const text = String(args.text ?? '').trim();
+    if (!text) return { ok: false, error: 'INVALID_ARGS', message: '参数 text 必填且为非空字符串。' };
+    const swipe = args.swipe === undefined || args.swipe === null ? null : Number(args.swipe);
+    if (swipe !== null && (!Number.isInteger(swipe) || swipe < 0)) {
+        return { ok: false, error: 'INVALID_ARGS', message: '参数 swipe 必须是非负整数（可选，消息滑动档下标）。' };
+    }
+    return { ok: true, id, text: truncateChars(text, 20000), swipe };
+}
+
+/** 校验聊天重命名入参。 */
+export function normalizeChatRenameArgs(args = {}) {
+    const newName = String(args.newName ?? args.new_name ?? '').trim();
+    if (!newName) return { ok: false, error: 'INVALID_ARGS', message: '参数 newName（新聊天文件名）必填。' };
+    const oldName = args.oldName != null ? String(args.oldName).trim() : '';
+    return { ok: true, oldName: oldName || null, newName: truncateChars(newName, 200) };
+}
+
+/** 校验跨 API 源切换入参（source 必须在 CONNECT_API_MAP 键内；host 缺失时由执行器降级）。 */
+export function normalizeApiSourceSwitchArgs(args = {}, apiSources = []) {
+    const source = String(args.source ?? args.api ?? '').trim().toLowerCase();
+    if (!source) return { ok: false, error: 'INVALID_ARGS', message: '参数 source（API 源键，如 openai/claude/openrouter/custom）必填。' };
+    const known = Array.isArray(apiSources) ? apiSources.map((s) => String(s).toLowerCase()) : [];
+    if (known.length && !known.includes(source)) {
+        return { ok: false, error: 'INVALID_ARGS', message: `未知 API 源「${source}」。已注册：${known.join('、')}。` };
+    }
+    return { ok: true, source };
+}
+
 /** 脱敏读取关键生成设置（白名单 + 密钥正则双保险）。 */
 export function projectSettingsRead(host) {
     if (!host || typeof host !== 'object') return { available: false };
