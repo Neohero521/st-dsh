@@ -16,7 +16,7 @@ function h(tag, className, html) {
     return node;
 }
 
-export function createChatView(ctx, { onBusyChange } = {}) {
+export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let root = null;
     let scrollEl = null;
     let inputEl = null;
@@ -214,6 +214,8 @@ export function createChatView(ctx, { onBusyChange } = {}) {
             sessionTitleEl.textContent = cur ? cur.title : '新会话';
         }
         if (deleteSessionBtn) deleteSessionBtn.disabled = !current;
+        // 会话列表/当前会话变化后通知外层刷新顶部统计（异步 loadSession 回填内存 store 后也会走到这里）
+        try { onStatsChange?.(); } catch { /* 统计回调失败不影响对话 */ }
     }
 
     async function switchSession(sessionId) {

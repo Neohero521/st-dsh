@@ -8,7 +8,7 @@ import { createStLlmAdapter, createDemoLlmAdapter } from './planner.js';
 import { SESSION_EVENTS, AGENT_EVENTS } from './dsh/events.js';
 import { createChatView } from './ui/chat.js';
 
-const VERSION = '0.4.2';
+const VERSION = '0.4.3';
 
 let panelEl = null;
 let overlayEl = null;
@@ -284,6 +284,7 @@ export function buildPanel() {
                 const abortBtn = panelEl?.querySelector('#stdsh-abort');
                 if (abortBtn) abortBtn.disabled = !value;
             },
+            onStatsChange: () => refreshStats(),
         });
         chatView.mount(chatHost);
     }
