@@ -170,7 +170,7 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.12.1'",
+        "VERSION = '0.12.2'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
@@ -466,6 +466,21 @@ test('v0.12.0 酒馆状态胶囊与 popover 已接入 chat.js 与 style.css', ()
     assert.ok(/@media\s*\(max-width:\s*600px\)[\s\S]*?\.stdsh-st-popover\s*\{[^}]*position:\s*absolute/.test(css), '移动端酒馆 popover 应为 absolute 下拉');
     assert.ok(!/@media\s*\(max-width:\s*600px\)[\s\S]*?\.stdsh-st-popover\s*\{[^}]*position:\s*fixed/.test(css), '移动端酒馆 popover 不得使用 fixed（包含块塌缩风险）');
     assert.ok(/\.stdsh-st-pop-actions\s+\.stdsh-btn[^{]*\{[^}]*min-height:\s*42px/.test(css), '移动端 popover 操作钮触控≥42px');
+});
+
+test('v0.12.2 桌面酒馆 popover 高度必须用视口单位（防相对矮胶囊栏百分比坍缩）', () => {
+    // 真机 CDP 抓到：桌面基础规则曾用 max-height:72%，但其 absolute 包含块是仅约 40px 高的
+    // 胶囊栏 .stdsh-st-bar（flex:0 0 auto），72% 坍缩成约 29px，popover 只剩标题条、主体被裁。
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    const baseMatch = css.match(/\.stdsh-st-popover\s*\{([^}]*)\}/);
+    assert.ok(baseMatch, '应有桌面基础 .stdsh-st-popover 规则');
+    const baseBody = baseMatch[1];
+    assert.ok(/max-height:[^;]*vh/.test(baseBody), '桌面 popover max-height 必须使用 vh/dvh 视口单位');
+    assert.ok(!/max-height:\s*[\d.]+%/.test(baseBody), '桌面 popover 不得用百分比 max-height（包含块为矮胶囊栏会坍缩）');
+    // 移动端块同样使用视口单位（58vh），避免同类问题
+    const mobileBlock = lastMediaBlock('(max-width: 600px)');
+    const mPop = mobileBlock.match(/\.stdsh-st-popover\s*\{([^}]*)\}/);
+    assert.ok(mPop && /max-height:[^;]*vh/.test(mPop[1]), '移动端 popover max-height 也应使用 vh/dvh');
 });
 
 test('v0.12.0 事件桥接使用 removeListener 解绑（ST EventEmitter 无 .off）', () => {

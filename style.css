@@ -710,7 +710,10 @@ body.stdsh-lock {
     right: 10px;
     width: 348px;
     max-width: calc(100vw - 24px);
-    max-height: 72%;
+    /* 不能用百分比：absolute 包含块是仅约 40px 高的胶囊栏 .stdsh-st-bar（flex:0 0 auto），
+       72% 会坍缩成约 29px，popover 只剩标题条、主体被 overflow 裁掉（v0.12.1 桌面真机截图抓到）。
+       改用视口单位并为顶部胶囊/面板标题预留空间，内容超高时内部滚动。 */
+    max-height: min(640px, calc(100vh - 264px));
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
     padding: 12px;
