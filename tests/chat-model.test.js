@@ -41,8 +41,10 @@ test('reduceSessionEvents 投影 user/assistant/tool 并按 callId 聚合结果'
     const items = reduceSessionEvents(events);
     assert.equal(items[0].kind, 'user');
     assert.equal(items[1].kind, 'assistant');
-    const tool = items.find(i => i.kind === 'tool');
-    assert.ok(tool);
+    // ASSISTANT_MESSAGE.toolCalls 与 TOOL_CALL 同 callId 必须聚合为一张卡（真机曾重复渲染）
+    const toolCards = items.filter(i => i.kind === 'tool');
+    assert.equal(toolCards.length, 1);
+    const tool = toolCards[0];
     assert.equal(tool.callId, 'c1');
     assert.equal(tool.status, 'done');
     assert.equal(tool.result, 'hi');

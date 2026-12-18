@@ -1,6 +1,6 @@
 # ST DSH · 酒馆内的 dsh
 
-SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.4.0**：在既有内核（Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝）之上，新增**酒馆内 dsh 风格对话工作台**（消息流 / 输入发送 / 中止 / 工具调用卡片 / 审批卡片 / 会话列表与 localStorage 持久化恢复）与**工具审批服务**，零服务端改动；移动端竖屏 bottom-sheet 全量适配。
+SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.4.1**：在既有内核（Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝）之上，新增**酒馆内 dsh 风格对话工作台**（消息流 / 输入发送 / 中止 / 工具调用卡片 / 审批卡片 / 会话列表与 localStorage 持久化恢复）与**工具审批服务**，零服务端改动；移动端竖屏 bottom-sheet 全量适配。
 
 > 架构、命名与事件语义参考 deepseek-ai/deepseek-harness（MIT License, Copyright (c) 2026 DeepSeek）。本扩展是面向浏览器运行时的**语义级精简移植**，不是 dsh TypeScript + Cordis + Node monorepo 的逐文件复制；对应关系见 [NOTICE.md](./NOTICE.md)。
 
@@ -145,6 +145,7 @@ npm test
 
 ## 更新日志
 
+- **v0.4.1**：修复真机移动复验发现的两个问题——①对话流中 `ASSISTANT_MESSAGE.toolCalls` 与随后的 `TOOL_CALL` 事件对同一 callId 重复渲染工具卡、首张残留「执行中」，改为按 callId 幂等 upsert（已存在则补全参数/状态，不重复插入）；②离线 Demo 适配器的 echo 入参由固定自检文案改为回显最后一条用户消息，对话演示更自然。补充同 callId 工具卡去重断言。
 - **v0.4.0**：面板升级为「对话 / 事件日志」双 tab。新增 `src/ui/chat.js` 对话工作台（消息流、自适应输入框、Enter 发送/Shift+Enter 换行/输入法组合态保护、发送与中止、工具调用折叠卡片、审批卡片、会话栏新建/切换/删除）与无 DOM 视图模型 `src/ui/chat-model.js`（事件归约、HTML 转义、轻量代码块/行内代码格式化、标题提取、风险标签）；新增 `src/dsh/approval.js` 工具审批服务（allowed-once/allowed-always/rejected/cancelled/unavailable，接入 `tools/pre-execute`，低危自动放行、无 UI 安全兜底、alwaysAllow 记忆）；新增 `src/dsh/persistence.js` 会话持久化（localStorage/内存后端、防抖落盘、索引、`Session.fromStored` 恢复、删除/清空）；`Session` 增加 `fromStored`，`events.js` 增加 approval 事件域，设置新增 `autoApproveLow/persistSessions` 开关；移动端对话消息流独立滚动、输入区固定底部、审批/发送触摸目标 ≥42px。新增 27 个测试（累计 69 个），扩展加载冒烟测试实际 open 面板挂载 chat 视图。
 - **v0.3.3**：修复移动端竖屏打不开——ST 移动端在 `<html>` 上挂 `transform/perspective` 且 `body` 固定定位导致 html 高度塌缩为 0，`position:fixed` 的 FAB/面板/遮罩以 html 为包含块被推到视口外；≤1000px 改为 `position:absolute`（相对固定的 body，视觉等同 fixed）。浮层 z-index 提升至接近 int32 上限以压过写卡器等第三方常驻浮动球；竖屏 FAB 移至左下角并重置 right，横屏同步移至左侧；补 `touch-action` 对抗 ST body 的 `touch-action:none`；新增 4 个移动端防回归测试（累计 42 个）。
 - **v0.3.2**：移动端竖屏 bottom-sheet 面板、遮罩点击关闭与背景滚动锁、安全区适配、≥40px 触摸目标、输入框 16px 防 iOS 缩放、横屏右侧抽屉、超窄屏兜底与对话框 ARIA；新增 3 个静态适配测试。

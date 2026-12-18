@@ -61,9 +61,33 @@ export function createChatView(ctx, { onBusyChange } = {}) {
             node.textContent = item.content;
             scrollEl.appendChild(node);
         } else if (item.kind === 'tool') {
-            scrollEl.appendChild(renderToolCard(item));
+            upsertToolCard(item);
         }
         scrollToBottom();
+    }
+
+    /**
+     * 按 callId 幂等 upsert 工具卡：ASSISTANT_MESSAGE.toolCalls 与随后的 TOOL_CALL
+     * 事件描述的是同一次调用，只允许一张卡；已存在时补全参数/名称，不重复插入。
+     */
+    function upsertToolCard(card) {
+        if (!scrollEl || !card.callId) return;
+        const existing = toolCardEls.get(card.callId);
+        if (existing) {
+            // 补全可能缺失的参数/名称（TOOL_CALL 通常带完整 arguments）
+            if (card.arguments && Object.keys(card.arguments).length) {
+                const argsEl = existing.querySelector('.stdsh-tool-args');
+                if (argsEl) argsEl.textContent = summarizeToolArgs(card.arguments);
+            }
+            if (card.name) {
+                const nameEl = existing.querySelector('.stdsh-tool-name');
+                if (nameEl && !nameEl.textContent) nameEl.textContent = card.name;
+            }
+            if (card.status && card.status !== 'running') updateToolCard(card.callId, { status: card.status, result: card.result });
+            return;
+        }
+        const node = renderToolCard(card);
+        scrollEl.appendChild(node);
     }
 
     function renderToolCard(card) {
@@ -308,12 +332,12 @@ export function createChatView(ctx, { onBusyChange } = {}) {
                         appendMessage({ kind: 'assistant', id: `a_${event.seq}`, content: String(d.content) });
                     }
                     for (const call of Array.isArray(d.toolCalls) ? d.toolCalls : []) {
-                        appendMessage({ kind: 'tool', callId: call.callId, name: call.name, arguments: call.arguments || {}, status: 'running', result: null, isError: false });
+                        upsertToolCard({ callId: call.callId, name: call.name, arguments: call.arguments || {}, status: 'running', result: null, isError: false });
                     }
                     break;
                 }
                 case SESSION_EVENTS.TOOL_CALL:
-                    appendMessage({ kind: 'tool', callId: d.callId, name: d.name, arguments: d.arguments || {}, status: 'running', result: null, isError: false });
+                    upsertToolCard({ callId: d.callId, name: d.name, arguments: d.arguments || {}, status: 'running', result: null, isError: false });
                     break;
                 case SESSION_EVENTS.TOOL_RESULT:
                     updateToolCard(d.callId, { status: d.isError ? 'error' : 'done', result: d.content ?? '' });

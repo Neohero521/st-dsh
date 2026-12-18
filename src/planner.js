@@ -166,8 +166,11 @@ export function createDemoLlmAdapter() {
             const hasEcho = tools.some(t => t.name === 'echo');
             const lastTool = [...messages].reverse().find(m => m.role === 'tool');
             if (!lastTool && hasEcho) {
+                // 取最后一条用户消息作为 echo 输入；自检（无 user 消息）时回退固定文案。
+                const lastUser = [...messages].reverse().find(m => m.role === 'user');
+                const text = lastUser?.content ? String(lastUser.content).slice(0, 200) : 'st-dsh 内核自检';
                 return {
-                    toolCalls: [{ name: 'echo', arguments: { text: 'st-dsh 内核自检' } }],
+                    toolCalls: [{ name: 'echo', arguments: { text } }],
                 };
             }
             const echoText = lastTool ? String(lastTool.content || '') : '';

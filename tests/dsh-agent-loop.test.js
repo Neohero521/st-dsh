@@ -28,7 +28,8 @@ test('完整 turn：demo 先调 echo，第二步产出最终回复，日志闭�
 
     const toolResult = result.session.events.find(e => e.type === 'tool/result');
     assert.equal(toolResult.data.isError, false);
-    assert.match(String(toolResult.data.content), /st-dsh 内核自检/);
+    // demo 适配器把最后一条用户消息作为 echo 输入（此处为「自检」）
+    assert.match(String(toolResult.data.content), /自检/);
 });
 
 test('abort 后 turn 以 aborted 闭合', async () => {
