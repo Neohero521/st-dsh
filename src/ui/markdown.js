@@ -57,6 +57,84 @@ export function sanitizeUrl(url) {
     return '';
 }
 
+/** 拆分一行 GFM 表格为单元格；支持首尾可选管道与 `\|` 转义管道。 */
+export function splitTableRow(line) {
+    const PIPE_ESC = '\u0001PIPE\u0001';
+    let s = String(line ?? '').trim().replace(/\\\|/g, PIPE_ESC);
+    if (s.startsWith('|')) s = s.slice(1);
+    if (s.endsWith('|')) s = s.slice(0, -1);
+    return s.split('|').map(c => c.replace(new RegExp(PIPE_ESC, 'g'), '|').trim());
+}
+
+/**
+ * 判断是否为 GFM 表格分隔行：每个单元格为 `:?-+:?`。
+ * 必须含至少一个管道，避免把独占一行的 `---`（分割线 / setext 下划线）误判成单列空表。
+ */
+export function isTableDelimiterRow(line) {
+    const s = String(line ?? '').trim();
+    if (!s.includes('|')) return false;
+    const cells = splitTableRow(s);
+    return cells.length > 0 && cells.every((c) => {
+        const n = c.replace(/\s+/g, '');
+        return /^:?-+:?$/.test(n) && n.includes('-');
+    });
+}
+
+/** 由分隔单元格的冒号位置得到对齐方式。 */
+function tableAlign(delimCell) {
+    const n = String(delimCell || '').replace(/\s+/g, '');
+    if (n.startsWith(':') && n.endsWith(':')) return 'center';
+    if (n.endsWith(':')) return 'right';
+    if (n.startsWith(':')) return 'left';
+    return null;
+}
+
+const padCells = (cells, count) => {
+    const out = cells.slice(0, count);
+    while (out.length < count) out.push('');
+    return out;
+};
+
+/**
+ * 若 lines[start] 为表头、lines[start+1] 为合法分隔行，则解析整张 GFM 表。
+ * 表体在空行或首个不含管道的行处结束。单元格走 renderInline（先转义，防 XSS）。
+ * @returns {{html:string,next:number}|null} next 为表格后首个未消费行下标。
+ */
+export function parseTableAt(lines, start) {
+    if (start + 1 >= lines.length || !isTableDelimiterRow(lines[start + 1])) return null;
+
+    const aligns = splitTableRow(lines[start + 1]).map(tableAlign);
+    const colCount = aligns.length;
+    if (colCount < 1) return null;
+
+    const header = padCells(splitTableRow(lines[start]), colCount);
+    let i = start + 2;
+    const rows = [];
+    while (i < lines.length) {
+        const t = String(lines[i] ?? '').trim();
+        if (!t || !t.includes('|')) break;
+        rows.push(padCells(splitTableRow(t), colCount));
+        i += 1;
+    }
+
+    const alignClass = (a) => (a ? ` stdsh-md-align-${a}` : '');
+    const th = header
+        .map((c, idx) => `<th class="stdsh-md-th${alignClass(aligns[idx])}">${renderInline(c)}</th>`)
+        .join('');
+    const body = rows
+        .map((r) => `<tr class="stdsh-md-tr">${r
+            .map((c, idx) => `<td class="stdsh-md-td${alignClass(aligns[idx])}">${renderInline(c)}</td>`)
+            .join('')}</tr>`)
+        .join('\n');
+
+    const html =
+        '<div class="stdsh-md-table-wrap"><table class="stdsh-md-table">' +
+        `<thead class="stdsh-md-thead"><tr class="stdsh-md-tr">${th}</tr></thead>` +
+        (body ? `<tbody class="stdsh-md-tbody">${body}</tbody>` : '') +
+        '</table></div>';
+    return { html, next: i };
+}
+
 /**
  * 把 Markdown 文本渲染为安全 HTML。
  * @param {string} text 原始消息文本
@@ -106,7 +184,8 @@ export function renderMarkdown(text) {
     };
     const flushAll = () => { flushPara(); flushList(); flushQuote(); };
 
-    for (const rawLine of lines) {
+    for (let li = 0; li < lines.length; li++) {
+        const rawLine = lines[li];
         const line = rawLine;
         const trimmed = line.trim();
 
@@ -141,6 +220,17 @@ export function renderMarkdown(text) {
             const level = heading[1].length;
             html.push(`<h${level} class="stdsh-md-h stdsh-md-h${level}">${renderInline(heading[2])}</h${level}>`);
             continue;
+        }
+
+        // GFM 表格（需前瞻：当前行为表头、下一行为分隔行）；命中后按消费行数跳过索引
+        if (li + 1 < lines.length && isTableDelimiterRow(lines[li + 1])) {
+            const table = parseTableAt(lines, li);
+            if (table) {
+                flushAll();
+                html.push(table.html);
+                li = table.next - 1;
+                continue;
+            }
         }
 
         // 引用

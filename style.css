@@ -1554,6 +1554,50 @@ body.stdsh-lock {
     white-space: pre;
 }
 
+/* GFM 表格：外层负责窄屏横向滚动，避免撑破气泡/造成整页横向溢出 */
+.stdsh-md-table-wrap {
+    margin: 10px 0 12px;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    border: 1px solid var(--stdsh-border);
+    border-radius: 11px;
+    background: var(--stdsh-surface-2);
+}
+.stdsh-md-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    line-height: 1.55;
+}
+.stdsh-md-th,
+.stdsh-md-td {
+    padding: 8px 11px;
+    border-right: 1px solid var(--stdsh-border);
+    border-bottom: 1px solid var(--stdsh-border);
+    text-align: left;
+    vertical-align: top;
+    color: var(--stdsh-text-2);
+    word-break: break-word;
+}
+.stdsh-md-th:last-child,
+.stdsh-md-td:last-child { border-right: none; }
+.stdsh-md-tbody .stdsh-md-tr:last-child .stdsh-md-td { border-bottom: none; }
+.stdsh-md-thead .stdsh-md-th {
+    background: rgba(122, 170, 255, 0.1);
+    color: var(--stdsh-text-1);
+    font-weight: 700;
+    white-space: nowrap;
+}
+.stdsh-md-tbody .stdsh-md-tr:nth-child(even) { background: rgba(255, 255, 255, 0.025); }
+.stdsh-md-align-left { text-align: left; }
+.stdsh-md-align-center { text-align: center; }
+.stdsh-md-align-right { text-align: right; }
+@media (max-width: 480px) {
+    .stdsh-md-table { font-size: 12px; }
+    .stdsh-md-th, .stdsh-md-td { padding: 7px 9px; }
+}
+
 /* ---------- 工具调用卡（dsh 菜单表面） ---------- */
 .stdsh-tool-card {
     align-self: stretch;

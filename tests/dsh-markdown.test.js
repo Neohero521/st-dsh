@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderMarkdown, sanitizeUrl } from '../src/ui/markdown.js';
+import { renderMarkdown, sanitizeUrl, splitTableRow, isTableDelimiterRow } from '../src/ui/markdown.js';
 
 test('空输入返回空串', () => {
     assert.equal(renderMarkdown(''), '');
@@ -119,4 +119,87 @@ test('围栏代码块内的 DSML 示例被保留（strip 不误伤代码）', ()
     const html = renderMarkdown(md);
     assert.ok(html.includes('DSML'), '代码块内 DSML 示例应原样保留并转义');
     assert.ok(html.includes('stdsh-md-pre'), '应渲染为代码块');
+});
+
+// ============ v0.17.1 GFM 表格 ============
+
+test('GFM 表格：首尾管道、表头/表体行列与右对齐', () => {
+    const md = [
+        '| 名称 | 数值 |',
+        '| --- | ---: |',
+        '| 攻击 | 10 |',
+        '| 防御 | 8 |',
+    ].join('\n');
+    const html = renderMarkdown(md);
+    assert.ok(html.includes('stdsh-md-table-wrap'), '应有横向滚动容器');
+    assert.ok(html.includes('<table class="stdsh-md-table">'), '应输出 table');
+    assert.ok(html.includes('<thead class="stdsh-md-thead">'), '应有 thead');
+    assert.ok(html.includes('<tbody class="stdsh-md-tbody">'), '应有 tbody');
+    assert.equal((html.match(/<tr class="stdsh-md-tr">/g) || []).length, 3, '1 表头 + 2 数据行');
+    assert.ok(html.includes('名称') && html.includes('攻击') && html.includes('10'), '单元格文本保留');
+    assert.ok(html.includes('stdsh-md-align-right'), '右对齐分隔行 ---: 应生效');
+});
+
+test('GFM 表格：省略首尾管道 + 居中/左对齐', () => {
+    const md = [
+        'A | B | C',
+        ':-- | :---: | --:',
+        'x | y | z',
+    ].join('\n');
+    const html = renderMarkdown(md);
+    assert.ok(html.includes('stdsh-md-align-center'), '居中 :---:');
+    assert.ok(html.includes('stdsh-md-align-left'), '左对齐 :--');
+    assert.ok(html.includes('stdsh-md-align-right'), '右对齐 --:');
+    assert.equal((html.match(/<td class="stdsh-md-td[^"]*">/g) || []).length, 3);
+});
+
+test('GFM 表格后空行段落正常渲染，不被表格吞掉', () => {
+    const md = '| a | b |\n| --- | --- |\n| 1 | 2 |\n\n表格后的段落';
+    const html = renderMarkdown(md);
+    assert.ok(html.includes('表格后的段落'), '表格后文本保留');
+    assert.ok(/<p class="stdsh-md-p">[^<]*表格后的段落/.test(html), '应作为独立段落');
+});
+
+test('独占一行的 --- 仍是分割线，不被误判成单列空表', () => {
+    const html = renderMarkdown('---');
+    assert.ok(html.includes('stdsh-md-hr'), '应渲染为 hr');
+    assert.ok(!html.includes('<table'), '不应生成表格');
+});
+
+test('表格单元格内联格式（粗体/链接/行内代码）生效', () => {
+    const md = '| **名** | [链接](https://example.com) | `code` |\n| --- | --- | --- |\n| a | b | c |';
+    const html = renderMarkdown(md);
+    assert.ok(html.includes('<strong>名</strong>'), '表头粗体');
+    assert.ok(html.includes('class="stdsh-md-link"') && html.includes('https://example.com'), '表头链接');
+    assert.ok(html.includes('stdsh-md-code'), '表头行内代码');
+});
+
+test('表格单元格内 HTML 被转义（防 XSS）', () => {
+    const md = '| 输入 |\n| --- |\n| <script>alert(1)</script><img src=x onerror=alert(2)> |';
+    const html = renderMarkdown(md);
+    assert.ok(!html.includes('<script>'), '不得出现真实 script 标签');
+    assert.ok(!html.includes('<img'), '不得出现真实 img 标签（事件属性随之失效）');
+    assert.ok(html.includes('&lt;script&gt;') && html.includes('&lt;img'), '应转义为文本');
+});
+
+test('表格行列不齐时按分隔行列数补空单元格', () => {
+    const md = '| a | b | c |\n| --- | --- | --- |\n| 1 | 2 |';
+    const html = renderMarkdown(md);
+    const bodyRow = html.split('<tbody')[1] || '';
+    assert.equal((bodyRow.match(/<td /g) || []).length, 3, '缺的第三格补空 td');
+});
+
+test('表体遇到不含管道的行结束，后续文本回到段落', () => {
+    const md = '| a | b |\n| --- | --- |\n| 1 | 2 |\n不是表格续行';
+    const html = renderMarkdown(md);
+    assert.equal((html.match(/<tr class="stdsh-md-tr">/g) || []).length, 2, '仅表头+1 数据行');
+    assert.ok(/<p class="stdsh-md-p">[^<]*不是表格续行/.test(html), '无管道行作为段落');
+});
+
+test('splitTableRow 支持转义管道，isTableDelimiterRow 判定准确', () => {
+    const cells = splitTableRow('| a\\|b | c |');
+    assert.deepEqual(cells, ['a|b', 'c']);
+    assert.equal(isTableDelimiterRow('| --- | :---: | --: |'), true);
+    assert.equal(isTableDelimiterRow('---'), false, '无管道的纯分割线不算表格分隔行');
+    assert.equal(isTableDelimiterRow('| abc | --- |'), false, '非连字符单元格不合法');
 });
