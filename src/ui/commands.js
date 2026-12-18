@@ -406,19 +406,28 @@ export function createCommandRegistry(deps) {
         {
             name: 'st',
             aliases: ['酒馆', '宿主'],
-            description: '酒馆深度桥接：status/context/export/macro/tools/slash/send',
-            usage: '/st <status|context|export|macro|tools|slash|send> ...',
+            description: '酒馆深度桥接：status/context/export/macro/tools/chat/chars/groups/regex/vars/gen/models/settings/slash/send/call',
+            usage: '/st <status|context|export|macro|tools|chat|chars|groups|regex|vars|gen|models|settings|slash|send|call> ...',
             params: [{
                 name: 'sub',
-                values: ['status', 'context', 'export', 'macro', 'tools', 'slash', 'send'],
+                values: ['status', 'context', 'export', 'macro', 'tools', 'chat', 'chars', 'groups', 'regex', 'vars', 'gen', 'models', 'settings', 'slash', 'send', 'call'],
                 labels: {
                     status: '查看酒馆宿主状态快照',
                     context: '预览注入的酒馆最近聊天',
                     export: '导出酒馆当前聊天为 txt',
                     macro: '宏替换预览（只读）',
                     tools: '列出 st_* 宿主动作工具',
+                    chat: '列出/搜索当前酒馆聊天消息（chat [find 关键词]）',
+                    chars: '列出酒馆角色卡',
+                    groups: '列出酒馆群聊',
+                    regex: '列出全局/角色正则',
+                    vars: '读取 MVU 变量（vars [local|global] [name]）',
+                    gen: '查看生成/连接状态',
+                    models: '查看当前模型与 API 源',
+                    settings: '脱敏查看生成设置',
                     slash: '执行酒馆斜杠命令（高危·确认）',
                     send: '向酒馆主聊天追加消息（高危·确认）',
+                    call: '通用调用任意 st_* 工具（call <工具名> [JSON参数]，高危·确认）',
                 },
                 description: '酒馆桥接子命令',
             }],
@@ -501,7 +510,103 @@ export function createCommandRegistry(deps) {
                             else appendSystem(`写入失败：${r?.message || r?.error}`, 'error');
                             return;
                         }
-                        appendSystem(`未知 /st 子命令「${sub}」。可用：status context export macro tools slash send。`, 'warn');
+                        // ---- v0.14.0 只读子命令（low 工具，命令层直接执行） ----
+                        if (sub === 'chat') {
+                            if (rest[0] === 'find') {
+                                const q = rest.slice(1).join(' ').trim();
+                                if (!q) { appendSystem('用法：/st chat find <关键词>', 'warn'); return; }
+                                const r = await chatView.callStTool?.('st_chat_search', { query: q, limit: 20 });
+                                if (!r?.ok) { appendSystem(`搜索失败：${r?.message || r?.error}`, 'warn'); return; }
+                                if (!r.count) { appendSystem(`未找到包含「${q}」的消息。`, 'info'); return; }
+                                appendSystem(`命中 ${r.count} 条：\n${r.matches.map((m) => `#${m.id} [${m.role}/${m.name}] ${m.snippet}`).join('\n')}`, 'info');
+                                return;
+                            }
+                            const n = parseInt(rest[0], 10) || 20;
+                            const r = await chatView.callStTool?.('st_chat_list', { limit: n });
+                            if (!r?.ok) { appendSystem(`读取聊天失败：${r?.message || r?.error}`, 'warn'); return; }
+                            appendSystem(`当前聊天最近 ${r.count}/${r.total} 条：\n${r.messages.map((m) => `#${m.id} [${m.role}/${m.name}] ${m.preview}`).join('\n')}`, 'info');
+                            return;
+                        }
+                        if (sub === 'chars') {
+                            const r = await chatView.callStTool?.('st_character_list', { limit: 100 });
+                            if (!r?.ok) { appendSystem(`读取角色失败：${r?.message || r?.error}`, 'warn'); return; }
+                            appendSystem(`角色卡（${r.count}）：\n${r.characters.map((c) => `#${c.id} ${c.name}${c.title ? `（${c.title}）` : ''}`).join('\n')}`, 'info');
+                            return;
+                        }
+                        if (sub === 'groups') {
+                            const r = await chatView.callStTool?.('st_group_list', { limit: 100 });
+                            if (!r?.ok) { appendSystem(`读取群聊失败：${r?.message || r?.error}`, 'warn'); return; }
+                            appendSystem(`群聊（${r.count}）：\n${r.groups.map((g) => `#${g.id} ${g.name}（成员 ${g.memberCount}，聊天 ${g.chatCount}）`).join('\n')}`, 'info');
+                            return;
+                        }
+                        if (sub === 'regex') {
+                            const r = await chatView.callStTool?.('st_regex_list', {});
+                            if (!r?.ok) { appendSystem(`读取正则失败：${r?.message || r?.error}`, 'warn'); return; }
+                            const fmt = (x) => `[${x.scope}] ${x.name}${x.disabled ? '（已禁用）' : ''}`;
+                            appendSystem(`正则脚本共 ${r.total} 条：\n全局：\n${(r.global || []).map(fmt).join('\n') || '（无）'}\n角色级：\n${(r.character || []).map(fmt).join('\n') || '（无）'}`, 'info');
+                            return;
+                        }
+                        if (sub === 'vars') {
+                            const scope = rest[0] === 'global' ? 'global' : 'local';
+                            const name = rest[1] ? rest.slice(1).join(' ') : '';
+                            const r = await chatView.callStTool?.('st_mvu_read', { scope, name: name || undefined });
+                            if (!r?.ok) { appendSystem(`读取变量失败：${r?.message || r?.error}`, 'warn'); return; }
+                            if (name) {
+                                appendSystem(`${scope} 变量「${name}」：${r.found ? JSON.stringify(r.value) : '（不存在）'}`, 'info');
+                            } else {
+                                const entries = Object.entries(r.variables || {});
+                                appendSystem(`${scope} 变量（${r.count}）：\n${entries.map(([k, v]) => `${k} = ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join('\n') || '（空）'}`, 'info');
+                            }
+                            return;
+                        }
+                        if (sub === 'gen') {
+                            const r = await chatView.callStTool?.('st_generation_status', {});
+                            if (!r?.ok) { appendSystem(`读取生成状态失败：${r?.message || r?.error}`, 'warn'); return; }
+                            appendSystem([
+                                `API / 模型：${r.mainApi || '—'} / ${r.model || '—'}`,
+                                `在线状态：${r.onlineStatus || '—'}；生成中：${r.generating ? '是' : '否'}`,
+                                `角色 #${r.characterId ?? '—'}；群 #${r.groupId ?? '—'}；聊天 ${r.chatId ?? '—'}；消息 ${r.messageCount} 条`,
+                            ].join('\n'), 'info');
+                            return;
+                        }
+                        if (sub === 'models') {
+                            const r = await chatView.callStTool?.('st_model_list', {});
+                            if (!r?.ok) { appendSystem(`读取模型失败：${r?.message || r?.error}`, 'warn'); return; }
+                            appendSystem(`当前 API：${r.mainApi || '—'}；当前模型：${r.currentModel || '—'}；来源：${r.chatCompletionSource || '—'}\n已注册 API 源：${(r.apiSources || []).join('、') || '（无）'}`, 'info');
+                            return;
+                        }
+                        if (sub === 'settings') {
+                            const r = await chatView.callStTool?.('st_settings_read', {});
+                            if (!r?.ok) { appendSystem(`读取设置失败：${r?.message || r?.error}`, 'warn'); return; }
+                            const fmt = (g) => Object.entries(g || {}).map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join(', ') || '（无白名单字段）';
+                            appendSystem(`聊天设置：${fmt(r.chat)}\n文本设置：${fmt(r.text)}\n高级设置：${fmt(r.power)}`, 'info');
+                            return;
+                        }
+                        if (sub === 'call') {
+                            const toolName = (rest[0] || '').replace(/^st_/, '');
+                            const fullName = toolName ? `st_${toolName}` : '';
+                            if (!fullName || !ctx.tools?.get?.(fullName)) {
+                                appendSystem('用法：/st call <st_工具名> [JSON参数]，例如 /st call st_chat_list {"limit":10}', 'warn');
+                                return;
+                            }
+                            let args = {};
+                            if (rest[1]) {
+                                try { args = JSON.parse(rest.slice(1).join(' ')); }
+                                catch (e) { appendSystem(`参数 JSON 解析失败：${e.message}`, 'warn'); return; }
+                            }
+                            const tool = ctx.tools.get(fullName);
+                            if (tool.risk === 'high') {
+                                const ok = typeof window !== 'undefined' && window.confirm
+                                    ? window.confirm(`将调用高危工具 ${fullName}，参数：${JSON.stringify(args).slice(0, 300)}。确认执行？`)
+                                    : true;
+                                if (!ok) { appendSystem('已取消调用。', 'warn'); return; }
+                            }
+                            const r = await chatView.callStTool?.(fullName, args);
+                            if (r?.ok) appendSystem(`工具 ${fullName} 返回：\n${JSON.stringify(r, null, 2).slice(0, 2000)}`, 'info');
+                            else appendSystem(`工具 ${fullName} 失败：${r?.message || r?.error || '未知'}`, 'error');
+                            return;
+                        }
+                        appendSystem(`未知 /st 子命令「${sub}」。可用：status context export macro tools chat chars groups regex vars gen models settings slash send call。`, 'warn');
                     } catch (err) {
                         appendSystem(`/st 执行异常：${String(err?.message || err)}`, 'error');
                     }
