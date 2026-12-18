@@ -158,7 +158,7 @@ st-dsh/
 npm test
 ```
 
-当前 **102 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、对话工作台发送/审批/Todo/命令/会话恢复、离线自检、真实生成、中止与移动端布局。
+当前 **101 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、对话工作台发送/审批/Todo/命令/会话恢复、离线自检、真实生成、中止与移动端布局。
 
 ## 路线图
 
@@ -179,7 +179,7 @@ npm test
 
 ## 更新日志
 
-- **v0.5.2**：修复 Todo 面板在真机上永久不可见的缺陷。面板模板自带 `hidden` 属性，而 CSS 存在 `.stdsh-todo-panel[hidden]{display:none}`（特异性高于 `.stdsh-todo-panel{display:flex}`），`renderTodoPanel` 显示时仅清内联 `display`、未移除 `hidden`，导致 `todo_write` 数据已写入但面板始终 `display:none`；现显式切换 `hidden` 属性（显示 `false`/隐藏 `true`），并在移动端静态测试中加入 Todo/命令浮层 `hidden` 切换防回归断言（累计 102 个测试）。
+- **v0.5.2**：修复 Todo 面板在真机上永久不可见的缺陷。面板模板自带 `hidden` 属性，而 CSS 存在 `.stdsh-todo-panel[hidden]{display:none}`（特异性高于 `.stdsh-todo-panel{display:flex}`），`renderTodoPanel` 显示时仅清内联 `display`、未移除 `hidden`，导致 `todo_write` 数据已写入但面板始终 `display:none`；现显式切换 `hidden` 属性（显示 `false`/隐藏 `true`），并在移动端静态测试中加入 Todo/命令浮层 `hidden` 切换防回归断言（累计 101 个测试）。
 - **v0.5.1**：v0.5.0 移动真机复验后的两个缺陷修复。①命令补全浮层模板自带 `hidden` 属性，`showCommandPopup` 仅清内联 `display` 无法覆盖 UA 的 `[hidden]{display:none}`，导致输入 `/` 时浮层数据已填充却不可见；改为显式切换 `hidden` 属性并同步 keydown 可见性判断。②Demo 适配器跨 turn 复用同一 session 时，用「全局最后一条 tool 消息」判断阶段，会把上一轮 calculator 的工具结果误判为当前 turn 结果，导致第二轮（如 calculator 后再让列任务清单）不再发起 `todo_write`；改为按**最后一条消息角色**判定当前 turn 阶段，todo 二次快照计数只统计最后一条 user 之后的调用，并新增跨 turn 回归测试（累计 101 个测试）。
 - **v0.5.0**：对齐 dsh 标志性能力的一轮功能扩充。①**Todo 任务清单**：新增 `src/dsh/todo.js` TodoService 与 `todo_write` 工具，严格复刻上游极简语义（`content`+`status` 三态、每次整体替换 last-write-wins、`todo/write` log-only 事件不进模型历史、随会话持久化回放）；对话页新增可折叠 Todo 面板（进度条/状态徽标/点击勾选/清空），刷新后恢复。②**斜杠命令系统**：新增 `src/ui/commands.js`（`parseCommand`/`matchCommands` 纯函数 + 可注入注册表），内置 `/help /new /clear /todo /tools /approve /model /abort /compact` 并支持中英文别名，composer 输入 `/` 弹出补全浮层（方向键/Tab/Enter/Esc），命令在发送前拦截不进 LLM。③**开箱内置工具**：`calculator`（tokenizer+递归下降安全求值，无 eval，支持函数/常量/幂/浮点尾差修正）与 `datetime`（IANA 时区），均低风险自动放行。④Demo 适配器升级为意图路由，可离线驱动 calculator/datetime/todo_write 多步闭环（todo 写入→全部完成→最终回复）。新增 30 个测试（累计 100 个），移动端补 Todo/命令浮层触摸目标与横屏限高适配。
 - **v0.4.3**：真机移动复验收尾 polish——刷新页面后从 localStorage 异步恢复历史会话时，顶部「工具 N · 会话 N」统计未随 `loadSession` 回填内存 store 刷新（仍显示 0）；对话视图新增 `onStatsChange` 回调，在会话列表刷新/切换/新建/删除后通知外层重算统计。v0.4.2 已在 390×844 移动视口真机 CDP 全量复验：面板贴底、demo 单张工具卡完成、审批拒绝卡片保留并显示「已拒绝」、刷新后会话与历史消息完整恢复、composer 固定底部且输入字号 16px。
