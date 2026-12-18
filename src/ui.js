@@ -1,16 +1,19 @@
 // src/ui.js
-// 原生 DOM 面板（不依赖 jQuery）：扩展设置卡片 + 右下角悬浮球 + 自检面板。
+// 原生 DOM 面板（不依赖 jQuery）：扩展设置卡片 + 右下角悬浮球 + dsh 事件流自检面板。
 // 所有类名统一 stdsh- 前缀，避免与酒馆原生样式或其他扩展冲突。
+// v0.3.0：面板订阅 dsh 内核 session/event，实时呈现 turn/step、工具调用与结果。
 import { getSettings, saveSettings } from './settings.js';
-import { registry } from './registry.js';
-import { AgentLoop } from './agent-loop.js';
-import { createStPlanner } from './planner.js';
+import { createStLlmAdapter, createDemoLlmAdapter } from './planner.js';
+import { SESSION_EVENTS, AGENT_EVENTS } from './dsh/events.js';
 
 let panelEl = null;
 let fabEl = null;
 let logEl = null;
 let statusEl = null;
+let statsEl = null;
 let busy = false;
+let currentAgent = null;
+let dshCtx = null;
 
 function el(tag, className, html) {
     const node = document.createElement(tag);
@@ -37,6 +40,55 @@ function setStatus(text, kind = 'idle') {
     statusEl.dataset.kind = kind;
 }
 
+function refreshStats() {
+    if (!statsEl || !dshCtx) return;
+    const tools = dshCtx.tools ? dshCtx.tools.getAll().length : 0;
+    const sessions = dshCtx.sessions ? dshCtx.sessions.list().length : 0;
+    statsEl.textContent = `工具 ${tools} · 会话 ${sessions}`;
+}
+
+/* ------------------------------ 内核事件 → 日志 ------------------------------ */
+
+function renderSessionEvent(session, event) {
+    const d = event.data || {};
+    switch (event.type) {
+        case SESSION_EVENTS.TURN_START:
+            appendLog('info', `▶ turn 开始（agent ${String(d.agentId || '').slice(0, 10)}）`);
+            break;
+        case SESSION_EVENTS.TURN_END:
+            if (d.outcome === 'completed') appendLog('success', '■ turn 完成');
+            else if (d.outcome === 'aborted') appendLog('warn', '■ turn 已中止');
+            else appendLog('error', `■ turn 异常结束：${d.error || ''}`);
+            break;
+        case SESSION_EVENTS.STEP_START:
+            appendLog('muted', `· step ${d.step} 开始`);
+            break;
+        case SESSION_EVENTS.STEP_END:
+            appendLog('muted', `· step ${d.step} 结束${d.toolCalls ? `（工具调用 ${d.toolCalls}）` : ''}`);
+            break;
+        case SESSION_EVENTS.USER_MESSAGE:
+            appendLog('user', `→ 用户：${d.content}`);
+            break;
+        case SESSION_EVENTS.ASSISTANT_MESSAGE:
+            if (Array.isArray(d.toolCalls) && d.toolCalls.length) {
+                appendLog('call', `◦ 助手请求工具：${d.toolCalls.map(c => c.name).join(', ')}`);
+            } else if (d.content) {
+                appendLog('final', d.content);
+            }
+            break;
+        case SESSION_EVENTS.TOOL_CALL:
+            appendLog('call', `→ ${d.name}(${JSON.stringify(d.arguments || {})})`);
+            break;
+        case SESSION_EVENTS.TOOL_RESULT:
+            if (d.isError) appendLog('error', `✗ ${d.name}：${d.content || d.code || '执行失败'}`);
+            else appendLog('result', `← ${d.name}：${typeof d.content === 'string' ? d.content : JSON.stringify(d.content)}`);
+            break;
+        default:
+            break;
+    }
+    refreshStats();
+}
+
 /* ------------------------------ 扩展设置卡片 ------------------------------ */
 
 export function buildSettingsCard() {
@@ -52,7 +104,7 @@ export function buildSettingsCard() {
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
-                <p class="stdsh-hint">借鉴 DeepSeek Harness「万物皆插件」架构的酒馆内 Agent：插件/服务/工具注册表 + DSH 风格 AgentLoop + 酒馆 generateRaw 真实规划。不勾「真实生成」时走离线 Demo 自检。</p>
+                <p class="stdsh-hint">高保真移植 DeepSeek Harness（dsh）内核：Cordis 风格 Context/Service/Events、Session 追加日志、Tools 防护管线、Agent turn/step 状态机与 systemPrompt 段装配。不勾「真实生成」时走离线 Demo 适配器自检。</p>
                 <label class="stdsh-row"><input type="checkbox" data-key="enabled"> 启用扩展（构建悬浮球与面板）</label>
                 <label class="stdsh-row"><input type="checkbox" data-key="showFab"> 显示右下角悬浮球</label>
                 <label class="stdsh-row"><input type="checkbox" data-key="useRealGenerate"> 真实生成（用酒馆当前 API 规划，需已配置模型）</label>
@@ -134,8 +186,9 @@ export function buildPanel() {
     panelEl.id = 'stdsh-panel';
     panelEl.innerHTML = `
         <div class="stdsh-panel-header">
-            <div class="stdsh-title">ST DSH <span class="stdsh-version">v0.2.0</span></div>
+            <div class="stdsh-title">ST DSH <span class="stdsh-version">v0.3.0</span></div>
             <div class="stdsh-header-actions">
+                <span class="stdsh-stats" id="stdsh-stats"></span>
                 <span class="stdsh-status" data-kind="idle">就绪</span>
                 <button type="button" class="stdsh-icon-btn" id="stdsh-close" title="关闭">✕</button>
             </div>
@@ -143,6 +196,7 @@ export function buildPanel() {
         <div class="stdsh-panel-body">
             <div class="stdsh-toolbar">
                 <button type="button" class="stdsh-btn primary" id="stdsh-self-test">运行自检</button>
+                <button type="button" class="stdsh-btn" id="stdsh-abort" disabled>中止</button>
                 <button type="button" class="stdsh-btn" id="stdsh-clear-log">清空日志</button>
             </div>
             <div class="stdsh-log" id="stdsh-log"></div>
@@ -151,11 +205,19 @@ export function buildPanel() {
 
     logEl = panelEl.querySelector('#stdsh-log');
     statusEl = panelEl.querySelector('.stdsh-status');
+    statsEl = panelEl.querySelector('#stdsh-stats');
     panelEl.querySelector('#stdsh-close').addEventListener('click', () => togglePanel(false));
     panelEl.querySelector('#stdsh-clear-log').addEventListener('click', () => {
         if (logEl) logEl.innerHTML = '';
     });
-    panelEl.querySelector('#stdsh-self-test').addEventListener('click', () => runSelfTest());
+    panelEl.querySelector('#stdsh-self-test').addEventListener('click', () => runSelfTest(dshCtx));
+    panelEl.querySelector('#stdsh-abort').addEventListener('click', () => {
+        if (currentAgent) {
+            currentAgent.abort();
+            appendLog('warn', '已请求中止当前 turn…');
+        }
+    });
+    refreshStats();
 }
 
 export function togglePanel(force) {
@@ -163,63 +225,47 @@ export function togglePanel(force) {
     const open = force === undefined ? !panelEl.classList.contains('open') : !!force;
     panelEl.classList.toggle('open', open);
     if (open) {
-        appendLog('info', '面板已打开。点击「运行自检」验证注册表与 AgentLoop 链路。');
+        refreshStats();
+        appendLog('info', '面板已打开。点击「运行自检」验证 dsh 内核 turn/step 闭环。');
     }
 }
 
 /* ------------------------------ 自检 ------------------------------ */
 
-export async function runSelfTest() {
-    if (busy) return;
+export async function runSelfTest(ctx) {
+    if (busy || !ctx) return;
     const settings = getSettings();
     busy = true;
     setStatus('运行中…', 'busy');
+    const abortBtn = panelEl?.querySelector('#stdsh-abort');
+    if (abortBtn) abortBtn.disabled = false;
 
-    const controller = new AbortController();
-    let generate = null;
+    const provider = settings.useRealGenerate ? 'st' : 'demo';
     if (settings.useRealGenerate) {
-        generate = createStPlanner({ maxTokens: Number(settings.maxTokens) || 4096 });
-        appendLog('info', '已启用酒馆当前 API 真实规划（generateRaw）');
+        ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096 }));
+        appendLog('info', '已启用酒馆当前 API 真实规划（generateRaw → ctx.llm.st）');
+    } else {
+        ctx.llm.registerAdapter('demo', createDemoLlmAdapter());
+        appendLog('info', '使用离线 Demo 适配器（ctx.llm.demo）验证内核闭环');
     }
-    const loop = new AgentLoop({
-        registry,
-        maxSteps: Number(settings.maxSteps) || 8,
-        generate,
-        signal: controller.signal,
-        onEvent: event => {
-            switch (event.type) {
-                case 'start':
-                    appendLog('info', `开始自检，已注册工具：${event.tools.join(', ') || '（无）'}`);
-                    break;
-                case 'tool-call':
-                    appendLog('call', `→ ${event.name}(${JSON.stringify(event.args)})`);
-                    break;
-                case 'tool-result':
-                    appendLog('result', `← ${event.name}：${typeof event.result === 'string' ? event.result : JSON.stringify(event.result)}`);
-                    break;
-                case 'tool-error':
-                    appendLog('error', `✗ ${event.name}：${event.error}`);
-                    break;
-                case 'final':
-                    appendLog('final', event.content);
-                    break;
-                case 'limit':
-                    appendLog('error', `达到最大步数 ${event.maxSteps}，循环终止`);
-                    break;
-                case 'abort':
-                    appendLog('warn', '循环已中止');
-                    break;
-                default:
-                    break;
-            }
-        },
-    });
 
+    const sessionId = `selftest_${Date.now()}`;
     try {
-        const result = await loop.run('st-dsh self-test');
+        const agent = await ctx.agents.create({
+            sessionId,
+            agentOptions: {
+                provider,
+                maxTokens: Number(settings.maxTokens) || 4096,
+                maxSteps: Number(settings.maxSteps) || 8,
+            },
+        });
+        currentAgent = agent;
+        appendLog('info', `Agent 已创建：${agent.id}，会话 ${sessionId}`);
+
+        const result = await agent.run('st-dsh self-test');
         if (result.ok) {
             setStatus('自检通过', 'ok');
-            appendLog('success', '自检完成：AgentLoop + 工具注册表工作正常。');
+            appendLog('success', '自检完成：Session / Tools / AgentLoop 内核工作正常。');
         } else if (result.aborted) {
             setStatus('已中止', 'idle');
         } else {
@@ -231,15 +277,25 @@ export async function runSelfTest() {
         appendLog('error', String(err?.message || err));
     } finally {
         busy = false;
+        currentAgent = null;
+        if (abortBtn) abortBtn.disabled = true;
+        refreshStats();
     }
 }
 
 /* ------------------------------ 初始化 ------------------------------ */
 
-export function initUI() {
+export function initUI(ctx) {
+    dshCtx = ctx;
     buildSettingsCard();
     const settings = getSettings();
     if (settings.enabled && settings.showFab) {
         buildFab();
     }
+    // 全局订阅内核会话事件（面板未打开时 appendLog 会安全跳过）
+    ctx.on(SESSION_EVENTS.SESSION_EVENT, (session, event) => renderSessionEvent(session, event));
+    ctx.on(AGENT_EVENTS.AGENT_REQUEST_ERROR, ({ error }) => {
+        appendLog('error', `agent/request-error：${String(error?.message || error)}`);
+    });
+    refreshStats();
 }

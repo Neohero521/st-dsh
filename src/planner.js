@@ -106,3 +106,41 @@ export function createStPlanner({ maxTokens = 4096, extraSystemPrompt = '' } = {
         return { content: stripToolMarkup(text) };
     };
 }
+
+/**
+ * 酒馆 generateRaw 适配器（ctx.llm 命名适配器 'st'）。
+ * complete 入参由 AgentLoop 组装：{ messages, tools, signal, maxTokens }。
+ */
+export function createStLlmAdapter({ maxTokens = 4096, extraSystemPrompt = '' } = {}) {
+    const plan = createStPlanner({ maxTokens, extraSystemPrompt });
+    return {
+        name: 'st',
+        async complete(request = {}) {
+            return await plan(request.messages || [], request.tools || [], request.signal);
+        },
+    };
+}
+
+/**
+ * 离线 Demo 适配器（ctx.llm 命名适配器 'demo'）：
+ * 第一步若存在 echo 工具则发起一次工具调用，第二步基于工具结果给出最终回复，
+ * 用于在不配置模型的情况下验证完整 turn/step 闭环。
+ */
+export function createDemoLlmAdapter() {
+    return {
+        name: 'demo',
+        async complete({ messages = [], tools = [] } = {}) {
+            const hasEcho = tools.some(t => t.name === 'echo');
+            const lastTool = [...messages].reverse().find(m => m.role === 'tool');
+            if (!lastTool && hasEcho) {
+                return {
+                    toolCalls: [{ name: 'echo', arguments: { text: 'st-dsh 内核自检' } }],
+                };
+            }
+            const echoText = lastTool ? String(lastTool.content || '') : '';
+            return {
+                content: `[st-dsh Demo 适配器] dsh 内核 turn/step 闭环正常。echo 工具返回：${echoText || '（无）'}。`,
+            };
+        },
+    };
+}
