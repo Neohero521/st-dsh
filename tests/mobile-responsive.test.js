@@ -170,7 +170,7 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.5.1'",
+        "VERSION = '0.5.2'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
@@ -206,4 +206,8 @@ test('chat.js 接入 Todo 面板、斜杠命令补全与发送前拦截', () => 
     ];
     const missing = required.filter((token) => !chat.includes(token));
     assert.deepEqual(missing, [], `chat.js 缺少 v0.5.0 标记：${missing.join(', ')}`);
+    // 防回归：模板自带 hidden 属性时，显示必须显式移除 hidden，否则 CSS [hidden]{display:none} 会永久隐藏
+    assert.ok(/todoPanelEl\.hidden\s*=\s*false/.test(chat), 'Todo 面板显示时必须移除 hidden 属性');
+    assert.ok(/todoPanelEl\.hidden\s*=\s*true/.test(chat), 'Todo 面板隐藏时必须设置 hidden 属性');
+    assert.ok(/cmdPopupEl\.hidden\s*=\s*false/.test(chat), '命令浮层显示时必须移除 hidden 属性');
 });

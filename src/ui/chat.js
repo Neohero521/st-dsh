@@ -193,10 +193,13 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (!todoPanelEl || !todoListEl) return;
         const snapshot = session ? reduceTodos(session.events) : null;
         if (!snapshot || snapshot.todos.length === 0) {
+            // 与命令浮层一致：CSS 有 .stdsh-todo-panel[hidden]{display:none}，必须显式切 hidden
+            todoPanelEl.hidden = true;
             todoPanelEl.style.display = 'none';
             todoListEl.innerHTML = '';
             return;
         }
+        todoPanelEl.hidden = false;
         todoPanelEl.style.display = '';
         const { todos, counts } = snapshot;
         const pct = todos.length ? Math.round((counts.completed / todos.length) * 100) : 0;
