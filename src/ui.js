@@ -4,6 +4,7 @@
 import { getSettings, saveSettings } from './settings.js';
 import { registry } from './registry.js';
 import { AgentLoop } from './agent-loop.js';
+import { createStPlanner } from './planner.js';
 
 let panelEl = null;
 let fabEl = null;
@@ -51,12 +52,15 @@ export function buildSettingsCard() {
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
-                <p class="stdsh-hint">借鉴 DeepSeek Harness「万物皆插件」架构的酒馆内 Agent 骨架：插件/服务/工具注册表 + DSH 风格 AgentLoop。当前 v0.1.0 为可安装骨架，自检可直接运行；真实 LLM 规划接入见 README 路线图。</p>
+                <p class="stdsh-hint">借鉴 DeepSeek Harness「万物皆插件」架构的酒馆内 Agent：插件/服务/工具注册表 + DSH 风格 AgentLoop + 酒馆 generateRaw 真实规划。不勾「真实生成」时走离线 Demo 自检。</p>
                 <label class="stdsh-row"><input type="checkbox" data-key="enabled"> 启用扩展（构建悬浮球与面板）</label>
                 <label class="stdsh-row"><input type="checkbox" data-key="showFab"> 显示右下角悬浮球</label>
-                <label class="stdsh-row"><input type="checkbox" data-key="demoMode"> 无 LLM 时使用内置 Demo 规划器</label>
+                <label class="stdsh-row"><input type="checkbox" data-key="useRealGenerate"> 真实生成（用酒馆当前 API 规划，需已配置模型）</label>
                 <label class="stdsh-row">最大步数
                     <input type="number" class="stdsh-num" data-key="maxSteps" min="1" max="100" step="1">
+                </label>
+                <label class="stdsh-row">单次生成上限
+                    <input type="number" class="stdsh-num" data-key="maxTokens" min="256" max="65536" step="256">
                 </label>
                 <div class="stdsh-row">
                     <button type="button" class="stdsh-btn" id="stdsh-open-panel">打开面板 / 自检</button>
@@ -130,7 +134,7 @@ export function buildPanel() {
     panelEl.id = 'stdsh-panel';
     panelEl.innerHTML = `
         <div class="stdsh-panel-header">
-            <div class="stdsh-title">ST DSH <span class="stdsh-version">v0.1.0</span></div>
+            <div class="stdsh-title">ST DSH <span class="stdsh-version">v0.2.0</span></div>
             <div class="stdsh-header-actions">
                 <span class="stdsh-status" data-kind="idle">就绪</span>
                 <button type="button" class="stdsh-icon-btn" id="stdsh-close" title="关闭">✕</button>
@@ -138,7 +142,7 @@ export function buildPanel() {
         </div>
         <div class="stdsh-panel-body">
             <div class="stdsh-toolbar">
-                <button type="button" class="stdsh-btn primary" id="stdsh-self-test">运行自检（Demo Loop）</button>
+                <button type="button" class="stdsh-btn primary" id="stdsh-self-test">运行自检</button>
                 <button type="button" class="stdsh-btn" id="stdsh-clear-log">清空日志</button>
             </div>
             <div class="stdsh-log" id="stdsh-log"></div>
@@ -172,9 +176,15 @@ export async function runSelfTest() {
     setStatus('运行中…', 'busy');
 
     const controller = new AbortController();
+    let generate = null;
+    if (settings.useRealGenerate) {
+        generate = createStPlanner({ maxTokens: Number(settings.maxTokens) || 4096 });
+        appendLog('info', '已启用酒馆当前 API 真实规划（generateRaw）');
+    }
     const loop = new AgentLoop({
         registry,
         maxSteps: Number(settings.maxSteps) || 8,
+        generate,
         signal: controller.signal,
         onEvent: event => {
             switch (event.type) {

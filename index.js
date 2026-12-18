@@ -8,9 +8,10 @@ import { loadSettings, getSettings } from './src/settings.js';
 import { registry } from './src/registry.js';
 import { registerEchoTool } from './src/tools/echo.js';
 import { AgentLoop } from './src/agent-loop.js';
+import { createStPlanner } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 function initialize() {
     loadSettings();
@@ -41,7 +42,11 @@ function initialize() {
         open: () => togglePanel(true),
         close: () => togglePanel(false),
         selfTest: runSelfTest,
-        run: (input, opts = {}) => new AgentLoop({ registry, ...opts }).run(input),
+        run: (input, opts = {}) => {
+            const { real = false, maxTokens, generate, ...loopOpts } = opts;
+            const planner = generate ?? (real ? createStPlanner({ maxTokens }) : undefined);
+            return new AgentLoop({ registry, generate: planner, ...loopOpts }).run(input);
+        },
     };
 
     console.log(`[st-dsh] v${VERSION} booted`);

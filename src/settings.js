@@ -7,11 +7,12 @@ import { getContext } from '../../../extensions.js';
 export const MODULE = 'st-dsh';
 
 export const DEFAULT_SETTINGS = {
-    enabled: true,    // 启动时是否构建悬浮球与面板
-    showFab: true,    // 桌面端右下角悬浮球
-    demoMode: true,    // 无 LLM 生成时使用内置 Demo 规划器
-    maxSteps: 8,       // AgentLoop 最大步数
-    autoBoot: false,   // 预留：酒馆启动后自动运行任务
+    enabled: true,         // 启动时是否构建悬浮球与面板
+    showFab: true,         // 桌面端右下角悬浮球
+    useRealGenerate: false, // 用酒馆当前 API（generateRaw）做真实规划；关闭时走内置 Demo 规划器
+    maxTokens: 4096,       // 真实规划单次生成上限
+    maxSteps: 8,            // AgentLoop 最大步数
+    autoBoot: false,        // 预留：酒馆启动后自动运行任务
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */
