@@ -1,7 +1,7 @@
 {
   "name": "st-dsh",
-  "version": "0.2.0",
-  "description": "SillyTavern extension: dsh-style agent kernel inside the tavern (plugin registry / AgentLoop / tools / generateRaw planner).",
+  "version": "0.3.0",
+  "description": "SillyTavern extension: faithful browser ESM port of the DeepSeek Harness (dsh) kernel — Context/Service/Events, Session log, Tools pipeline, Agent loop.",
   "type": "module",
   "main": "index.js",
   "scripts": {

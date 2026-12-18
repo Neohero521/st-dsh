@@ -1,9 +1,9 @@
 {
   "display_name": "ST DSH · 酒馆内的 DeepSeek Harness",
   "name": "st-dsh",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "Neohero521",
-  "description": "酒馆内的 dsh：借鉴 DeepSeek Harness「万物皆插件」架构的 SillyTavern 扩展骨架。插件/服务/工具注册表、DSH 风格 AgentLoop、generateRaw 真实规划、自检面板，纯扩展安装，零服务端改动。",
+  "description": "酒馆内的 dsh：高保真移植 DeepSeek Harness 内核（Cordis 风格 Context/Service/Events、Session 追加日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝），纯扩展安装，零服务端改动。",
   "loading_order": 101,
   "js": "index.js",
   "css": "style.css",

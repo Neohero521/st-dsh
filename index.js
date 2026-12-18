@@ -1,55 +1,62 @@
-// index.js — st-dsh 入口
+// index.js — st-dsh 入口（v0.3.0：dsh 内核移植版）
 // SillyTavern 第三方扩展（纯前端 ESM，零服务端改动）。
 // 启动方式对齐 st-agent：原生 DOM ready + 酒馆上下文就绪重试，不依赖全局 jQuery。
 try { document.documentElement.dataset.stdshMod = String(Date.now()); } catch (e) { /* 标记失败不影响启动 */ }
 
 import { getContext } from '../../../extensions.js';
 import { loadSettings, getSettings } from './src/settings.js';
-import { registry } from './src/registry.js';
-import { registerEchoTool } from './src/tools/echo.js';
-import { AgentLoop } from './src/agent-loop.js';
-import { createStPlanner } from './src/planner.js';
+import { createContext, mountDsh } from './src/dsh/index.js';
+import { createStLlmAdapter, createDemoLlmAdapter } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 
 function initialize() {
     loadSettings();
+    const settings = getSettings();
 
-    // 1) 注册骨架自带工具
-    registerEchoTool();
-
-    // 2) 注册核心插件（dsh「万物皆插件」心智模型的最小落地）
-    registry.registerPlugin({
-        name: 'st-dsh-core',
-        apply() {
-            registry.registerService('agentLoop', AgentLoop);
-        },
-        onReady() {
-            console.log('[st-dsh] core plugin ready, tools =', registry.listTools().map(t => t.name));
-        },
+    // 1) 创建根 Context 并挂载 dsh 核心服务（sessions/tools/systemPrompt/llm/agents/agentLoop）
+    const dshCtx = createContext({ name: 'st-dsh' });
+    mountDsh(dshCtx, {
+        loop: { maxSteps: Number(settings.maxSteps) || 8 },
     });
-    registry.start();
 
-    // 3) 构建设置卡片 / 悬浮球 / 面板
-    initUI();
+    // 2) 注册模型适配器：酒馆 generateRaw（真实）+ 离线 Demo（自检）
+    dshCtx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096 }));
+    dshCtx.llm.registerAdapter('demo', createDemoLlmAdapter());
+
+    // 3) 构建设置卡片 / 悬浮球 / 事件流面板
+    initUI(dshCtx);
 
     // 4) 二次开发调试出口（与 st-agent 的 window.STAgent 同风格）
     window.STDSH = {
         version: VERSION,
-        registry,
+        ctx: dshCtx,
+        /** 兼容旧调试出口：registry 即 ctx.tools 服务 */
+        get registry() { return dshCtx.tools; },
         get settings() { return getSettings(); },
         open: () => togglePanel(true),
         close: () => togglePanel(false),
-        selfTest: runSelfTest,
-        run: (input, opts = {}) => {
-            const { real = false, maxTokens, generate, ...loopOpts } = opts;
-            const planner = generate ?? (real ? createStPlanner({ maxTokens }) : undefined);
-            return new AgentLoop({ registry, generate: planner, ...loopOpts }).run(input);
+        selfTest: () => runSelfTest(dshCtx),
+        /**
+         * 编程式运行一个 turn。
+         * @param {string} input
+         * @param {object} [opts] { real, sessionId, maxTokens, maxSteps }
+         */
+        run: async (input, opts = {}) => {
+            const agent = await dshCtx.agents.create({
+                sessionId: opts.sessionId,
+                agentOptions: {
+                    provider: opts.real ? 'st' : 'demo',
+                    maxTokens: opts.maxTokens || Number(settings.maxTokens) || 4096,
+                    maxSteps: opts.maxSteps || Number(settings.maxSteps) || 8,
+                },
+            });
+            return await agent.run(input);
         },
     };
 
-    console.log(`[st-dsh] v${VERSION} booted`);
+    console.log(`[st-dsh] v${VERSION} booted (dsh kernel: context/session/tools/prompt/llm/agents/loop)`);
 }
 
 let bootAttempts = 0;
