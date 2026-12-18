@@ -651,6 +651,9 @@ body.stdsh-lock {
     touch-action: pan-y;
     -webkit-overflow-scrolling: touch;
 }
+/* 消息流是纵向 flex 滚动容器：直接子项一律不收缩，避免 overflow:hidden 的卡片
+   （工具卡 / 压缩卡）在长对话、移动端矮视口下被 flex-shrink 压成 2px 边框。 */
+.stdsh-chat-scroll > * { flex: 0 0 auto; }
 .stdsh-chat-empty {
     margin: auto;
     text-align: center;

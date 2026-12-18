@@ -334,6 +334,9 @@ test('v0.10.0 /compact 真实摘要：后端压缩内核 + chat.js 委托与卡�
     const headBlock = css.match(/\.stdsh-compaction-head\s*\{[^}]*\}/);
     assert.ok(headBlock && /width:\s*100%/.test(headBlock[0]) && /min-height:\s*44px/.test(headBlock[0]), '压缩头部应整行可点且触控≥44px');
     assert.ok(/\.stdsh-compaction-meta\s*\{[^}]*text-overflow:\s*ellipsis/.test(css), '压缩 meta 超长应省略而非换行挤压');
+    // 防回归：消息流是纵向 flex 滚动容器，直接子项必须不收缩，否则 overflow:hidden
+    // 的工具卡/压缩卡在长对话、矮视口下被压成 2px 边框
+    assert.ok(/\.stdsh-chat-scroll\s*>\s*\*\s*\{[^}]*flex:\s*0\s+0\s+auto/.test(css), '消息流直接子项应 flex:0 0 auto 防止卡片被压缩');
     const portraitBlock = lastMediaBlock('(max-width: 600px) and (orientation: portrait)');
     assert.ok(/\.stdsh-compaction-head\s*\{[^}]*min-height:\s*44px/.test(portraitBlock), '竖屏压缩头部触控目标≥44px');
 });
