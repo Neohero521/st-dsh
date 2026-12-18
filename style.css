@@ -1,0 +1,262 @@
+/* st-dsh 样式：所有类名统一 stdsh- 前缀，避免与酒馆原生样式或其他扩展冲突。
+   颜色优先使用酒馆主题变量，缺失时回退到暗色默认值。 */
+
+/* ------------------------------ 扩展设置卡片 ------------------------------ */
+
+.stdsh-settings-card {
+    margin: 8px 0;
+}
+
+.stdsh-settings-card .stdsh-hint {
+    opacity: 0.8;
+    font-size: 12px;
+    line-height: 1.6;
+    margin: 6px 0 10px;
+}
+
+.stdsh-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0;
+    font-size: 13px;
+    flex-wrap: wrap;
+}
+
+.stdsh-row input[type="checkbox"] {
+    margin: 0;
+    flex: 0 0 auto;
+}
+
+.stdsh-num {
+    width: 72px;
+}
+
+.stdsh-btn {
+    appearance: none;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    background: var(--SmartThemeBlurTintColor, rgba(255, 255, 255, 0.06));
+    color: var(--SmartThemeBodyColor, #e8e8f0);
+    border-radius: 8px;
+    padding: 6px 14px;
+    font-size: 13px;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.05s ease;
+}
+
+.stdsh-btn:hover {
+    border-color: var(--SmartThemeQuoteColor, #7c9cff);
+    background: rgba(124, 156, 255, 0.14);
+}
+
+.stdsh-btn:active {
+    transform: scale(0.98);
+}
+
+.stdsh-btn.primary {
+    background: var(--SmartThemeQuoteColor, #5b7cfa);
+    border-color: var(--SmartThemeQuoteColor, #5b7cfa);
+    color: #fff;
+}
+
+.stdsh-btn.primary:hover {
+    filter: brightness(1.1);
+}
+
+/* ------------------------------ 悬浮球 ------------------------------ */
+
+.stdsh-fab {
+    position: fixed;
+    right: 18px;
+    bottom: calc(18px + env(safe-area-inset-bottom));
+    z-index: 9998;
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    border: 1px solid var(--SmartThemeQuoteColor, #7c9cff);
+    background: linear-gradient(135deg, rgba(91, 124, 250, 0.95), rgba(124, 92, 255, 0.95));
+    color: #fff;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    cursor: pointer;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.stdsh-fab:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+}
+
+.stdsh-fab:active {
+    transform: scale(0.95);
+}
+
+/* ------------------------------ 面板 ------------------------------ */
+
+.stdsh-panel {
+    position: fixed;
+    right: 18px;
+    bottom: calc(82px + env(safe-area-inset-bottom));
+    z-index: 9999;
+    width: min(380px, calc(100vw - 24px));
+    max-height: min(72vh, 660px);
+    display: none;
+    flex-direction: column;
+    background: var(--SmartThemeBlurTintColor, rgba(28, 28, 42, 0.97));
+    color: var(--SmartThemeBodyColor, #e8e8f0);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    border-radius: 14px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+    overflow: hidden;
+    backdrop-filter: blur(12px);
+}
+
+.stdsh-panel.open {
+    display: flex;
+    animation: stdsh-pop 0.16s ease-out;
+}
+
+@keyframes stdsh-pop {
+    from { opacity: 0; transform: translateY(10px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.stdsh-panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
+}
+
+.stdsh-title {
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.stdsh-version {
+    font-size: 11px;
+    font-weight: 400;
+    opacity: 0.6;
+    margin-left: 6px;
+}
+
+.stdsh-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.stdsh-status {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    opacity: 0.85;
+}
+
+.stdsh-status[data-kind="ok"] { background: rgba(80, 200, 120, 0.22); color: #9be7a8; }
+.stdsh-status[data-kind="busy"] { background: rgba(255, 200, 80, 0.2); color: #ffd479; }
+.stdsh-status[data-kind="error"] { background: rgba(255, 100, 100, 0.22); color: #ff9b9b; }
+
+.stdsh-icon-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-size: 14px;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    cursor: pointer;
+    opacity: 0.7;
+}
+
+.stdsh-icon-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    opacity: 1;
+}
+
+.stdsh-panel-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px 14px;
+    min-height: 0;
+    flex: 1;
+}
+
+.stdsh-toolbar {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.stdsh-log {
+    flex: 1;
+    min-height: 180px;
+    max-height: 46vh;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.08));
+    font-size: 12px;
+    line-height: 1.55;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.stdsh-log-line {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    word-break: break-word;
+}
+
+.stdsh-log-time {
+    flex: 0 0 auto;
+    opacity: 0.45;
+    font-size: 11px;
+    padding-top: 1px;
+}
+
+.stdsh-log-text {
+    white-space: pre-wrap;
+}
+
+.stdsh-log-info .stdsh-log-text { opacity: 0.78; }
+.stdsh-log-call .stdsh-log-text { color: #7cc4ff; }
+.stdsh-log-result .stdsh-log-text { color: #9be7a8; }
+.stdsh-log-final .stdsh-log-text { color: #ffd479; }
+.stdsh-log-success .stdsh-log-text { color: #9be7a8; font-weight: 600; }
+.stdsh-log-warn .stdsh-log-text { color: #ffd479; }
+.stdsh-log-error .stdsh-log-text { color: #ff8a8a; }
+
+/* ------------------------------ 移动端适配 ------------------------------ */
+
+@media (max-width: 600px) {
+    .stdsh-fab {
+        right: 14px;
+        bottom: calc(14px + env(safe-area-inset-bottom));
+        width: 48px;
+        height: 48px;
+    }
+
+    .stdsh-panel {
+        left: 12px;
+        right: 12px;
+        width: auto;
+        bottom: calc(74px + env(safe-area-inset-bottom));
+        max-height: 80vh;
+    }
+
+    .stdsh-log {
+        max-height: 52vh;
+    }
+}

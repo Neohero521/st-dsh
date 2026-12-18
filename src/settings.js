@@ -1,0 +1,42 @@
+// src/settings.js
+// 扩展设置：持久化到酒馆 extension_settings['st-dsh']。
+// 与 st-agent 同一套稳妥写法：通过 getContext() 取宿主对象，不静态依赖 script.js，
+// 避免不同 SillyTavern 版本导出路径差异导致模块加载失败。
+import { getContext } from '../../../extensions.js';
+
+export const MODULE = 'st-dsh';
+
+export const DEFAULT_SETTINGS = {
+    enabled: true,    // 启动时是否构建悬浮球与面板
+    showFab: true,    // 桌面端右下角悬浮球
+    demoMode: true,    // 无 LLM 生成时使用内置 Demo 规划器
+    maxSteps: 8,       // AgentLoop 最大步数
+    autoBoot: false,   // 预留：酒馆启动后自动运行任务
+};
+
+/** 读取并合并默认设置；返回宿主上的设置对象引用。 */
+export function loadSettings() {
+    const ctx = getContext();
+    ctx.extensionSettings[MODULE] = ctx.extensionSettings[MODULE] || {};
+    const raw = ctx.extensionSettings[MODULE];
+    for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
+        if (raw[key] === undefined || raw[key] === null) {
+            raw[key] = value;
+        }
+    }
+    return raw;
+}
+
+/** 防抖保存（酒馆原生 saveSettingsDebounced）。 */
+export function saveSettings() {
+    try {
+        const ctx = getContext();
+        ctx.saveSettingsDebounced?.();
+    } catch (err) {
+        console.error('[st-dsh] 保存设置失败：', err);
+    }
+}
+
+export function getSettings() {
+    return getContext().extensionSettings[MODULE];
+}

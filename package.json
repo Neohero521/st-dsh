@@ -1,0 +1,20 @@
+{
+  "name": "st-dsh",
+  "version": "0.1.0",
+  "description": "SillyTavern extension: dsh-style agent kernel inside the tavern (plugin registry / AgentLoop / tools).",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "sillytavern",
+    "sillytavern-extension",
+    "dsh",
+    "deepseek-harness",
+    "agent",
+    "cordis"
+  ],
+  "author": "Neohero521",
+  "license": "MIT"
+}
