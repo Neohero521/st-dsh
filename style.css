@@ -2394,3 +2394,193 @@ select.stdsh-model-input { appearance: auto; }
     .stdsh-mention-popup { max-height: 60dvh; }
     .stdsh-mention-item { min-height: 40px; padding: 8px 11px; }
 }
+
+/* ============================ v0.11.0 发送队列 / 消息反馈 / 草稿 ============================ */
+
+/* ---- 发送队列 Dock（composer 上方，对齐 dsh QueueDock） ---- */
+.stdsh-queue-dock {
+    flex: 0 0 auto;
+    margin: 0 12px 8px;
+    border: 1px solid var(--stdsh-border);
+    border-radius: var(--stdsh-radius-md);
+    background: var(--stdsh-surface);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    overflow: hidden;
+    animation: stdsh-queue-in 0.18s ease;
+}
+.stdsh-queue-dock[hidden] { display: none !important; }
+@keyframes stdsh-queue-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+.stdsh-queue-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--stdsh-border);
+    background: var(--stdsh-surface-2);
+}
+.stdsh-queue-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--stdsh-text-1);
+}
+.stdsh-queue-count {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--stdsh-primary-soft);
+    color: var(--stdsh-primary-hover);
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.stdsh-queue-clear {
+    border: 0;
+    background: transparent;
+    color: var(--stdsh-text-3);
+    font-size: 12px;
+    padding: 4px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+}
+.stdsh-queue-clear:hover { color: var(--stdsh-danger); background: rgba(239, 68, 68, 0.12); }
+.stdsh-queue-list { max-height: 168px; overflow-y: auto; padding: 4px; }
+.stdsh-queue-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 8px;
+    border-radius: 9px;
+}
+.stdsh-queue-item:hover { background: var(--stdsh-surface-2); }
+.stdsh-queue-index {
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--stdsh-surface-3);
+    color: var(--stdsh-text-2);
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.stdsh-queue-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 12.5px;
+    color: var(--stdsh-text-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.stdsh-queue-actions { flex: 0 0 auto; display: inline-flex; gap: 4px; }
+.stdsh-queue-btn {
+    width: 28px;
+    height: 28px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--stdsh-text-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+.stdsh-queue-btn:hover { background: var(--stdsh-surface-3); color: var(--stdsh-text-1); border-color: var(--stdsh-border); }
+.stdsh-queue-btn[data-qaction="front"]:hover { color: var(--stdsh-primary-hover); }
+.stdsh-queue-btn[data-qaction="remove"]:hover { color: var(--stdsh-danger); }
+
+/* ---- 助手消息赞/踩反馈按钮 ---- */
+.stdsh-feedback-btn.is-active {
+    color: var(--stdsh-primary-hover);
+    border-color: rgba(65, 118, 230, 0.4);
+    background: var(--stdsh-primary-soft);
+}
+.stdsh-feedback-btn[data-rating="negative"].is-active {
+    color: var(--stdsh-danger);
+    border-color: rgba(239, 68, 68, 0.4);
+    background: rgba(239, 68, 68, 0.12);
+}
+
+/* ---- 反馈弹窗（底部 sheet，对齐 dsh FeedbackDialog） ---- */
+.stdsh-feedback-sheet {
+    width: min(440px, calc(100vw - 28px));
+    max-height: 86dvh;
+    overflow-y: auto;
+    background: var(--stdsh-bg-1);
+    border: 1px solid var(--stdsh-border-strong);
+    border-radius: var(--stdsh-radius-lg);
+    box-shadow: var(--stdsh-shadow-panel);
+    padding: 16px 16px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.stdsh-feedback-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.stdsh-feedback-title { font-size: 15px; font-weight: 700; color: var(--stdsh-text-1); }
+.stdsh-feedback-cats { display: flex; flex-wrap: wrap; gap: 8px; }
+.stdsh-feedback-cat {
+    border: 1px solid var(--stdsh-border);
+    background: var(--stdsh-surface-2);
+    color: var(--stdsh-text-2);
+    font-size: 12.5px;
+    padding: 7px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+}
+.stdsh-feedback-cat:hover { border-color: var(--stdsh-border-strong); color: var(--stdsh-text-1); }
+.stdsh-feedback-cat.is-active {
+    border-color: var(--stdsh-primary);
+    background: var(--stdsh-primary-soft);
+    color: var(--stdsh-primary-hover);
+    font-weight: 600;
+}
+.stdsh-feedback-detail {
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+    min-height: 84px;
+    border-radius: var(--stdsh-radius-md);
+    border: 1px solid var(--stdsh-border);
+    background: var(--stdsh-bg-0);
+    color: var(--stdsh-text-1);
+    padding: 10px 12px;
+    font-size: 13.5px;
+    line-height: 1.6;
+    font-family: inherit;
+}
+.stdsh-feedback-detail:focus { outline: none; border-color: var(--stdsh-primary); }
+.stdsh-feedback-actions { display: flex; justify-content: flex-end; gap: 10px; }
+
+/* ---- 移动竖屏：队列条贴 composer、反馈 sheet 贴底、触控 ≥44px、输入 16px ---- */
+@media (max-width: 600px) and (orientation: portrait) {
+    .stdsh-queue-dock { margin: 0 8px 6px; border-radius: 12px; }
+    .stdsh-queue-head { padding: 8px 10px; }
+    .stdsh-queue-list { max-height: 34dvh; }
+    .stdsh-queue-item { padding: 8px 6px; gap: 8px; }
+    .stdsh-queue-text { font-size: 13px; }
+    .stdsh-queue-btn { width: 40px; height: 40px; }
+    .stdsh-queue-clear { min-height: 36px; padding: 6px 12px; }
+    .stdsh-feedback-sheet {
+        width: 100%;
+        max-width: none;
+        border-radius: 18px 18px 0 0;
+        padding: 16px 14px calc(16px + env(safe-area-inset-bottom));
+    }
+    .stdsh-feedback-cat { min-height: 40px; padding: 9px 14px; font-size: 13.5px; }
+    .stdsh-feedback-detail { font-size: 16px; } /* 防 iOS 聚焦缩放 */
+    .stdsh-feedback-actions .stdsh-btn { min-height: 44px; flex: 1; }
+    .stdsh-feedback-title { font-size: 15.5px; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+    .stdsh-queue-list { max-height: 30dvh; }
+    .stdsh-feedback-sheet { max-height: 92dvh; }
+}

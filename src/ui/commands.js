@@ -385,6 +385,24 @@ export function createCommandRegistry(deps) {
             }],
             run: (args) => callView('exportCurrent', (args[0] || 'md').toLowerCase()),
         },
+        {
+            name: 'queue',
+            aliases: ['队列', '发送队列'],
+            description: '查看发送队列；/queue clear 清空待发消息',
+            usage: '/queue [clear]',
+            params: [{
+                name: 'action',
+                values: ['clear'],
+                labels: { clear: '清空队列' },
+                description: '队列操作',
+            }],
+            run: (args) => {
+                if ((args[0] || '').toLowerCase() === 'clear') {
+                    return callView('clearQueueCurrent');
+                }
+                return callView('showQueue');
+            },
+        },
     ];
 
     const byName = new Map();

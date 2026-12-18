@@ -170,7 +170,7 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.10.0'",
+        "VERSION = '0.11.0'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
@@ -383,4 +383,43 @@ test('v0.10.0 st 流式适配器：completeStream 平滑分片且保留 complete
     assert.ok(planner.includes('completeStream'), 'st 适配器应实现 completeStream');
     assert.ok(planner.includes('streamChunkSize'), '应支持分片大小配置');
     assert.ok(planner.includes('yield { delta: piece, text: accumulated }'), '应 yield {delta,text} 帧');
+});
+
+test('v0.11.0 发送队列/反馈/草稿：模块、chat.js 接线与移动竖屏样式契约', () => {
+    for (const f of ['src/dsh/queue.js', 'src/dsh/feedback.js', 'src/ui/draft-store.js']) {
+        assert.ok(fs.existsSync(path.join(repoRoot, f)), `应存在 ${f}`);
+    }
+    const queue = fs.readFileSync(path.join(repoRoot, 'src', 'dsh', 'queue.js'), 'utf8');
+    assert.ok(queue.includes('createSendQueue'), 'queue.js 应导出 createSendQueue');
+    const feedback = fs.readFileSync(path.join(repoRoot, 'src', 'dsh', 'feedback.js'), 'utf8');
+    assert.ok(feedback.includes('createFeedbackStore'), 'feedback.js 应导出 createFeedbackStore');
+    assert.ok(feedback.includes('FEEDBACK_CATEGORIES'), 'feedback.js 应声明分类枚举');
+    const draft = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'draft-store.js'), 'utf8');
+    assert.ok(draft.includes('createDraftStore'), 'draft-store.js 应导出 createDraftStore');
+
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    for (const token of [
+        'createSendQueue', 'createFeedbackStore', 'createDraftStore',
+        'renderQueueDock', 'scheduleQueueDrain', 'drainQueue', 'handleQueueAction',
+        'openFeedbackModal', 'submitFeedback', 'handleFeedbackClick', 'syncFeedbackButtons',
+        'restoreDraftForSession', 'persistDraftNow', 'clearDraftForSession',
+        'stdsh-queue-dock', 'stdsh-feedback-modal', 'stdsh-feedback-cat',
+        'feedbackStore', 'sendQueue', 'draftStore',
+    ]) {
+        assert.ok(chat.includes(token), `chat.js 缺少 v0.11.0 接线标记：${token}`);
+    }
+    // 生成中发送必须入队而非静默 return
+    assert.ok(/if \(busy\) \{[\s\S]*?sendQueue\?\.enqueue/.test(chat), 'busy 时普通消息应进入发送队列');
+    // turn 结束应触发队列续跑
+    assert.ok(/scheduleQueueDrain\(\)/.test(chat), 'runUserTurn finally 应触发队列 drain');
+
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    for (const token of ['.stdsh-queue-dock', '.stdsh-queue-item', '.stdsh-feedback-sheet', '.stdsh-feedback-cat', '.stdsh-feedback-detail']) {
+        assert.ok(css.includes(token), `style.css 缺少 ${token}`);
+    }
+    const portraitBlock = lastMediaBlock('(max-width: 600px) and (orientation: portrait)');
+    assert.ok(/\.stdsh-queue-btn\s*\{[^}]*width:\s*40px/.test(portraitBlock), '竖屏队列操作钮触控≥40px');
+    assert.ok(/\.stdsh-feedback-cat\s*\{[^}]*min-height:\s*40px/.test(portraitBlock), '竖屏反馈分类触控≥40px');
+    assert.ok(/\.stdsh-feedback-detail\s*\{[^}]*font-size:\s*16px/.test(portraitBlock), '竖屏反馈详情输入 16px 防缩放');
+    assert.ok(/\.stdsh-feedback-sheet\s*\{[^}]*border-radius:\s*18px\s+18px\s+0\s+0/.test(portraitBlock), '竖屏反馈弹窗应贴底 sheet');
 });

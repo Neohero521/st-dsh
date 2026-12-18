@@ -13,6 +13,9 @@ import { createCommandRegistry, matchCommands, matchCommandParams, commandArgHin
 import { exportSessionText, safeSessionFileName } from '../dsh/session-export.js';
 import { compactSession } from '../dsh/compact.js';
 import { createInputHistory } from './input-history.js';
+import { createSendQueue } from '../dsh/queue.js';
+import { createFeedbackStore, FEEDBACK_CATEGORIES, feedbackCategoryLabel } from '../dsh/feedback.js';
+import { createDraftStore } from './draft-store.js';
 import {
     loadMentionSources, filterMentionSources, detectMentionToken,
     insertMentionToken, mentionMarkerFor, buildMentionInjection, resolveMentions,
@@ -92,6 +95,24 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let inputHistory = null;
     let suppressHistoryEdit = false;
     let sendLock = false;
+    // v0.11.0 发送队列（生成中再发入队，当前 turn 结束自动续跑）
+    let sendQueue = null;
+    let queueDockEl = null;
+    let queueListEl = null;
+    let queueCountEl = null;
+    let queueDrainScheduled = false;
+    // v0.11.0 助手消息反馈（赞/踩 + 分类弹窗 + 持久化）
+    let feedbackStore = null;
+    let feedbackModalEl = null;
+    let feedbackTargetSeq = null;
+    let feedbackTargetRating = null;
+    let feedbackTargetContent = '';
+    let feedbackCategory = '';
+    let feedbackDetailEl = null;
+    let feedbackCategoryEl = null;
+    // v0.11.0 作曲家草稿（按会话持久化）
+    let draftStore = null;
+    let draftSaveTimer = null;
 
     /* ------------------------------ 渲染：消息流 ------------------------------ */
 
@@ -101,6 +122,13 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         edit: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>',
         regenerate: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 21v-5h5"/></svg>',
         trash: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+        like: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H7V10l4.34-7.24A1.93 1.93 0 0 1 15 2.88z"/></svg>',
+        likeFill: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H7V10l4.34-7.24A1.93 1.93 0 0 1 15 2.88z"/></svg>',
+        dislike: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H17v12l-4.34 7.24A1.93 1.93 0 0 1 9 18.12z"/></svg>',
+        dislikeFill: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H17v12l-4.34 7.24A1.93 1.93 0 0 1 9 18.12z"/></svg>',
+        queue: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>',
+        close: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+        send: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>',
     };
 
     function msgActionButton(action, label, icon) {
@@ -186,6 +214,27 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         copyBtn.addEventListener('click', () => copyText(content, copyBtn));
         actions.appendChild(copyBtn);
         if (seq != null) {
+            // v0.11.0 赞/踩反馈（对齐 dsh MessageFeedbackActions：填充态 + aria-pressed + 可取消）
+            const existing = feedbackStore?.get?.(currentSessionId, Number(seq));
+            const likeBtn = h('button', 'stdsh-msg-action stdsh-feedback-btn', MSG_ICONS.like);
+            likeBtn.type = 'button';
+            likeBtn.dataset.msgAction = 'feedback';
+            likeBtn.dataset.rating = 'positive';
+            likeBtn.title = existing?.rating === 'positive' ? '取消「好的回答」标记' : '好的回答';
+            likeBtn.setAttribute('aria-label', '好的回答');
+            likeBtn.setAttribute('aria-pressed', String(existing?.rating === 'positive'));
+            if (existing?.rating === 'positive') { likeBtn.classList.add('is-active'); likeBtn.innerHTML = MSG_ICONS.likeFill; }
+            const dislikeBtn = h('button', 'stdsh-msg-action stdsh-feedback-btn', MSG_ICONS.dislike);
+            dislikeBtn.type = 'button';
+            dislikeBtn.dataset.msgAction = 'feedback';
+            dislikeBtn.dataset.rating = 'negative';
+            dislikeBtn.title = existing?.rating === 'negative' ? '取消「有问题的回答」标记' : '有问题的回答';
+            dislikeBtn.setAttribute('aria-label', '有问题的回答');
+            dislikeBtn.setAttribute('aria-pressed', String(existing?.rating === 'negative'));
+            if (existing?.rating === 'negative') { dislikeBtn.classList.add('is-active'); dislikeBtn.innerHTML = MSG_ICONS.dislikeFill; }
+            actions.appendChild(likeBtn);
+            actions.appendChild(dislikeBtn);
+
             const regenBtn = h('button', 'stdsh-msg-action', MSG_ICONS.regenerate);
             regenBtn.type = 'button';
             regenBtn.dataset.msgAction = 'regenerate';
@@ -760,7 +809,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         hideCommandPopup();
         hideMentionPopup();
         inputHistory?.reset();
+        // v0.11.0 切换会话：反馈仓库/队列/草稿切到新会话槽位
+        feedbackStore?.setActive(sessionId);
+        sendQueue?.setActive(sessionId);
         renderHistory(session);
+        restoreDraftForSession(sessionId);
+        renderQueueDock();
         refreshSessionList(sessionId);
         setBusy(false);
         closeSessionDrawer();
@@ -773,12 +827,16 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         inputHistory?.reset();
         const session = ctx.sessions?.create();
         currentSessionId = session.id;
+        feedbackStore?.setActive(session.id);
+        sendQueue?.setActive(session.id);
         if (scrollEl) {
             scrollEl.innerHTML = '';
             scrollEl.appendChild(ensureEmptyHint());
         }
         toolCardEls.clear();
         approvalCardEls.clear();
+        restoreDraftForSession(session.id);
+        renderQueueDock();
         refreshSessionList(currentSessionId);
         inputEl?.focus();
     }
@@ -796,6 +854,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (!ok) return;
         if (id === currentSessionId) await abortCurrentAgent();
         if (ctx.persistence) ctx.persistence.deleteSession(id);
+        // v0.11.0 同步清理该会话的草稿/队列/反馈本地数据
+        draftStore?.dropSession(id);
+        sendQueue?.dropSession(id, { removeStorage: true });
+        feedbackStore?.clear(id);
         if (id === currentSessionId) {
             currentSessionId = null;
             newSession();
@@ -1204,7 +1266,39 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
     async function send() {
         const text = (inputEl?.value || '').trim();
-        if (!text || busy || sendLock) return;
+        if (!text || sendLock) return;
+
+        // 生成中：普通消息进入发送队列（对齐 dsh QueueDock），不再静默丢弃；
+        // 斜杠命令不排队（命令需即时执行，且多为控制类）。
+        if (busy) {
+            if (text.startsWith('/') && commandRegistry) {
+                const parsed = parseCommand(text);
+                if (parsed) {
+                    const result = commandRegistry.execute(text);
+                    inputHistory?.push(text);
+                    inputEl.value = '';
+                    clearDraftForSession();
+                    hideCommandPopup();
+                    hideMentionPopup();
+                    if (result.unknown) {
+                        appendMessage({ kind: 'system', tone: 'warn', content: `未知命令 /${result.name}，输入 /help 查看可用命令。` });
+                    }
+                    return;
+                }
+            }
+            const { blocks } = await resolveMentions(text, mentionSources);
+            const item = sendQueue?.enqueue(text, { mentionBlocks: blocks, sessionId: currentSessionId });
+            if (item) {
+                inputHistory?.push(text);
+                inputEl.value = '';
+                clearDraftForSession();
+                hideCommandPopup();
+                hideMentionPopup();
+                renderQueueDock();
+                appendMessage({ kind: 'system', tone: 'info', content: `已加入发送队列（第 ${sendQueue.size(currentSessionId)} 条），当前生成结束后自动发送。` });
+            }
+            return;
+        }
 
         // 斜杠命令：在发送给 LLM 前拦截，由命令注册表执行（不进入 agent turn）
         if (text.startsWith('/') && commandRegistry) {
@@ -1213,6 +1307,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 const result = commandRegistry.execute(text);
                 inputHistory?.push(text);
                 inputEl.value = '';
+                clearDraftForSession();
                 hideCommandPopup();
                 hideMentionPopup();
                 if (result.unknown) {
@@ -1228,6 +1323,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             const { blocks } = await resolveMentions(text, mentionSources);
             inputHistory?.push(text);
             inputEl.value = '';
+            clearDraftForSession();
             hideCommandPopup();
             hideMentionPopup();
             await runUserTurn(text, { mentionBlocks: blocks });
@@ -1272,6 +1368,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             currentAgent = null;
             setBusy(false);
             refreshSessionList(currentSessionId);
+            // 当前 turn 结束：若队列有待发消息，自动续跑下一条（对齐 dsh inbox next-turn）
+            if (sendQueue && sendQueue.size(currentSessionId) > 0) scheduleQueueDrain();
         }
     }
 
@@ -1326,6 +1424,190 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             appendMessage({ kind: 'system', tone: 'error', content: `压缩失败：${String(err?.message || err)}` });
         }
         return { ok: true };
+    }
+
+    /* ------------------------------ v0.11.0 助手消息反馈 ------------------------------ */
+
+    function feedbackButtonFor(seq, rating) {
+        if (!scrollEl || seq == null) return null;
+        const node = scrollEl.querySelector(`.stdsh-msg-assistant[data-seq="${Number(seq)}"]`);
+        return node?.querySelector(`button[data-msg-action="feedback"][data-rating="${rating}"]`) || null;
+    }
+
+    function syncFeedbackButtons(seq) {
+        const rec = feedbackStore?.get?.(currentSessionId, Number(seq));
+        for (const rating of ['positive', 'negative']) {
+            const btn = feedbackButtonFor(seq, rating);
+            if (!btn) continue;
+            const active = rec?.rating === rating;
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-pressed', String(active));
+            btn.innerHTML = active
+                ? (rating === 'positive' ? MSG_ICONS.likeFill : MSG_ICONS.dislikeFill)
+                : (rating === 'positive' ? MSG_ICONS.like : MSG_ICONS.dislike);
+            btn.title = active
+                ? (rating === 'positive' ? '取消「好的回答」标记' : '取消「有问题的回答」标记')
+                : (rating === 'positive' ? '好的回答' : '有问题的回答');
+        }
+    }
+
+    function openFeedbackModal(seq, rating, content) {
+        if (!feedbackModalEl) return;
+        feedbackTargetSeq = Number(seq);
+        feedbackTargetRating = rating;
+        feedbackTargetContent = String(content || '').slice(0, 4000);
+        const existing = feedbackStore?.get?.(currentSessionId, feedbackTargetSeq);
+        feedbackCategory = existing?.category || '';
+        if (feedbackDetailEl) feedbackDetailEl.value = existing?.detail || '';
+        if (feedbackCategoryEl) {
+            feedbackCategoryEl.querySelectorAll('.stdsh-feedback-cat').forEach((chip) => {
+                chip.classList.toggle('is-active', chip.dataset.cat === feedbackCategory);
+                chip.setAttribute('aria-pressed', String(chip.dataset.cat === feedbackCategory));
+            });
+        }
+        const titleEl = feedbackModalEl.querySelector('.stdsh-feedback-title');
+        if (titleEl) titleEl.textContent = rating === 'positive' ? '这条回答好在哪里？（可选）' : '提交反馈';
+        feedbackModalEl.removeAttribute('hidden');
+        setTimeout(() => { try { feedbackDetailEl?.focus(); } catch { /* ignore */ } }, 50);
+    }
+
+    function closeFeedbackModal() {
+        feedbackModalEl?.setAttribute('hidden', '');
+        feedbackTargetSeq = null;
+        feedbackTargetRating = null;
+        feedbackTargetContent = '';
+        feedbackCategory = '';
+    }
+
+    function submitFeedback() {
+        if (feedbackTargetSeq == null || !feedbackTargetRating) { closeFeedbackModal(); return; }
+        const result = feedbackStore?.submit?.(currentSessionId, feedbackTargetSeq, {
+            rating: feedbackTargetRating,
+            category: feedbackCategory,
+            detail: feedbackDetailEl?.value || '',
+            content: feedbackTargetContent,
+        });
+        if (result?.ok) {
+            syncFeedbackButtons(feedbackTargetSeq);
+            appendMessage({ kind: 'system', tone: 'info', content: '感谢你的反馈，已保存在本地。' });
+        } else {
+            appendMessage({ kind: 'system', tone: 'warn', content: '反馈保存失败：当前会话尚未就绪。' });
+        }
+        closeFeedbackModal();
+    }
+
+    function handleFeedbackClick(seq, rating, content, btn) {
+        if (!feedbackStore || !currentSessionId) {
+            appendMessage({ kind: 'system', tone: 'warn', content: '当前会话尚未保存，无法记录反馈。' });
+            return;
+        }
+        const existing = feedbackStore.get(currentSessionId, seq);
+        // 再次点击同一评级：取消（对齐官方 retract）
+        if (existing?.rating === rating) {
+            feedbackStore.retract(currentSessionId, seq);
+            syncFeedbackButtons(seq);
+            return;
+        }
+        // 未反馈或切换评级：打开弹窗（切换时预填旧详情/分类）
+        openFeedbackModal(seq, rating, content);
+    }
+
+    /* ------------------------------ v0.11.0 发送队列 QueueDock ------------------------------ */
+
+    function renderQueueDock() {
+        if (!queueDockEl || !sendQueue) return;
+        const items = sendQueue.list(currentSessionId);
+        if (!items.length) {
+            queueDockEl.hidden = true;
+            queueDockEl.classList.remove('is-open');
+            return;
+        }
+        queueDockEl.hidden = false;
+        if (queueCountEl) queueCountEl.textContent = String(items.length);
+        if (queueListEl) {
+            queueListEl.innerHTML = items.map((it, idx) => `
+                <div class="stdsh-queue-item" data-qid="${escapeHtml(it.id)}">
+                    <span class="stdsh-queue-index">${idx + 1}</span>
+                    <span class="stdsh-queue-text" title="${escapeHtml(it.text)}">${escapeHtml(it.text)}</span>
+                    <span class="stdsh-queue-actions">
+                        <button type="button" class="stdsh-queue-btn" data-qaction="front" title="立即发送" aria-label="立即发送">${MSG_ICONS.send}</button>
+                        <button type="button" class="stdsh-queue-btn" data-qaction="remove" title="移出队列" aria-label="移出队列">${MSG_ICONS.close}</button>
+                    </span>
+                </div>`).join('');
+        }
+    }
+
+    function scheduleQueueDrain() {
+        if (queueDrainScheduled) return;
+        queueDrainScheduled = true;
+        // 等当前 turn 的 finally 把 busy 置 false 后再续跑，避免 runUserTurn 的 busy 守卫直接 return
+        setTimeout(() => {
+            queueDrainScheduled = false;
+            drainQueue();
+        }, 120);
+    }
+
+    async function drainQueue() {
+        if (busy || sendLock) return;
+        const item = sendQueue?.peek(currentSessionId);
+        if (!item) { renderQueueDock(); return; }
+        // 取出队首并立即渲染，避免重复消费
+        const taken = sendQueue.take(currentSessionId);
+        renderQueueDock();
+        if (!taken) return;
+        inputHistory?.push(taken.text);
+        await runUserTurn(taken.text, { mentionBlocks: taken.mentionBlocks || null });
+        // 若队列还有，runUserTurn finally 会触发 scheduleQueueDrain；此处兜底
+        if (sendQueue.size(currentSessionId) > 0) scheduleQueueDrain();
+    }
+
+    async function handleQueueAction(action, qid) {
+        if (!sendQueue || !qid) return;
+        if (action === 'remove') {
+            sendQueue.remove(qid, { sessionId: currentSessionId });
+            renderQueueDock();
+        } else if (action === 'front') {
+            if (busy) {
+                sendQueue.moveToFront(qid, { sessionId: currentSessionId });
+                renderQueueDock();
+                appendMessage({ kind: 'system', tone: 'info', content: '已移到队首，将在当前生成结束后优先发送。' });
+            } else {
+                sendQueue.moveToFront(qid, { sessionId: currentSessionId });
+                renderQueueDock();
+                drainQueue();
+            }
+        }
+    }
+
+    function clearQueueCurrent() {
+        if (!sendQueue) return 0;
+        const n = sendQueue.clear({ sessionId: currentSessionId });
+        renderQueueDock();
+        return n;
+    }
+
+    /* ------------------------------ v0.11.0 作曲家草稿 ------------------------------ */
+
+    function restoreDraftForSession(sessionId) {
+        if (!draftStore || !inputEl) return;
+        draftStore.setActive(sessionId);
+        const draft = draftStore.load(sessionId);
+        inputEl.value = draft;
+        // 恢复草稿后自适应高度（autoGrowInput 是 mount 内局部函数，这里内联等价逻辑）
+        try {
+            inputEl.style.height = 'auto';
+            inputEl.style.height = `${Math.min(inputEl.scrollHeight, 120)}px`;
+        } catch { /* ignore */ }
+    }
+
+    function persistDraftNow() {
+        if (!draftStore || !inputEl || !currentSessionId) return;
+        draftStore.save(currentSessionId, inputEl.value);
+    }
+
+    function clearDraftForSession(sessionId) {
+        if (!draftStore) return;
+        draftStore.clear(sessionId || currentSessionId);
     }
 
     /** 进入用户消息内联编辑态（气泡替换为 textarea + 保存/取消）。 */
@@ -1528,6 +1810,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 if (seq != null) regenerateAssistant(Number(seq));
             } else if (action === 'delete') {
                 if (seq != null) deleteMessage(Number(seq));
+            } else if (action === 'feedback') {
+                if (seq != null) handleFeedbackClick(Number(seq), btn.dataset.rating, msgNode?.dataset?.content ?? '', btn);
             }
         });
 
@@ -1641,6 +1925,29 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 <div class="stdsh-todo-bar"><span class="stdsh-todo-bar-fill" id="stdsh-todo-bar-fill"></span></div>
                 <div class="stdsh-todo-list" id="stdsh-todo-list"></div>
             </div>
+            <div class="stdsh-modal-mask" id="stdsh-feedback-modal" hidden>
+                <div class="stdsh-feedback-sheet" role="dialog" aria-modal="true" aria-label="提交反馈">
+                    <div class="stdsh-feedback-head">
+                        <span class="stdsh-feedback-title">提交反馈</span>
+                        <button type="button" class="stdsh-icon-btn" id="stdsh-feedback-close" title="关闭" aria-label="关闭反馈">✕</button>
+                    </div>
+                    <div class="stdsh-feedback-cats" id="stdsh-feedback-cats">
+                        ${FEEDBACK_CATEGORIES.map((c) => `<button type="button" class="stdsh-feedback-cat" data-cat="${c.id}" aria-pressed="false">${c.label}</button>`).join('')}
+                    </div>
+                    <textarea class="stdsh-feedback-detail" id="stdsh-feedback-detail" rows="4" maxlength="2000" placeholder="补充具体问题或建议（可选）。反馈仅保存在本浏览器本地。" aria-label="反馈详情"></textarea>
+                    <div class="stdsh-feedback-actions">
+                        <button type="button" class="stdsh-btn" id="stdsh-feedback-cancel">取消</button>
+                        <button type="button" class="stdsh-btn primary" id="stdsh-feedback-submit">提交反馈</button>
+                    </div>
+                </div>
+            </div>
+            <div class="stdsh-queue-dock" id="stdsh-queue-dock" hidden>
+                <div class="stdsh-queue-head">
+                    <span class="stdsh-queue-title">${MSG_ICONS.queue} 发送队列 <span class="stdsh-queue-count" id="stdsh-queue-count">0</span></span>
+                    <button type="button" class="stdsh-queue-clear" id="stdsh-queue-clear" title="清空队列">清空</button>
+                </div>
+                <div class="stdsh-queue-list" id="stdsh-queue-list"></div>
+            </div>
             <div class="stdsh-composer">
                 <div class="stdsh-cmd-popup" id="stdsh-cmd-popup" hidden></div>
                 <div class="stdsh-mention-popup" id="stdsh-mention-popup" hidden></div>
@@ -1698,6 +2005,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         cmdPopupEl = root.querySelector('#stdsh-cmd-popup');
         mentionPopupEl = root.querySelector('#stdsh-mention-popup');
         mentionToolBtn = root.querySelector('#stdsh-chat-mention');
+        queueDockEl = root.querySelector('#stdsh-queue-dock');
+        queueListEl = root.querySelector('#stdsh-queue-list');
+        queueCountEl = root.querySelector('#stdsh-queue-count');
+        feedbackModalEl = root.querySelector('#stdsh-feedback-modal');
+        feedbackCategoryEl = root.querySelector('#stdsh-feedback-cats');
+        feedbackDetailEl = root.querySelector('#stdsh-feedback-detail');
         const todoClearBtn = root.querySelector('#stdsh-todo-clear');
         todoBarFillEl = root.querySelector('#stdsh-todo-bar-fill');
         todoClearBtn?.addEventListener('click', () => {
@@ -1740,6 +2053,19 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             inputHistory = createInputHistory({ max: 50 });
         }
 
+        // v0.11.0 发送队列 / 消息反馈 / 草稿（均带 localStorage 持久化，隐私模式降级内存）
+        try {
+            const ls = typeof localStorage !== 'undefined' ? localStorage : null;
+            const storage = ls ? { get: (k) => ls.getItem(k), set: (k, v) => ls.setItem(k, v), remove: (k) => ls.removeItem(k) } : null;
+            sendQueue = createSendQueue({ storage });
+            feedbackStore = createFeedbackStore({ storage });
+            draftStore = createDraftStore({ storage });
+        } catch {
+            sendQueue = createSendQueue();
+            feedbackStore = createFeedbackStore();
+            draftStore = createDraftStore();
+        }
+
         // 斜杠命令注册表（副作用通过闭包注入）
         commandRegistry = createCommandRegistry({
             ctx,
@@ -1761,6 +2087,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 regenerateLast,
                 editLastUser,
                 compactCurrent,
+                showQueue: () => {
+                    renderQueueDock();
+                    const n = sendQueue?.size(currentSessionId) || 0;
+                    if (!n) appendMessage({ kind: 'system', tone: 'info', content: '发送队列为空。生成中发送的消息会先进入队列，当前回复结束后自动发送。' });
+                    else appendMessage({ kind: 'system', tone: 'info', content: `当前有 ${n} 条待发消息，见输入框上方队列条；可删除或立即发送。` });
+                    return { ok: true };
+                },
+                clearQueueCurrent,
             },
             getSettings,
             saveSettings,
@@ -1776,6 +2110,37 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         sendBtn.addEventListener('click', send);
         abortBtn.addEventListener('click', abortCurrentAgent);
         newSessionBtn.addEventListener('click', newSession);
+
+        // v0.11.0 发送队列 Dock：删除 / 立即发送 / 清空
+        queueListEl?.addEventListener('click', (e) => {
+            const btn = e.target.closest('button[data-qaction]');
+            if (!btn) return;
+            const item = btn.closest('.stdsh-queue-item');
+            handleQueueAction(btn.dataset.qaction, item?.dataset.qid);
+        });
+        root.querySelector('#stdsh-queue-clear')?.addEventListener('click', () => {
+            const n = clearQueueCurrent();
+            if (n > 0) appendMessage({ kind: 'system', tone: 'info', content: `已清空 ${n} 条待发消息。` });
+        });
+
+        // v0.11.0 反馈弹窗：分类选择 / 提交 / 取消 / 遮罩关闭 / Esc
+        feedbackCategoryEl?.addEventListener('click', (e) => {
+            const chip = e.target.closest('.stdsh-feedback-cat');
+            if (!chip) return;
+            feedbackCategory = chip.dataset.cat || '';
+            feedbackCategoryEl.querySelectorAll('.stdsh-feedback-cat').forEach((c) => {
+                const active = c === chip;
+                c.classList.toggle('is-active', active);
+                c.setAttribute('aria-pressed', String(active));
+            });
+        });
+        root.querySelector('#stdsh-feedback-submit')?.addEventListener('click', submitFeedback);
+        root.querySelector('#stdsh-feedback-cancel')?.addEventListener('click', closeFeedbackModal);
+        root.querySelector('#stdsh-feedback-close')?.addEventListener('click', closeFeedbackModal);
+        feedbackModalEl?.addEventListener('click', (e) => { if (e.target === feedbackModalEl) closeFeedbackModal(); });
+        feedbackModalEl?.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') { e.preventDefault(); closeFeedbackModal(); }
+        });
 
         // v0.8.0 会话抽屉
         sessionDrawerBtn?.addEventListener('click', () => openSessionDrawer());
@@ -1900,6 +2265,9 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         };
         inputEl.addEventListener('input', () => {
             autoGrowInput();
+            // v0.11.0 草稿按会话防抖持久化（程序化设值也保存，保证切换/刷新可恢复）
+            clearTimeout(draftSaveTimer);
+            draftSaveTimer = setTimeout(() => persistDraftNow(), 250);
             // 程序化回溯设值不视为用户编辑；真实键入则退出历史浏览态
             if (suppressHistoryEdit) {
                 suppressHistoryEdit = false;
@@ -1952,6 +2320,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     function dispose() {
         unsubscribers.forEach(fn => { try { fn(); } catch { /* ignore */ } });
         unsubscribers = [];
+        clearTimeout(draftSaveTimer);
+        try { draftStore?.flush?.(); } catch { /* ignore */ }
         abortCurrentAgent();
         root?.remove();
         root = null;
@@ -1982,7 +2352,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         regenerateAssistant,
         deleteMessage,
         compactCurrent,
+        clearQueueCurrent,
+        renderQueueDock,
         get currentSessionId() { return currentSessionId; },
         get busy() { return busy; },
+        get queueSize() { return sendQueue?.size(currentSessionId) || 0; },
+        get feedbackStore() { return feedbackStore; },
+        get draftStore() { return draftStore; },
     };
 }
