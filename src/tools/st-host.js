@@ -1,11 +1,11 @@
 // src/tools/st-host.js
-// 酒馆宿主动作工具集（v0.15.0「完美操控」扩展到 30 个工具 = 15 low + 15 high）。
+// 酒馆宿主动作工具集（v0.17.0 扩展到 32 个工具 = 15 low + 17 high；v0.15.0 为 30 = 15+15）。
 // 让 dsh agent 在审批管线保护下操控 SillyTavern 四大面：
 //   ① 聊天消息：st_chat_list / st_chat_search / st_chat_export / st_message_delete /
 //               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate
 //   ② 角色卡/群/世界书/正则：st_character_list / st_character_read / st_character_select /
-//               st_character_write / st_group_list / st_group_select / st_world_info /
-//               st_world_entry_list / st_world_info_entry_write / st_regex_list
+//               st_character_write / st_character_create / st_group_list / st_group_select / st_world_info /
+//               st_world_entry_list / st_world_info_entry_write / st_world_book_create / st_regex_list
 //   ③ 生成与模型：st_generation_status / st_generation_start / st_generation_abort /
 //               st_model_list / st_model_select / st_api_source_switch
 //   ④ STscript 与设置/变量：st_slash / st_macro / st_settings_read / st_mvu_read / st_mvu_write /
@@ -26,7 +26,8 @@ import {
     projectGroupList, projectRegexList, projectMvuRead, projectGenerationStatus,
     projectModelList, projectSettingsRead, projectWorldEntryList,
     normalizeCharacterWriteArgs, buildCharUpdateCommand,
-    normalizeWorldEntryWriteArgs, normalizeMessageEditArgs,
+    normalizeCharacterCreateArgs, findCharacterMatch,
+    normalizeWorldEntryWriteArgs, normalizeWorldBookName, normalizeMessageEditArgs,
     normalizeChatRenameArgs, normalizeApiSourceSwitchArgs,
     isWorldBookKnown, extractCreatedEntryUid, worldBookNameMatches, pickWorldBookList,
 } from '../dsh/st-host-read.js';
@@ -117,6 +118,21 @@ async function checkWorldBookExists(host, book) {
         return { ok: false, exists: false, error: 'ST_WORLD_BOOK_NOT_FOUND', message: `未找到世界书「${wanted}」。已注册：${list}` };
     }
     return { ok: true, exists: null, uncertain: true };
+}
+
+/**
+ * 落盘一本空世界书并尽量刷新宿主清单。
+ * 调用方必须先经 checkWorldBookExists 确认不存在（或用户显式授权自动建书），
+ * 因为对已存在的书 saveWorldInfo(name,{entries:{}}) 会用空 entries 覆盖全部条目。
+ * ST 1.19：saveWorldInfo 写 cache+文件（immediately=true），updateWorldInfoList 刷新下拉/world_names。
+ */
+async function createEmptyWorldBook(host, name) {
+    if (typeof host.saveWorldInfo !== 'function') {
+        return { ok: false, error: 'ST_WORLDINFO_UNAVAILABLE', message: '宿主未暴露 saveWorldInfo。' };
+    }
+    await host.saveWorldInfo(name, { entries: {} }, true);
+    try { await host.updateWorldInfoList?.(); } catch { /* 清单刷新失败不影响落盘，磁盘实时源可兜底 */ }
+    return { ok: true, name, created: true };
 }
 
 /** 从 loadWorldInfo 结果取 entries 对象（兼容数组/对象/空）。 */
@@ -1009,7 +1025,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
     // 30) 世界书条目新建/更新/删除（高危，审批；create/update 走官方斜杠，delete 走 load→改→save）
     unregisters.push(ctx.tools.register(defineTool({
         name: 'st_world_info_entry_write',
-        description: '结构化写 SillyTavern 世界书条目：action=create 新建（key/content，返回 uid）；action=update 按 uid 改字段（field 默认 content，支持 key/comment/constant/disable/order/position/selective 等，value 类型自动转换）；action=delete 按 uid 删除（不可恢复）。create/update 走官方 /createentry、/setentryfield；delete 走 loadWorldInfo→delete entries[uid]→saveWorldInfo。高危，需要用户审批。',
+        description: '结构化写 SillyTavern 世界书条目：action=create 新建（key/content，返回 uid）；action=update 按 uid 改字段（field 默认 content，支持 key/comment/constant/disable/order/position/selective 等，value 类型自动转换）；action=delete 按 uid 删除（不可恢复）。create/update 走官方 /createentry、/setentryfield；delete 走 loadWorldInfo→delete entries[uid]→saveWorldInfo。书不存在时默认报错；仅 action=create 且显式 createBookIfMissing=true 才会先建书再写首条（update/delete 不自动建书）。高危，需要用户审批。',
         risk: 'high',
         timeoutMs: 60000,
         parameters: {
@@ -1022,6 +1038,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 content: { type: 'string', description: 'create 时的条目正文（可选）' },
                 field: { type: 'string', description: 'update 字段名，默认 content（如 key/comment/constant/disable/order）' },
                 value: { description: 'update 字段值（字符串/数字/布尔/数组）' },
+                createBookIfMissing: { type: 'boolean', description: '仅 action=create 有效：书确实不存在时先创建该世界书再写条目（默认 false；true 表示授权建书，审批卡参数可见）。update/delete 不自动建书。' },
             },
             required: ['book'],
         },
@@ -1045,7 +1062,31 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 // 明确不存在时 create/update/delete 统一拒绝（v0.15.1 语义）；同会话刚落盘但 world_names
                 // 滞后的书由磁盘清单源识别，不会被误拒。
                 const bookCheck = await checkWorldBookExists(host, norm.book);
-                if (!bookCheck.ok) return bookCheck;
+                const autoCreateBook = norm.action === 'create' && args?.createBookIfMissing === true;
+                let bookCreated = false;
+                if (bookCheck.exists === false) {
+                    // 明确不存在：默认保持 v0.15.2 拒绝语义；仅 create + 显式 createBookIfMissing=true 时，
+                    // 在同一次已审批工具调用内先建空书再写首条（建书意图在审批参数中可见，不偷偷建书）。
+                    if (!autoCreateBook) return bookCheck;
+                    const nameNorm = normalizeWorldBookName(norm.book);
+                    if (!nameNorm.ok) return nameNorm;
+                    try {
+                        const created = await createEmptyWorldBook(host, norm.book);
+                        if (!created.ok) return created;
+                        bookCreated = true;
+                    } catch (err) {
+                        return { ok: false, error: 'ST_WORLD_BOOK_CREATE_ERROR', message: `自动创建世界书「${norm.book}」失败：${String(err?.message || err)}` };
+                    }
+                } else if (bookCheck.exists === null && autoCreateBook) {
+                    // 自动建书要求明确「不存在」；无法确认时绝不 save 空书（可能覆盖既有书），保守中止。
+                    return {
+                        ok: false, error: 'ST_WORLD_BOOK_EXISTS_UNCERTAIN',
+                        message: `无法确认世界书「${norm.book}」是否存在，createBookIfMissing 自动建书保守中止；请先用 st_world_info / st_world_entry_list 核对后重试。`,
+                    };
+                } else if (!bookCheck.ok) {
+                    // 其他明确错误；普通调用在 uncertain 降级时 ok=true/exists=null，放行由 loadWorldInfo 兜底。
+                    return bookCheck;
+                }
 
                 if (norm.action === 'create') {
                     if (!runner) return { ok: false, error: 'ST_SLASH_UNAVAILABLE', message: '宿主未暴露 executeSlashCommandsWithOptions。' };
@@ -1073,6 +1114,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                     }
                     return {
                         ok: true, action: 'create', book: norm.book, command: cmd,
+                        bookCreated,
                         uid,
                         uidResolved: uid !== null,
                         slashResult: result === undefined ? null : String(result),
@@ -1116,6 +1158,130 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 return { ok: true, action: 'delete', book: norm.book, uid: norm.uid, saved: true };
             } catch (err) {
                 return { ok: false, error: 'ST_WORLD_ENTRY_WRITE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 31) 新建角色卡（高危，审批；官方 POST /api/characters/create，头像缺省走服务端默认）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_character_create',
+        description: '在 SillyTavern 新建一张角色卡（官方 /api/characters/create，可一次性写入 name/description/personality/scenario/firstMessage/messageExamples/systemPrompt/postHistoryInstructions/creatorNotes/creator/characterVersion/tags/favorite/talkativeness/world；不传头像时使用系统默认头像）。同名角色已存在时拒绝创建（绝不覆盖，改已有卡请用 st_character_write）。创建后刷新角色列表但不自动切换（切换会清空当前聊天，需要时再调 st_character_select）。高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 60000,
+        parameters: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: '新角色名（必填）' },
+                description: { type: 'string', description: '角色描述' },
+                personality: { type: 'string', description: '性格' },
+                scenario: { type: 'string', description: '场景' },
+                firstMessage: { type: 'string', description: '开场白' },
+                messageExamples: { type: 'string', description: '示例对话' },
+                creatorNotes: { type: 'string', description: '创作者备注' },
+                systemPrompt: { type: 'string', description: '系统提示词' },
+                postHistoryInstructions: { type: 'string', description: '历史后指令（越狱提示）' },
+                creator: { type: 'string', description: '创作者' },
+                characterVersion: { type: 'string', description: '角色版本' },
+                tags: { type: 'string', description: '标签，逗号分隔（数组也可）' },
+                favorite: { type: 'boolean', description: '是否收藏' },
+                talkativeness: { type: 'number', description: '群聊发言倾向 0.0~1.0' },
+                world: { type: 'string', description: '绑定的世界书名（需已存在）' },
+            },
+            required: ['name'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const norm = normalizeCharacterCreateArgs(args);
+            if (!norm.ok) return norm;
+            // 重名拒绝：create 端点对同名的落盘/去重行为依赖服务端 getPngName，工具层先保证不覆盖既有卡。
+            if (Array.isArray(host.characters)) {
+                const existing = findCharacterMatch(host.characters, norm.chName);
+                if (existing) {
+                    return {
+                        ok: false, error: 'ST_CHARACTER_EXISTS',
+                        message: `已存在同名角色「${norm.chName}」（avatar=${existing.avatar ?? ''}）。为避免覆盖，新建被拒绝；要修改该卡请用 st_character_write。`,
+                    };
+                }
+            }
+            const http = typeof host.fetch === 'function' ? host.fetch.bind(host)
+                : (typeof fetch === 'function' ? fetch : null);
+            if (!http || typeof FormData === 'undefined') {
+                return { ok: false, error: 'ST_HTTP_UNAVAILABLE', message: '当前宿主环境不支持 FormData/fetch，无法调用角色创建接口。' };
+            }
+            // multipart 不能手设 Content-Type（缺 boundary）；用官方 getRequestHeaders({omitContentType:true})。
+            let headers = {};
+            try {
+                if (typeof host.getRequestHeaders === 'function') {
+                    headers = host.getRequestHeaders({ omitContentType: true }) || {};
+                }
+            } catch { headers = {}; }
+            const form = new FormData();
+            form.append('ch_name', norm.chName);
+            for (const [key, value] of Object.entries(norm.fields)) form.append(key, String(value));
+            try {
+                const resp = await http('/api/characters/create', {
+                    method: 'POST', headers, body: form, cache: 'no-cache',
+                });
+                if (!resp || !resp.ok) {
+                    const detail = resp ? await resp.text().catch(() => '') : 'no response';
+                    return {
+                        ok: false, error: 'ST_CHARACTER_CREATE_ERROR',
+                        message: `创建角色失败（HTTP ${resp?.status ?? '?'}）。${String(detail).slice(0, 300)}`,
+                    };
+                }
+                const avatar = (await resp.text().catch(() => '')).trim();
+                // 刷新宿主角色清单（getCharacters 会重建 characters 数组）；失败不影响已落盘的卡。
+                try { await host.getCharacters?.(); } catch { /* 列表刷新可由 ST 自行重试 */ }
+                return {
+                    ok: true, created: true, name: norm.chName, avatar: avatar || null,
+                    fields: Object.keys(norm.fields),
+                    message: `角色「${norm.chName}」已创建${avatar ? `（${avatar}）` : ''}；未自动切换，需要切换请调用 st_character_select。`,
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_CHARACTER_CREATE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 32) 新建空世界书（高危，审批；同名/不确定一律不覆盖，明确不存在才落盘）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_world_book_create',
+        description: '在 SillyTavern 世界书目录新建一本空世界书（saveWorldInfo 立即落盘并刷新清单），随后可用 st_world_info_entry_write 写条目。同名书已存在时拒绝（用空 entries 保存会覆盖现有全部条目，绝不自动覆盖）；宿主清单与磁盘接口都无法确认不存在时也保守拒绝。高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 60000,
+        parameters: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: '新世界书名称（逻辑名，不含 .json 与路径分隔符）' },
+            },
+            required: ['name'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const norm = normalizeWorldBookName(args.name ?? args.book);
+            if (!norm.ok) return norm;
+            const check = await checkWorldBookExists(host, norm.book);
+            if (check.exists === true) {
+                return {
+                    ok: false, error: 'ST_WORLD_BOOK_EXISTS',
+                    message: `世界书「${norm.book}」已存在（来源 ${check.source || '清单'}）。为避免空内容覆盖，新建被拒绝；要追加条目请用 st_world_info_entry_write。`,
+                };
+            }
+            if (check.exists === null || check.uncertain) {
+                return {
+                    ok: false, error: 'ST_WORLD_BOOK_EXISTS_UNCERTAIN',
+                    message: `无法确认世界书「${norm.book}」是否存在（宿主清单与磁盘接口均不可用），为避免覆盖已保守中止；请先用 st_world_info 核对或稍后重试。`,
+                };
+            }
+            // check.exists === false：双源明确不存在。
+            try {
+                const created = await createEmptyWorldBook(host, norm.book);
+                if (!created.ok) return created;
+                return { ok: true, action: 'create_book', book: norm.book, created: true };
+            } catch (err) {
+                return { ok: false, error: 'ST_WORLD_BOOK_CREATE_ERROR', message: String(err?.message || err) };
             }
         },
     })));

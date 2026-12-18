@@ -301,6 +301,89 @@ export function buildCharUpdateCommand({ char, fields } = {}) {
     return `/char-update ${parts.join(' ')}`.trim();
 }
 
+/**
+ * 角色创建入参（工具驼峰字段）→ ST /api/characters/create 的 multipart 文本字段（snake_case）。
+ * 对齐服务端 charaFormatData（src/endpoints/characters.js）：V1/V2 双写并补默认值，
+ * 头像字段可缺省（服务端使用 DEFAULT_AVATAR_PATH），收藏在创建端点叫 fav。
+ */
+export const CHARACTER_CREATE_FORM_FIELDS = {
+    description: 'description',
+    personality: 'personality',
+    scenario: 'scenario',
+    firstMessage: 'first_mes',
+    messageExamples: 'mes_example',
+    creatorNotes: 'creator_notes',
+    systemPrompt: 'system_prompt',
+    postHistoryInstructions: 'post_history_instructions',
+    creator: 'creator',
+    characterVersion: 'character_version',
+    tags: 'tags',
+    talkativeness: 'talkativeness',
+    world: 'world',
+};
+
+/**
+ * 校验并规范化「新建角色卡」参数。与更新不同：只给 name 也允许（建一张空卡）。
+ * @param {object} args
+ * @returns {{ok:true, chName:string, fields:Object<string,string>} | {ok:false, error:string, message:string}}
+ */
+export function normalizeCharacterCreateArgs(args = {}) {
+    const chName = args.name != null ? String(args.name).trim() : '';
+    if (!chName) {
+        return { ok: false, error: 'INVALID_ARGS', message: '参数 name（新角色名）必填且为非空字符串。' };
+    }
+    if (chName.length > 100) {
+        return { ok: false, error: 'INVALID_ARGS', message: '角色名最长 100 个字符。' };
+    }
+    const fields = {};
+    for (const [inputKey, formKey] of Object.entries(CHARACTER_CREATE_FORM_FIELDS)) {
+        if (args[inputKey] === undefined || args[inputKey] === null || args[inputKey] === '') continue;
+        let value = args[inputKey];
+        if (inputKey === 'talkativeness') {
+            const n = Number(value);
+            if (!Number.isFinite(n) || n < 0 || n > 1) {
+                return { ok: false, error: 'INVALID_ARGS', message: 'talkativeness 必须是 0.0~1.0 的数字。' };
+            }
+            value = String(n);
+        } else if (inputKey === 'tags') {
+            // 数组或逗号串统一成逗号字符串（charaFormatData 对字符串再 split）。
+            if (Array.isArray(value)) value = value.map((t) => String(t).trim()).filter(Boolean).join(',');
+            else value = String(value).trim();
+            if (!value) continue;
+        } else {
+            value = truncateChars(String(value).trim(), CHARACTER_TEXT_MAX);
+            if (!value) continue;
+        }
+        fields[formKey] = value;
+    }
+    if (args.favorite !== undefined && args.favorite !== null && args.favorite !== '') {
+        let fav = args.favorite;
+        if (typeof fav === 'boolean') fav = fav ? 'true' : 'false';
+        else fav = String(fav).trim().toLowerCase();
+        if (fav !== 'true' && fav !== 'false') {
+            return { ok: false, error: 'INVALID_ARGS', message: 'favorite 必须是布尔值 true/false。' };
+        }
+        fields.fav = fav;
+    }
+    return { ok: true, chName, fields };
+}
+
+/**
+ * 在宿主 characters 清单中按角色名或 avatar 文件名查找（大小写不敏感；avatar 可带或不带 .png）。
+ * @returns {object|null} 命中的角色对象，未命中 null。
+ */
+export function findCharacterMatch(characters, nameOrAvatar) {
+    const wanted = String(nameOrAvatar ?? '').trim().toLowerCase();
+    if (!wanted || !Array.isArray(characters)) return null;
+    return characters.find((c) => {
+        if (!c) return false;
+        const name = String(c.name ?? '').trim().toLowerCase();
+        const avatar = String(c.avatar ?? '').trim().toLowerCase();
+        const avatarStem = avatar.replace(/\.png$/i, '');
+        return name === wanted || avatar === wanted || (avatarStem && avatarStem === wanted);
+    }) || null;
+}
+
 /** 世界书条目允许结构化写的字段（对齐 ST newWorldInfoEntryDefinition 的常用标量/数组字段）。 */
 export const WORLD_ENTRY_FIELDS = [
     'key', 'keysecondary', 'comment', 'content', 'constant', 'vectorized', 'selective',
@@ -412,6 +495,28 @@ export function worldBookNameMatches(names, book) {
     const wanted = String(book ?? '').trim().toLowerCase();
     if (!wanted || !Array.isArray(names)) return false;
     return names.some((n) => String(n ?? '').trim().toLowerCase() === wanted);
+}
+
+/**
+ * 世界书逻辑名校验（ST 世界书落盘为 worlds/<name>.json）。
+ * 禁止路径分隔符/路径穿越段与 Windows 非法文件名字符；不主动改名字（调用方传逻辑名，不带 .json）。
+ * @returns {{ok:true, book:string} | {ok:false, error:string, message:string}}
+ */
+export function normalizeWorldBookName(name) {
+    const book = String(name ?? '').trim();
+    if (!book) {
+        return { ok: false, error: 'INVALID_ARGS', message: '世界书名称必填且为非空字符串。' };
+    }
+    if (book.length > 100) {
+        return { ok: false, error: 'INVALID_ARGS', message: '世界书名称最长 100 个字符。' };
+    }
+    if (book === '.' || book === '..' || /[\\/]/.test(book)) {
+        return { ok: false, error: 'INVALID_ARGS', message: '世界书名称不能包含 / 或 \\ 路径分隔符，也不能是 . / .. 。' };
+    }
+    if (/[\x00-\x1f:*?"<>|]/.test(book)) {
+        return { ok: false, error: 'INVALID_ARGS', message: '世界书名称包含非法文件名字符（: * ? " < > | 或控制字符）。' };
+    }
+    return { ok: true, book };
 }
 
 /**

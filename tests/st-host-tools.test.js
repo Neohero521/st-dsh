@@ -35,10 +35,10 @@ function setup(host) {
     return { registry, unregister };
 }
 
-test('注册 30 个 st_* 工具（v0.15.0 四大面+深度写），只读 low、写/命令 high', () => {
+test('注册 32 个 st_* 工具（v0.17.0 建卡/建书），只读 low、写/命令 high', () => {
     const { registry } = setup(makeHost());
     const names = registry.getAll().map((t) => t.name).sort();
-    assert.equal(names.length, 30);
+    assert.equal(names.length, 32);
     // v0.12 原有 6 个
     for (const n of ['st_chat_export', 'st_get_context', 'st_macro', 'st_send_message', 'st_slash', 'st_world_info']) {
         assert.ok(names.includes(n), `缺少原有工具 ${n}`);
@@ -62,6 +62,10 @@ test('注册 30 个 st_* 工具（v0.15.0 四大面+深度写），只读 low、
     ]) {
         assert.ok(names.includes(n), `缺少 v0.15.0 工具 ${n}`);
     }
+    // v0.17.0 新增 2 个高危创建工具
+    for (const n of ['st_character_create', 'st_world_book_create']) {
+        assert.ok(names.includes(n), `缺少 v0.17.0 工具 ${n}`);
+    }
     const risk = Object.fromEntries(registry.getAll().map((t) => [t.name, t.risk]));
     // 只读 low（15）
     for (const n of ['st_get_context', 'st_macro', 'st_world_info', 'st_chat_export',
@@ -70,12 +74,13 @@ test('注册 30 个 st_* 工具（v0.15.0 四大面+深度写），只读 low、
         'st_model_list', 'st_settings_read', 'st_world_entry_list']) {
         assert.equal(risk[n], 'low', `${n} 应为 low`);
     }
-    // 高危 high（15）
+    // 高危 high（17）
     for (const n of ['st_slash', 'st_send_message', 'st_message_delete', 'st_generation_abort',
         'st_generation_start', 'st_generation_regenerate', 'st_character_select',
         'st_group_select', 'st_model_select', 'st_mvu_write',
         'st_message_edit', 'st_chat_rename', 'st_character_write',
-        'st_api_source_switch', 'st_world_info_entry_write']) {
+        'st_api_source_switch', 'st_world_info_entry_write',
+        'st_character_create', 'st_world_book_create']) {
         assert.equal(risk[n], 'high', `${n} 应为 high`);
     }
 });
@@ -163,7 +168,7 @@ test('宿主缺失时各工具返回结构化错误而非抛异常', async () =>
 test('unregister 注销全部工具', () => {
     const registry = new ToolRegistry();
     const unregister = registerStHostTools({ tools: registry }, { getHost: () => makeHost() });
-    assert.equal(registry.getAll().length, 30);
+    assert.equal(registry.getAll().length, 32);
     unregister();
     assert.equal(registry.getAll().length, 0);
 });
