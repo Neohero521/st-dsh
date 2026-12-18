@@ -277,3 +277,56 @@ test('v0.10.0 命令注册表为枚举命令声明 params', () => {
     // /compact 不再是占位，而是委托视图
     assert.equal(typeof byName.compact.run, 'function');
 });
+
+const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
+
+test('v0.12.0 /st status|tools|macro 经 chatView 桥接方法回写系统消息', async () => {
+    const deps = makeDeps();
+    deps.chatView.stStatus = async () => ({
+        ok: true,
+        snapshot: { available: true, characterName: '艾拉', characterId: 7, model: 'gpt-x', mainApi: 'openai', chatLength: 3, chatId: 'c1', activeWorldBooks: ['世界观'] },
+        bridge: { available: true, generating: false, eventCount: 2 },
+    });
+    deps.chatView.stMacroPreview = async (text) => ({ ok: true, input: text, output: '艾拉 你好' });
+    deps.ctx.tools.getAll = () => [
+        { name: 'st_get_context', risk: 'low', description: '读取上下文' },
+        { name: 'st_slash', risk: 'high', description: '执行酒馆命令' },
+    ];
+    const reg = createCommandRegistry(deps);
+
+    reg.execute('/st status');
+    await tick();
+    assert.match(deps.systems.at(-1).text, /酒馆宿主：已连接/);
+    assert.match(deps.systems.at(-1).text, /艾拉/);
+    assert.match(deps.systems.at(-1).text, /世界观/);
+
+    reg.execute('/st tools');
+    await tick();
+    assert.match(deps.systems.at(-1).text, /st_slash/);
+    assert.match(deps.systems.at(-1).text, /st_get_context/);
+
+    reg.execute('/st macro {{char}} 你好');
+    await tick();
+    assert.match(deps.systems.at(-1).text, /宏预览/);
+    assert.match(deps.systems.at(-1).text, /艾拉 你好/);
+});
+
+test('v0.12.0 /st slash 高危子命令经 callStTool 转发（命令层显式触发即确认）', async () => {
+    const deps = makeDeps();
+    const calls = [];
+    deps.chatView.callStTool = async (name, args) => { calls.push([name, args]); return { ok: true, result: 'echo-ok' }; };
+    const reg = createCommandRegistry(deps);
+    reg.execute('/st slash echo hi');
+    await tick();
+    assert.deepEqual(calls, [['st_slash', { command: 'echo', args: 'hi' }]]);
+    assert.match(deps.systems.at(-1).text, /已执行/);
+    assert.match(deps.systems.at(-1).text, /echo-ok/);
+});
+
+test('v0.12.0 /st status 在 chatView.stStatus 缺失时明确提示接口未就绪（而非“未知”）', async () => {
+    const deps = makeDeps(); // 故意不提供 stStatus，模拟接线漏转发
+    const reg = createCommandRegistry(deps);
+    reg.execute('/st status');
+    await tick();
+    assert.match(deps.systems.at(-1).text, /接口未就绪/);
+});

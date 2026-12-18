@@ -98,6 +98,21 @@ test('manifest 入口/样式存在且字段合法', () => {
     assert.match(manifest.version, /^\d+\.\d+\.\d+/);
 });
 
+test('v0.12.0 命令注册表内联 chatView 适配对象必须转发全部 st_* 桥接方法（防双对象漂移）', () => {
+    // 背景：chat.js 里 createCommandRegistry 传入的是内联适配对象，而 createChatView 最终
+    // return 的是另一个对象。v0.12.0 初版只把 stStatus 等加进了最终 return，漏了命令适配
+    // 对象，真机表现为 /st status 已执行却回写「酒馆状态不可用：未知」（chatView.stStatus 为 undefined）。
+    const chatJs = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    const start = chatJs.indexOf('createCommandRegistry(');
+    assert.ok(start >= 0, 'chat.js 应存在 createCommandRegistry 调用');
+    const anchor = chatJs.indexOf('appendSystem:', start);
+    assert.ok(anchor > start, '命令 deps 中应能找到 appendSystem 锚点');
+    const adapterBlock = chatJs.slice(start, anchor);
+    for (const key of ['stStatus', 'stContextPreview', 'stExportChat', 'stMacroPreview', 'callStTool', 'refreshStBridge']) {
+        assert.ok(adapterBlock.includes(key), `命令注册表适配对象缺少 ${key}，/st 子命令将取到 undefined`);
+    }
+});
+
 test('复刻 ST 目录布局后入口可被真实 ESM 加载并完成初始化冒烟', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stdsh-load-'));
     const extDir = path.join(tmp, 'public', 'scripts', 'extensions', 'third-party', 'st-dsh');

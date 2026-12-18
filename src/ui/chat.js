@@ -2160,6 +2160,15 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                     return { ok: true };
                 },
                 clearQueueCurrent,
+                // v0.12.0 酒馆深度桥接：命令注册表持有的是本内联适配对象（非 createChatView 最终 return），
+                // 必须在此显式转发；否则 /st status|context|macro|slash|send 经 chatView.* 取到 undefined，
+                // 表现为命令已执行但回写「酒馆状态不可用：未知」（真机 CDP 回归抓到）。
+                stStatus,
+                stContextPreview,
+                stExportChat: exportStChat,
+                stMacroPreview,
+                callStTool,
+                refreshStBridge: () => stBridge?.refresh(),
             },
             getSettings,
             saveSettings,

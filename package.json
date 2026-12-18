@@ -1,6 +1,6 @@
 {
   "name": "st-dsh",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "SillyTavern extension: faithful browser ESM port of the DeepSeek Harness (dsh) kernel — Context/Service/Events, Session log, Tools pipeline, Agent loop.",
   "type": "module",
   "main": "index.js",

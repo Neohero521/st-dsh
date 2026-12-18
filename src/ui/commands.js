@@ -431,7 +431,8 @@ export function createCommandRegistry(deps) {
                     try {
                         if (sub === 'status') {
                             const r = await chatView.stStatus?.();
-                            if (!r?.ok) { appendSystem(`酒馆状态不可用：${r?.message || r?.error || '未知'}`, 'warn'); return; }
+                            if (!r) { appendSystem('酒馆状态接口未就绪（chatView.stStatus 缺失，请重启酒馆让扩展完整加载）。', 'warn'); return; }
+                            if (!r.ok) { appendSystem(`酒馆状态不可用：${r.message || r.error || '未知'}`, 'warn'); return; }
                             const s = r.snapshot || {};
                             const b = r.bridge || {};
                             appendSystem([
