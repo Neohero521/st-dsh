@@ -1,5 +1,6 @@
 /* st-dsh 样式：所有类名统一 stdsh- 前缀，避免与酒馆原生样式或其他扩展冲突。
-   颜色优先使用酒馆主题变量，缺失时回退到暗色默认值。 */
+   颜色优先使用酒馆主题变量，缺失时回退到暗色默认值。
+   v0.3.2：移动端竖屏 bottom-sheet / 横屏抽屉 / 安全区 / 触摸目标 / 遮罩与滚动锁。 */
 
 /* ------------------------------ 扩展设置卡片 ------------------------------ */
 
@@ -69,7 +70,7 @@
     position: fixed;
     right: 18px;
     bottom: calc(18px + env(safe-area-inset-bottom));
-    z-index: 9998;
+    z-index: 100000;
     width: 52px;
     height: 52px;
     border-radius: 50%;
@@ -93,13 +94,36 @@
     transform: scale(0.95);
 }
 
+/* ------------------------------ 遮罩与滚动锁 ------------------------------ */
+
+.stdsh-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100001;
+    display: none;
+    background: rgba(0, 0, 0, 0.52);
+    opacity: 0;
+    transition: opacity 0.18s ease;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.stdsh-overlay.open {
+    display: block;
+    opacity: 1;
+}
+
+/* 移动端面板打开时锁定背景滚动（桌面端不启用，见 ui.js isMobileLayout） */
+body.stdsh-lock {
+    overflow: hidden;
+}
+
 /* ------------------------------ 面板 ------------------------------ */
 
 .stdsh-panel {
     position: fixed;
     right: 18px;
     bottom: calc(82px + env(safe-area-inset-bottom));
-    z-index: 9999;
+    z-index: 100002;
     width: min(380px, calc(100vw - 24px));
     max-height: min(72vh, 660px);
     display: none;
@@ -121,6 +145,18 @@
 @keyframes stdsh-pop {
     from { opacity: 0; transform: translateY(10px) scale(0.98); }
     to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* 底部抽屉手柄：桌面端隐藏，竖屏移动端显示 */
+.stdsh-panel::before {
+    content: "";
+    display: none;
+    flex: 0 0 auto;
+    width: 38px;
+    height: 4px;
+    margin: 8px auto 0;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.28);
 }
 
 .stdsh-panel-header {
@@ -156,6 +192,7 @@
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.08);
     opacity: 0.85;
+    white-space: nowrap;
 }
 
 .stdsh-status[data-kind="ok"] { background: rgba(80, 200, 120, 0.22); color: #9be7a8; }
@@ -225,6 +262,7 @@
     font-size: 12px;
     line-height: 1.55;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    -webkit-overflow-scrolling: touch;
 }
 
 .stdsh-log-line {
@@ -253,25 +291,217 @@
 .stdsh-log-warn .stdsh-log-text { color: #ffd479; }
 .stdsh-log-error .stdsh-log-text { color: #ff8a8a; }
 
-/* ------------------------------ 移动端适配 ------------------------------ */
+/* ------------------------------ 触摸设备通用 ------------------------------ */
 
-@media (max-width: 600px) {
-    .stdsh-fab {
-        right: 14px;
-        bottom: calc(14px + env(safe-area-inset-bottom));
-        width: 48px;
-        height: 48px;
+@media (pointer: coarse) {
+    /* 最小 40px 触摸目标 */
+    .stdsh-btn {
+        min-height: 40px;
+        padding: 10px 16px;
     }
 
+    .stdsh-icon-btn {
+        width: 40px;
+        height: 40px;
+    }
+
+    /* 输入框字号 ≥16px，避免 iOS 聚焦自动放大页面 */
+    .stdsh-row input[type="number"],
+    .stdsh-num {
+        font-size: 16px;
+    }
+
+    .stdsh-fab {
+        -webkit-tap-highlight-color: transparent;
+    }
+}
+
+/* ------------------------------ 移动端竖屏（核心） ------------------------------ */
+
+@media (max-width: 600px) and (orientation: portrait) {
+    /* 悬浮球上移避开 ST 移动端底部输入栏，并适配左右安全区 */
+    .stdsh-fab {
+        right: max(16px, env(safe-area-inset-right));
+        bottom: calc(78px + env(safe-area-inset-bottom));
+        width: 52px;
+        height: 52px;
+    }
+
+    /* 面板变为贴底 bottom-sheet，接近全屏高度 */
     .stdsh-panel {
-        left: 12px;
-        right: 12px;
-        width: auto;
-        bottom: calc(74px + env(safe-area-inset-bottom));
-        max-height: 80vh;
+        left: 0;
+        right: 0;
+        top: auto;
+        bottom: 0;
+        width: 100%;
+        max-width: 100%;
+        height: min(90vh, 760px);
+        height: min(90dvh, 760px);
+        max-height: 92vh;
+        max-height: 92dvh;
+        border-radius: 18px 18px 0 0;
+        border-left: none;
+        border-right: none;
+        border-bottom: none;
+    }
+
+    .stdsh-panel.open {
+        display: flex;
+        animation: stdsh-sheet-up 0.22s cubic-bezier(0.22, 0.9, 0.32, 1);
+    }
+
+    .stdsh-panel::before {
+        display: block;
+    }
+
+    .stdsh-panel-header {
+        padding: 10px 16px 10px;
+        gap: 6px;
+        flex-wrap: wrap;
+    }
+
+    .stdsh-title {
+        font-size: 15px;
+    }
+
+    .stdsh-header-actions {
+        gap: 6px;
+        margin-left: auto;
+    }
+
+    .stdsh-stats {
+        font-size: 10px;
+    }
+
+    .stdsh-status {
+        font-size: 10px;
+        padding: 2px 7px;
+    }
+
+    .stdsh-icon-btn {
+        width: 40px;
+        height: 40px;
+    }
+
+    .stdsh-panel-body {
+        padding: 10px 12px calc(14px + env(safe-area-inset-bottom));
+        gap: 8px;
+    }
+
+    .stdsh-toolbar {
+        gap: 8px;
+    }
+
+    .stdsh-toolbar .stdsh-btn {
+        flex: 1 1 0;
+        min-width: 0;
+        min-height: 42px;
+        padding: 9px 8px;
+        font-size: 13px;
     }
 
     .stdsh-log {
-        max-height: 52vh;
+        flex: 1 1 auto;
+        min-height: 0;
+        max-height: none;
+        font-size: 12.5px;
+        padding: 10px 12px;
+        gap: 6px;
+    }
+
+    .stdsh-log-line {
+        gap: 6px;
+    }
+
+    .stdsh-log-time {
+        font-size: 10px;
+    }
+
+    /* 设置卡片：表单单列、控件全宽；勾选行保持横向 */
+    .stdsh-settings-card .stdsh-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+    }
+
+    .stdsh-settings-card .stdsh-row.stdsh-row-check {
+        flex-direction: row;
+        align-items: center;
+    }
+
+    .stdsh-settings-card .stdsh-row input[type="number"] {
+        width: 100%;
+        min-height: 40px;
+        font-size: 16px;
+    }
+
+    .stdsh-settings-card .stdsh-row .stdsh-btn {
+        width: 100%;
+        min-height: 42px;
+    }
+
+    .stdsh-settings-card .stdsh-hint {
+        font-size: 12px;
+    }
+}
+
+@keyframes stdsh-sheet-up {
+    from { transform: translateY(100%); }
+    to { transform: translateY(0); }
+}
+
+/* ------------------------------ 移动端横屏（小高度） ------------------------------ */
+
+@media (max-height: 500px) and (orientation: landscape) {
+    .stdsh-fab {
+        right: 12px;
+        bottom: calc(12px + env(safe-area-inset-bottom));
+        width: 46px;
+        height: 46px;
+    }
+
+    /* 横屏高度有限，面板改为右侧抽屉，避免贴底占满高度 */
+    .stdsh-panel {
+        left: auto;
+        right: max(10px, env(safe-area-inset-right));
+        top: calc(10px + env(safe-area-inset-top));
+        bottom: calc(10px + env(safe-area-inset-bottom));
+        width: min(430px, 94vw);
+        height: auto;
+        max-height: none;
+        border-radius: 14px;
+    }
+
+    .stdsh-panel.open {
+        animation: stdsh-pop 0.16s ease-out;
+    }
+
+    .stdsh-panel::before {
+        display: none;
+    }
+
+    .stdsh-log {
+        max-height: none;
+        min-height: 0;
+    }
+}
+
+/* ------------------------------ 超窄屏（≤360px） ------------------------------ */
+
+@media (max-width: 360px) {
+    .stdsh-title {
+        font-size: 13px;
+    }
+
+    .stdsh-toolbar .stdsh-btn {
+        font-size: 12px;
+    }
+
+    .stdsh-log {
+        font-size: 11.5px;
+    }
+
+    .stdsh-stats {
+        display: none;
     }
 }
