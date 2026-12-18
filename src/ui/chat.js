@@ -8,6 +8,7 @@ import { SESSION_EVENTS, APPROVAL_EVENTS, TODO_EVENTS, AGENT_EVENTS, STREAM_PHAS
 import { getSettings, saveSettings } from '../settings.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from '../planner.js';
 import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel, reduceTodos } from './chat-model.js';
+import { renderMarkdown } from './markdown.js';
 import { createCommandRegistry, matchCommands, parseCommand } from './commands.js';
 
 function h(tag, className, html) {
@@ -67,9 +68,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             node.innerHTML = `<div class="stdsh-bubble">${formatMessageText(item.content)}</div>`;
             scrollEl.appendChild(node);
         } else if (item.kind === 'assistant') {
-            const node = h('div', 'stdsh-msg stdsh-msg-assistant');
-            node.innerHTML = `<div class="stdsh-bubble">${formatMessageText(item.content)}</div>`;
-            scrollEl.appendChild(node);
+            scrollEl.appendChild(buildAssistantNode(item.content));
         } else if (item.kind === 'system') {
             const node = h('div', `stdsh-msg stdsh-msg-system stdsh-tone-${item.tone || 'info'}`);
             node.textContent = item.content;
@@ -78,6 +77,86 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             upsertToolCard(item);
         }
         scrollToBottom();
+    }
+
+    /** 助手正式气泡：安全 Markdown 渲染 + 复制操作行（对齐 dsh 助手消息操作）。 */
+    function buildAssistantNode(content) {
+        const node = h('div', 'stdsh-msg stdsh-msg-assistant');
+        const bubble = h('div', 'stdsh-bubble stdsh-md-bubble');
+        bubble.innerHTML = renderMarkdown(content);
+        node.appendChild(bubble);
+        const actions = h('div', 'stdsh-msg-actions');
+        const copyBtn = h('button', 'stdsh-msg-copy', '复制');
+        copyBtn.type = 'button';
+        copyBtn.title = '复制回复内容';
+        copyBtn.setAttribute('aria-label', '复制回复内容');
+        copyBtn.addEventListener('click', () => copyText(content, copyBtn));
+        actions.appendChild(copyBtn);
+        node.appendChild(actions);
+        return node;
+    }
+
+    async function copyText(text, btn) {
+        const feedback = () => {
+            if (!btn) return;
+            const old = btn.textContent;
+            btn.textContent = '已复制';
+            btn.classList.add('is-copied');
+            setTimeout(() => { btn.textContent = old; btn.classList.remove('is-copied'); }, 1200);
+        };
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(text);
+                feedback();
+                return;
+            }
+            throw new Error('clipboard unavailable');
+        } catch {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                ta.remove();
+                feedback();
+            } catch { /* 复制失败静默，不影响对话 */ }
+        }
+    }
+
+    /** dsh 风格空状态 Hero：品牌标识 + 标题 + 示例快捷指令（点击直接发送）。 */
+    function ensureEmptyHint() {
+        if (emptyHint && emptyHint.isConnected) return emptyHint;
+        const hero = h('div', 'stdsh-chat-empty stdsh-hero');
+        hero.innerHTML = `
+            <div class="stdsh-hero-logo" aria-hidden="true">
+                <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M6 26c0-7 7-12 16-12 6 0 11 2.4 14 6.2 2.2-.6 4.6-.4 6.6.7-1.4 1.2-2.4 2.7-3 4.4 1.6.5 3 1.4 4.1 2.6-2.6 1.4-5.6 2.1-8.6 1.9-2.6 2.6-6.2 4.2-10.1 4.2C14.6 34 6 30.4 6 26Z" fill="currentColor" opacity=".92"/>
+                    <circle cx="20" cy="24" r="2.1" fill="#0b1020"/>
+                    <path d="M30 33c-1 2.4-3.4 4-6.2 4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+                </svg>
+            </div>
+            <div class="stdsh-hero-title">ST DSH</div>
+            <div class="stdsh-hero-sub">酒馆内的 DeepSeek Harness 内核 · 规划 · 工具调用 · 任务清单 · 流式输出</div>
+            <div class="stdsh-hero-chips">
+                <button type="button" class="stdsh-hero-chip" data-preset="你好，简单介绍一下你能做什么">👋 打个招呼</button>
+                <button type="button" class="stdsh-hero-chip" data-preset="calculator 计算 6*7 并给出结果">🧮 计算 6×7</button>
+                <button type="button" class="stdsh-hero-chip" data-preset="帮我列一个三步任务清单：调研、实现、验证">📋 列任务清单</button>
+            </div>`;
+        hero.querySelectorAll('.stdsh-hero-chip').forEach((btn) => {
+            btn.addEventListener('click', () => sendPreset(btn.dataset.preset || ''));
+        });
+        emptyHint = hero;
+        return hero;
+    }
+
+    function sendPreset(text) {
+        if (busy || !inputEl || !text) return;
+        inputEl.value = text;
+        inputEl.focus();
+        send();
     }
 
     /* ------------------------------ 流式打字机（瞬态帧） ------------------------------ */
@@ -347,7 +426,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         streamingAccum = '';
         const items = reduceSessionEvents(session.events);
         if (items.length === 0) {
-            scrollEl.appendChild(emptyHint || h('div', 'stdsh-chat-empty', '开始对话吧。输入任务后，DSH 内核会规划步骤并调用工具。'));
+            scrollEl.appendChild(ensureEmptyHint());
         } else {
             for (const item of items) appendMessage(item);
         }
@@ -400,8 +479,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         currentSessionId = session.id;
         if (scrollEl) {
             scrollEl.innerHTML = '';
-            emptyHint = h('div', 'stdsh-chat-empty', '新会话已创建。输入任务开始对话。');
-            scrollEl.appendChild(emptyHint);
+            scrollEl.appendChild(ensureEmptyHint());
         }
         toolCardEls.clear();
         approvalCardEls.clear();
@@ -429,8 +507,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         session.seq = 0;
         if (scrollEl) {
             scrollEl.innerHTML = '';
-            emptyHint = h('div', 'stdsh-chat-empty', '会话已清空。输入任务开始新的对话。');
-            scrollEl.appendChild(emptyHint);
+            scrollEl.appendChild(ensureEmptyHint());
         }
         toolCardEls.clear();
         approvalCardEls.clear();
@@ -442,8 +519,15 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
     function setBusy(value) {
         busy = value;
-        if (sendBtn) sendBtn.disabled = value;
-        if (abortBtn) abortBtn.disabled = !value;
+        // 空闲：显示圆形发送键；运行中：隐藏发送、显示圆形停止键（对齐 dsh composer 尾区）
+        if (sendBtn) {
+            sendBtn.disabled = value;
+            sendBtn.hidden = value;
+        }
+        if (abortBtn) {
+            abortBtn.disabled = !value;
+            abortBtn.hidden = !value;
+        }
         if (inputEl) inputEl.disabled = false;
         onBusyChange?.(value);
     }
@@ -611,11 +695,21 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             </div>
             <div class="stdsh-composer">
                 <div class="stdsh-cmd-popup" id="stdsh-cmd-popup" hidden></div>
-                <textarea id="stdsh-chat-input" class="stdsh-chat-input" rows="1"
-                    placeholder="输入任务，Enter 发送 / Shift+Enter 换行；输入 / 查看命令…" aria-label="对话输入"></textarea>
-                <div class="stdsh-composer-actions">
-                    <button type="button" class="stdsh-btn" id="stdsh-chat-abort" disabled>中止</button>
-                    <button type="button" class="stdsh-btn primary" id="stdsh-chat-send">发送</button>
+                <div class="stdsh-composer-card">
+                    <textarea id="stdsh-chat-input" class="stdsh-chat-input" rows="1"
+                        placeholder="给 ST DSH 发消息…  Enter 发送 / Shift+Enter 换行，输入 / 查看命令" aria-label="对话输入"></textarea>
+                    <div class="stdsh-composer-row">
+                        <div class="stdsh-composer-tools">
+                            <button type="button" class="stdsh-composer-tool" id="stdsh-chat-command" title="斜杠命令" aria-label="斜杠命令">/</button>
+                            <button type="button" class="stdsh-composer-tool" id="stdsh-chat-tools" title="查看可用工具" aria-label="查看可用工具">🧰</button>
+                        </div>
+                        <div class="stdsh-composer-actions">
+                            <button type="button" class="stdsh-btn stdsh-composer-stop" id="stdsh-chat-abort" title="停止生成" aria-label="停止生成" hidden disabled>■</button>
+                            <button type="button" class="stdsh-btn primary stdsh-composer-send" id="stdsh-chat-send" title="发送" aria-label="发送">
+                                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+                            </button>
+                        </div>
+                    </div>
                 </div>
             </div>`;
         container.appendChild(root);
@@ -638,6 +732,19 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             const cur = ctx.sessions?.get?.(currentSessionId);
             if (cur && ctx.todo) { ctx.todo.clear(cur); renderTodoPanel(cur); }
         });
+        const commandToolBtn = root.querySelector('#stdsh-chat-command');
+        const toolsToolBtn = root.querySelector('#stdsh-chat-tools');
+        commandToolBtn?.addEventListener('click', () => {
+            if (!inputEl) return;
+            inputEl.value = '/';
+            inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+            inputEl.focus();
+            const len = inputEl.value.length;
+            inputEl.setSelectionRange(len, len);
+        });
+        toolsToolBtn?.addEventListener('click', () => {
+            if (!busy) commandRegistry?.execute('/tools');
+        });
 
         // 斜杠命令注册表（副作用通过闭包注入）
         commandRegistry = createCommandRegistry({
@@ -657,8 +764,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             },
         });
 
-        emptyHint = h('div', 'stdsh-chat-empty', '开始对话吧。输入任务后，DSH 内核会规划步骤并调用工具。');
-        scrollEl.appendChild(emptyHint);
+        scrollEl.appendChild(ensureEmptyHint());
 
         sendBtn.addEventListener('click', send);
         abortBtn.addEventListener('click', abortCurrentAgent);

@@ -191,7 +191,7 @@ export function createCommandRegistry(deps) {
             run: () => {
                 const session = ctx.sessions?.get?.(chatView.currentSessionId);
                 const count = session?.events?.length || 0;
-                appendSystem(`当前会话共 ${count} 条事件。会话压缩（长上下文摘要/fork）将在 v0.6 提供。`, 'info');
+                appendSystem(`当前会话共 ${count} 条事件。会话压缩（长上下文摘要/fork）将在后续版本提供。`, 'info');
                 return { handled: true };
             },
         },

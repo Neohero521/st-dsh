@@ -8,7 +8,7 @@ import { createStLlmAdapter, createDemoLlmAdapter } from './planner.js';
 import { SESSION_EVENTS, AGENT_EVENTS } from './dsh/events.js';
 import { createChatView } from './ui/chat.js';
 
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 
 let panelEl = null;
 let overlayEl = null;
