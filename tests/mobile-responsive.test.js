@@ -103,16 +103,26 @@ test('对话工作台 CSS 包含消息流、输入区、工具卡、审批卡、
 // 取某媒体查询的「最后一个」块（v0.4.0 对话样式追加在文件末尾，与旧块同名）。
 function lastMediaBlock(mediaHeader) {
     const marker = `@media ${mediaHeader}`;
-    const idx = css.lastIndexOf(marker);
-    if (idx < 0) return '';
-    const rest = css.slice(idx);
-    const open = rest.indexOf('{');
-    let depth = 0;
-    for (let i = open; i < rest.length; i += 1) {
-        if (rest[i] === '{') depth += 1;
-        else if (rest[i] === '}') { depth -= 1; if (depth === 0) return rest.slice(0, i + 1); }
+    // 合并所有同名 media 块（v0.5.0 起同一断点可能分多个块追加规则），
+    // 这样断言在任意一个块里出现过该选择器/声明都能通过。
+    const blocks = [];
+    let from = 0;
+    while (true) {
+        const idx = css.indexOf(marker, from);
+        if (idx < 0) break;
+        const rest = css.slice(idx);
+        const open = rest.indexOf('{');
+        let depth = 0;
+        let end = -1;
+        for (let i = open; i < rest.length; i += 1) {
+            if (rest[i] === '{') depth += 1;
+            else if (rest[i] === '}') { depth -= 1; if (depth === 0) { end = i + 1; break; } }
+        }
+        if (end < 0) break;
+        blocks.push(rest.slice(0, end));
+        from = idx + marker.length;
     }
-    return rest;
+    return blocks.join('\n');
 }
 
 test('对话工作台竖屏：消息流可滚动、输入框 16px、发送/中止触摸目标 ≥42px', () => {
@@ -160,8 +170,40 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.4.3'",
+        "VERSION = '0.5.0'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
+});
+
+test('v0.5.0 Todo 面板与命令浮层具备移动端适配', () => {
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    assert.ok(css.includes('.stdsh-todo-panel'), '应包含 Todo 面板样式');
+    assert.ok(css.includes('.stdsh-cmd-popup'), '应包含命令补全浮层样式');
+    const portraitBlock = lastMediaBlock('(max-width: 600px) and (orientation: portrait)');
+    assert.ok(portraitBlock.includes('.stdsh-todo-check'), '竖屏 Todo 勾选按钮应放大触摸目标');
+    assert.ok(/\.stdsh-todo-item\s*\{[^}]*min-height:\s*34px/.test(portraitBlock), '竖屏 Todo 行高 ≥34px');
+    assert.ok(/\.stdsh-cmd-item\s*\{[^}]*min-height:\s*40px/.test(portraitBlock), '竖屏命令项触摸目标 ≥40px');
+    const landBlock = lastMediaBlock('(max-height: 500px) and (orientation: landscape)');
+    assert.ok(landBlock.includes('.stdsh-todo-panel'), '横屏 Todo 面板应限高可滚动');
+});
+
+test('chat.js 接入 Todo 面板、斜杠命令补全与发送前拦截', () => {
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    const required = [
+        'renderTodoPanel',
+        'TODO_EVENTS.TODO_CHANGED',
+        'SESSION_EVENTS.TODO_WRITE',
+        'createCommandRegistry',
+        'matchCommands',
+        'showCommandPopup',
+        'moveCommandSelection',
+        'applyCommandSelection',
+        'commandRegistry.execute',
+        'stdsh-cmd-popup',
+        'stdsh-todo-panel',
+        'clearCurrentSession',
+    ];
+    const missing = required.filter((token) => !chat.includes(token));
+    assert.deepEqual(missing, [], `chat.js 缺少 v0.5.0 标记：${missing.join(', ')}`);
 });

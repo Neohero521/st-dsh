@@ -4,10 +4,11 @@
 // 底部输入框与发送/中止、订阅内核 session/event 与 approval/request 实时渲染。
 // 所有类名 stdsh- 前缀；移动端由 style.css 的 bottom-sheet 规则适配。
 
-import { SESSION_EVENTS, APPROVAL_EVENTS } from '../dsh/events.js';
-import { getSettings } from '../settings.js';
+import { SESSION_EVENTS, APPROVAL_EVENTS, TODO_EVENTS } from '../dsh/events.js';
+import { getSettings, saveSettings } from '../settings.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from '../planner.js';
-import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel } from './chat-model.js';
+import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel, reduceTodos } from './chat-model.js';
+import { createCommandRegistry, matchCommands, parseCommand } from './commands.js';
 
 function h(tag, className, html) {
     const node = document.createElement(tag);
@@ -27,6 +28,13 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let deleteSessionBtn = null;
     let sessionTitleEl = null;
     let emptyHint = null;
+    let todoPanelEl = null;
+    let todoListEl = null;
+    let todoProgressEl = null;
+    let todoBarFillEl = null;
+    let cmdPopupEl = null;
+    let cmdItems = [];
+    let cmdActiveIndex = 0;
 
     let currentSessionId = null;
     let currentAgent = null;
@@ -36,6 +44,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     const toolCardEls = new Map();
     // requestId -> 审批卡片 DOM
     const approvalCardEls = new Map();
+    // 斜杠命令注册表（mount 时创建，依赖当前视图句柄）
+    let commandRegistry = null;
 
     /* ------------------------------ 渲染：消息流 ------------------------------ */
 
@@ -177,6 +187,100 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (node) { node.remove(); approvalCardEls.delete(requestId); }
     }
 
+    /* ------------------------------ Todo 任务面板 ------------------------------ */
+
+    function renderTodoPanel(session) {
+        if (!todoPanelEl || !todoListEl) return;
+        const snapshot = session ? reduceTodos(session.events) : null;
+        if (!snapshot || snapshot.todos.length === 0) {
+            todoPanelEl.style.display = 'none';
+            todoListEl.innerHTML = '';
+            return;
+        }
+        todoPanelEl.style.display = '';
+        const { todos, counts } = snapshot;
+        const pct = todos.length ? Math.round((counts.completed / todos.length) * 100) : 0;
+        if (todoProgressEl) {
+            todoProgressEl.textContent = `${counts.completed}/${todos.length} 完成 · ${pct}%`;
+        }
+        if (todoBarFillEl) todoBarFillEl.style.width = `${pct}%`;
+        todoListEl.innerHTML = '';
+        todos.forEach((todo, index) => {
+            const row = h('div', `stdsh-todo-item stdsh-todo-${todo.status}`);
+            const check = h('button', 'stdsh-todo-check', todo.status === 'completed' ? '✓' : todo.status === 'in_progress' ? '◐' : '');
+            check.type = 'button';
+            check.setAttribute('aria-label', `切换任务状态：${todo.content}`);
+            check.addEventListener('click', () => {
+                const cur = ctx.sessions?.get?.(currentSessionId);
+                if (!cur || !ctx.todo) return;
+                const next = todo.status === 'completed' ? 'pending' : 'completed';
+                try {
+                    ctx.todo.setStatus(cur, index, next);
+                    renderTodoPanel(cur);
+                } catch (err) {
+                    appendMessage({ kind: 'system', tone: 'error', content: String(err?.message || err) });
+                }
+            });
+            const text = h('span', 'stdsh-todo-text', escapeHtml(todo.content));
+            const badge = h('span', `stdsh-todo-badge stdsh-todo-badge-${todo.status}`,
+                todo.status === 'completed' ? '已完成' : todo.status === 'in_progress' ? '进行中' : '待办');
+            row.appendChild(check);
+            row.appendChild(text);
+            row.appendChild(badge);
+            todoListEl.appendChild(row);
+        });
+    }
+
+    /* ------------------------------ 斜杠命令补全 ------------------------------ */
+
+    function hideCommandPopup() {
+        if (cmdPopupEl) cmdPopupEl.style.display = 'none';
+        cmdItems = [];
+        cmdActiveIndex = 0;
+    }
+
+    function showCommandPopup(query) {
+        if (!cmdPopupEl || !commandRegistry) return;
+        const catalog = commandRegistry.list();
+        const matches = matchCommands(query, catalog);
+        cmdItems = matches;
+        cmdActiveIndex = 0;
+        if (matches.length === 0) { hideCommandPopup(); return; }
+        cmdPopupEl.style.display = '';
+        cmdPopupEl.innerHTML = '';
+        matches.forEach((cmd, i) => {
+            const item = h('button', `stdsh-cmd-item${i === 0 ? ' active' : ''}`);
+            item.type = 'button';
+            item.dataset.index = String(i);
+            const alias = cmd.aliases && cmd.aliases.length ? `<span class="stdsh-cmd-alias">${cmd.aliases.map(escapeHtml).join(' / ')}</span>` : '';
+            item.innerHTML = `<span class="stdsh-cmd-name">/${escapeHtml(cmd.name)}</span>${alias}<span class="stdsh-cmd-desc">${escapeHtml(cmd.description || '')}</span>`;
+            item.addEventListener('mousedown', (e) => {
+                e.preventDefault(); // 防止 textarea 失焦
+                applyCommandSelection(cmd);
+            });
+            cmdPopupEl.appendChild(item);
+        });
+    }
+
+    function moveCommandSelection(delta) {
+        if (!cmdItems.length) return;
+        cmdActiveIndex = (cmdActiveIndex + delta + cmdItems.length) % cmdItems.length;
+        cmdPopupEl?.querySelectorAll('.stdsh-cmd-item').forEach((el, i) => {
+            el.classList.toggle('active', i === cmdActiveIndex);
+            if (i === cmdActiveIndex) el.scrollIntoView({ block: 'nearest' });
+        });
+    }
+
+    function applyCommandSelection(cmd) {
+        if (!inputEl || !cmd) return;
+        inputEl.value = `/${cmd.name} `;
+        hideCommandPopup();
+        inputEl.focus();
+        // 光标移到末尾
+        const len = inputEl.value.length;
+        inputEl.setSelectionRange(len, len);
+    }
+
     function renderHistory(session) {
         if (!scrollEl || !session) return;
         scrollEl.innerHTML = '';
@@ -185,9 +289,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         const items = reduceSessionEvents(session.events);
         if (items.length === 0) {
             scrollEl.appendChild(emptyHint || h('div', 'stdsh-chat-empty', '开始对话吧。输入任务后，DSH 内核会规划步骤并调用工具。'));
-            return;
+        } else {
+            for (const item of items) appendMessage(item);
         }
-        for (const item of items) appendMessage(item);
+        renderTodoPanel(session);
     }
 
     /* ------------------------------ 会话栏 ------------------------------ */
@@ -256,6 +361,24 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         refreshSessionList();
     }
 
+    /** 清空当前会话事件（保留会话 id 与持久化索引），供 /clear 命令调用。 */
+    function clearCurrentSession() {
+        const session = ctx.sessions?.get?.(currentSessionId);
+        if (!session) return;
+        abortCurrentAgent();
+        session.events = [];
+        session.seq = 0;
+        if (scrollEl) {
+            scrollEl.innerHTML = '';
+            emptyHint = h('div', 'stdsh-chat-empty', '会话已清空。输入任务开始新的对话。');
+            scrollEl.appendChild(emptyHint);
+        }
+        toolCardEls.clear();
+        approvalCardEls.clear();
+        renderTodoPanel(session);
+        try { ctx.persistence?.saveSession?.(session); } catch { /* 持久化可选 */ }
+    }
+
     /* ------------------------------ 发送与运行 ------------------------------ */
 
     function setBusy(value) {
@@ -298,11 +421,27 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     async function send() {
         const text = (inputEl?.value || '').trim();
         if (!text || busy) return;
+
+        // 斜杠命令：在发送给 LLM 前拦截，由命令注册表执行（不进入 agent turn）
+        if (text.startsWith('/') && commandRegistry) {
+            const parsed = parseCommand(text);
+            if (parsed) {
+                const result = commandRegistry.execute(text);
+                inputEl.value = '';
+                hideCommandPopup();
+                if (result.unknown) {
+                    appendMessage({ kind: 'system', tone: 'warn', content: `未知命令 /${result.name}，输入 /help 查看可用命令。` });
+                }
+                return;
+            }
+        }
+
         if (!currentSessionId) {
             const s = ctx.sessions?.create();
             currentSessionId = s.id;
         }
         inputEl.value = '';
+        hideCommandPopup();
         setBusy(true);
         try {
             const agent = await ensureAgent(currentSessionId);
@@ -347,6 +486,9 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 case SESSION_EVENTS.TOOL_RESULT:
                     updateToolCard(d.callId, { status: d.isError ? 'error' : 'done', result: d.content ?? '' });
                     break;
+                case SESSION_EVENTS.TODO_WRITE:
+                    renderTodoPanel(session);
+                    break;
                 case SESSION_EVENTS.TURN_END:
                     if (d.outcome === 'aborted') appendMessage({ kind: 'system', tone: 'warn', content: '■ 已中止' });
                     else if (d.outcome === 'error') appendMessage({ kind: 'system', tone: 'error', content: `■ turn 异常结束：${d.error || ''}` });
@@ -365,12 +507,19 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             removeApprovalCard(requestId);
         };
 
+        const onTodoChanged = ({ session } = {}) => {
+            if (currentSessionId && session?.id !== currentSessionId) return;
+            const cur = ctx.sessions?.get?.(currentSessionId) || session;
+            renderTodoPanel(cur);
+        };
         ctx.on(SESSION_EVENTS.SESSION_EVENT, onSessionEvent);
         ctx.on(APPROVAL_EVENTS.APPROVAL_REQUEST, onApprovalRequest);
         ctx.on(APPROVAL_EVENTS.APPROVAL_RESOLVED, onApprovalResolved);
+        ctx.on(TODO_EVENTS.TODO_CHANGED, onTodoChanged);
         unsubscribers.push(() => ctx.off(SESSION_EVENTS.SESSION_EVENT, onSessionEvent));
         unsubscribers.push(() => ctx.off(APPROVAL_EVENTS.APPROVAL_REQUEST, onApprovalRequest));
         unsubscribers.push(() => ctx.off(APPROVAL_EVENTS.APPROVAL_RESOLVED, onApprovalResolved));
+        unsubscribers.push(() => ctx.off(TODO_EVENTS.TODO_CHANGED, onTodoChanged));
     }
 
     /* ------------------------------ 挂载 ------------------------------ */
@@ -385,9 +534,19 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 <span class="stdsh-session-title" id="stdsh-session-title"></span>
             </div>
             <div class="stdsh-chat-scroll" id="stdsh-chat-scroll" aria-live="polite"></div>
+            <div class="stdsh-todo-panel" id="stdsh-todo-panel" hidden>
+                <div class="stdsh-todo-head">
+                    <span class="stdsh-todo-title">📋 任务清单</span>
+                    <span class="stdsh-todo-progress" id="stdsh-todo-progress"></span>
+                    <button type="button" class="stdsh-todo-clear" id="stdsh-todo-clear" title="清空清单">清空</button>
+                </div>
+                <div class="stdsh-todo-bar"><span class="stdsh-todo-bar-fill" id="stdsh-todo-bar-fill"></span></div>
+                <div class="stdsh-todo-list" id="stdsh-todo-list"></div>
+            </div>
             <div class="stdsh-composer">
+                <div class="stdsh-cmd-popup" id="stdsh-cmd-popup" hidden></div>
                 <textarea id="stdsh-chat-input" class="stdsh-chat-input" rows="1"
-                    placeholder="输入任务，Enter 发送 / Shift+Enter 换行…" aria-label="对话输入"></textarea>
+                    placeholder="输入任务，Enter 发送 / Shift+Enter 换行；输入 / 查看命令…" aria-label="对话输入"></textarea>
                 <div class="stdsh-composer-actions">
                     <button type="button" class="stdsh-btn" id="stdsh-chat-abort" disabled>中止</button>
                     <button type="button" class="stdsh-btn primary" id="stdsh-chat-send">发送</button>
@@ -403,6 +562,34 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         newSessionBtn = root.querySelector('#stdsh-new-session');
         deleteSessionBtn = root.querySelector('#stdsh-delete-session');
         sessionTitleEl = root.querySelector('#stdsh-session-title');
+        todoPanelEl = root.querySelector('#stdsh-todo-panel');
+        todoListEl = root.querySelector('#stdsh-todo-list');
+        todoProgressEl = root.querySelector('#stdsh-todo-progress');
+        cmdPopupEl = root.querySelector('#stdsh-cmd-popup');
+        const todoClearBtn = root.querySelector('#stdsh-todo-clear');
+        todoBarFillEl = root.querySelector('#stdsh-todo-bar-fill');
+        todoClearBtn?.addEventListener('click', () => {
+            const cur = ctx.sessions?.get?.(currentSessionId);
+            if (cur && ctx.todo) { ctx.todo.clear(cur); renderTodoPanel(cur); }
+        });
+
+        // 斜杠命令注册表（副作用通过闭包注入）
+        commandRegistry = createCommandRegistry({
+            ctx,
+            chatView: {
+                get currentSessionId() { return currentSessionId; },
+                newSession,
+                abortCurrentAgent,
+                clearCurrentSession,
+            },
+            getSettings,
+            saveSettings,
+            appendSystem: (text, tone) => appendMessage({ kind: 'system', tone: tone || 'info', content: text }),
+            refreshTodo: () => {
+                const cur = ctx.sessions?.get?.(currentSessionId);
+                if (cur) renderTodoPanel(cur);
+            },
+        });
 
         emptyHint = h('div', 'stdsh-chat-empty', '开始对话吧。输入任务后，DSH 内核会规划步骤并调用工具。');
         scrollEl.appendChild(emptyHint);
@@ -413,15 +600,42 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         deleteSessionBtn.addEventListener('click', deleteCurrentSession);
         sessionSelect.addEventListener('change', () => switchSession(sessionSelect.value));
         inputEl.addEventListener('keydown', (e) => {
+            // 命令补全浮层导航优先
+            const popupVisible = cmdPopupEl && cmdPopupEl.style.display !== 'none' && cmdItems.length > 0;
+            if (popupVisible && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                e.preventDefault();
+                moveCommandSelection(e.key === 'ArrowDown' ? 1 : -1);
+                return;
+            }
+            if (popupVisible && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey))) {
+                e.preventDefault();
+                applyCommandSelection(cmdItems[cmdActiveIndex]);
+                return;
+            }
+            if (e.key === 'Escape' && popupVisible) {
+                e.preventDefault();
+                hideCommandPopup();
+                return;
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
                 e.preventDefault();
                 send();
             }
         });
-        // 自适应高度
+        // 自适应高度 + 命令补全触发
         inputEl.addEventListener('input', () => {
             inputEl.style.height = 'auto';
             inputEl.style.height = `${Math.min(inputEl.scrollHeight, 120)}px`;
+            const value = inputEl.value;
+            if (value.startsWith('/') && !/\s/.test(value.slice(1))) {
+                showCommandPopup(value);
+            } else {
+                hideCommandPopup();
+            }
+        });
+        inputEl.addEventListener('blur', () => {
+            // 延迟隐藏，给 mousedown 选中留时间（mousedown 已 preventDefault，实际不会失焦，这里兜底）
+            setTimeout(() => { if (cmdPopupEl && !cmdPopupEl.matches(':hover')) hideCommandPopup(); }, 150);
         });
 
         bindEvents();
@@ -451,6 +665,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         send,
         newSession,
         switchSession,
+        clearCurrentSession,
+        abortCurrentAgent,
         get currentSessionId() { return currentSessionId; },
         get busy() { return busy; },
     };

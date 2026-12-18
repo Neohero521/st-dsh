@@ -16,6 +16,12 @@ export const SESSION_EVENTS = {
     ASSISTANT_MESSAGE: 'assistant/message',
     TOOL_CALL: 'tool/call',
     TOOL_RESULT: 'tool/result',
+    TODO_WRITE: 'todo/write', // 任务清单整体快照（log-only UI 状态，不进模型历史，对齐 dsh todo/write）
+};
+
+// 任务清单实时域（UI 订阅；持久化与回放走 SESSION_EVENT 的 todo/write）。
+export const TODO_EVENTS = {
+    TODO_CHANGED: 'todo/changed',
 };
 
 export const AGENT_EVENTS = {
@@ -47,4 +53,5 @@ export const ALL_EVENTS = {
     ...AGENT_EVENTS,
     ...TOOL_EVENTS,
     ...APPROVAL_EVENTS,
+    ...TODO_EVENTS,
 };

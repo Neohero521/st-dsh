@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    escapeHtml, formatMessageText, deriveTitle, reduceSessionEvents, summarizeToolArgs, riskLabel,
+    escapeHtml, formatMessageText, deriveTitle, reduceSessionEvents, summarizeToolArgs, riskLabel, reduceTodos,
 } from '../src/ui/chat-model.js';
 import { SESSION_EVENTS } from '../src/dsh/events.js';
 
@@ -86,4 +86,20 @@ test('riskLabel 三档中文标签与样式类', () => {
     assert.deepEqual(riskLabel('medium'), { text: '中风险', cls: 'stdsh-risk-medium' });
     assert.deepEqual(riskLabel('low'), { text: '低风险', cls: 'stdsh-risk-low' });
     assert.equal(riskLabel(undefined).cls, 'stdsh-risk-low');
+});
+
+test('reduceTodos：最后一条 todo/write 整体快照回放并计数', () => {
+    const events = [
+        { seq: 1, type: SESSION_EVENTS.TODO_WRITE, data: { todos: [{ content: '旧', status: 'pending' }] } },
+        { seq: 2, type: SESSION_EVENTS.TODO_WRITE, data: { todos: [
+            { content: 'a', status: 'completed' },
+            { content: 'b', status: 'in_progress' },
+            { content: 'c', status: 'pending' },
+        ] } },
+    ];
+    const snap = reduceTodos(events);
+    assert.equal(snap.todos.length, 3);
+    assert.deepEqual(snap.counts, { pending: 1, inProgress: 1, completed: 1 });
+    assert.equal(reduceTodos([]), null);
+    assert.equal(reduceTodos([{ type: SESSION_EVENTS.USER_MESSAGE, data: {} }]), null);
 });

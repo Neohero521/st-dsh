@@ -155,28 +155,98 @@ export function createStLlmAdapter({ maxTokens = 4096, extraSystemPrompt = '' } 
 }
 
 /**
+ * 从自然语言中抽取数学表达式（仅支持阿拉伯数字与 + - * / % ^ ( ) . 空格）。
+ * 优先取「计算/等于」引导后的算式，否则取最长的含运算符数字片段。
+ */
+export function extractMathExpression(text) {
+    const s = String(text || '');
+    const guided = s.match(/(?:计算|算一下|算算|等于|求值|结果是)\s*[:：]?\s*([0-9][0-9\s+\-*/().%^]*[0-9)])/);
+    if (guided) return guided[1].trim();
+    const candidates = (s.match(/[0-9][0-9\s+\-*/().%^]*/g) || [])
+        .map(x => x.trim())
+        .filter(x => /[+\-*/%^]/.test(x) && /\d/.test(x));
+    candidates.sort((a, b) => b.length - a.length);
+    return candidates[0] || '';
+}
+
+/**
+ * Demo 意图路由：根据最后一条用户消息选择第一步调用的内置工具。
+ * 仅用于离线演示，真实环境由模型自行决定 toolCalls。
+ */
+export function pickDemoTool(text, tools = []) {
+    const has = name => tools.some(t => t.name === name);
+    const s = String(text || '');
+    if (has('datetime') && /(几点|现在.*时间|当前时间|日期|星期|今天.*号|datetime)/i.test(s)) return 'datetime';
+    if (has('calculator') && /(计算|算一下|算算|等于|求值|计算器)/.test(s)) return 'calculator';
+    if (has('calculator') && extractMathExpression(s)) return 'calculator';
+    if (has('todo_write') && /(任务清单|待办|任务列表|步骤|计划|todo|清单)/i.test(s)) return 'todo_write';
+    if (has('echo')) return 'echo';
+    return null;
+}
+
+function demoTodoSnapshot(allDone = false) {
+    const items = [
+        { content: '理解需求并拆解为可执行步骤', status: allDone ? 'completed' : 'completed' },
+        { content: '调用 dsh 内核工具执行任务', status: allDone ? 'completed' : 'in_progress' },
+        { content: '汇总工具结果并回复用户', status: allDone ? 'completed' : 'pending' },
+    ];
+    return items;
+}
+
+function countTodoCalls(messages) {
+    return messages
+        .filter(m => m.role === 'assistant' && Array.isArray(m.tool_calls))
+        .reduce((n, m) => n + m.tool_calls.filter(c => c.name === 'todo_write').length, 0);
+}
+
+/**
  * 离线 Demo 适配器（ctx.llm 命名适配器 'demo'）：
- * 第一步若存在 echo 工具则发起一次工具调用，第二步基于工具结果给出最终回复，
- * 用于在不配置模型的情况下验证完整 turn/step 闭环。
+ * 按用户意图驱动 echo / calculator / datetime / todo_write 工具，
+ * 第一步发起工具调用，后续 step 基于工具结果给出最终回复，
+ * 用于在不配置模型的情况下验证完整 turn/step 闭环与 UI 卡片。
  */
 export function createDemoLlmAdapter() {
     return {
         name: 'demo',
         async complete({ messages = [], tools = [] } = {}) {
-            const hasEcho = tools.some(t => t.name === 'echo');
+            const lastUser = [...messages].reverse().find(m => m.role === 'user');
+            const userText = lastUser?.content ? String(lastUser.content) : '';
             const lastTool = [...messages].reverse().find(m => m.role === 'tool');
-            if (!lastTool && hasEcho) {
-                // 取最后一条用户消息作为 echo 输入；自检（无 user 消息）时回退固定文案。
-                const lastUser = [...messages].reverse().find(m => m.role === 'user');
-                const text = lastUser?.content ? String(lastUser.content).slice(0, 200) : 'st-dsh 内核自检';
+
+            // 已有工具结果：todo 演示在第二次 step 补一份「全部完成」快照，随后给最终回复
+            if (lastTool) {
+                if (lastTool.name === 'todo_write' && countTodoCalls(messages) === 1) {
+                    return { toolCalls: [{ name: 'todo_write', arguments: { todos: demoTodoSnapshot(true) } }] };
+                }
+                const toolText = String(lastTool.content || '');
+                const prefix = {
+                    echo: 'echo 工具返回',
+                    calculator: 'calculator 计算结果',
+                    datetime: 'datetime 当前时间',
+                    todo_write: 'todo_write 任务清单已更新',
+                }[lastTool.name] || '工具返回';
                 return {
-                    toolCalls: [{ name: 'echo', arguments: { text } }],
+                    content: `[st-dsh Demo 适配器] dsh 内核 turn/step 闭环正常。${prefix}：${toolText || '（无）'}。`,
                 };
             }
-            const echoText = lastTool ? String(lastTool.content || '') : '';
-            return {
-                content: `[st-dsh Demo 适配器] dsh 内核 turn/step 闭环正常。echo 工具返回：${echoText || '（无）'}。`,
-            };
+
+            const toolName = pickDemoTool(userText, tools);
+            if (toolName === 'calculator') {
+                const expression = extractMathExpression(userText) || '1+1';
+                return { toolCalls: [{ name: 'calculator', arguments: { expression } }] };
+            }
+            if (toolName === 'datetime') {
+                return { toolCalls: [{ name: 'datetime', arguments: {} }] };
+            }
+            if (toolName === 'todo_write') {
+                return { toolCalls: [{ name: 'todo_write', arguments: { todos: demoTodoSnapshot(false) } }] };
+            }
+            // 兜底 echo：取最后一条用户消息作为输入；自检（无 user 消息）时回退固定文案。
+            if (toolName === 'echo') {
+                const text = userText.slice(0, 200) || 'st-dsh 内核自检';
+                return { toolCalls: [{ name: 'echo', arguments: { text } }] };
+            }
+            return { content: '[st-dsh Demo 适配器] 未匹配到演示工具，内核闭环正常。' };
         },
     };
 }

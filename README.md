@@ -1,6 +1,6 @@
 # ST DSH · 酒馆内的 dsh
 
-SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.4.3**：在既有内核（Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝）之上，新增**酒馆内 dsh 风格对话工作台**（消息流 / 输入发送 / 中止 / 工具调用卡片 / 审批卡片 / 会话列表与 localStorage 持久化恢复）与**工具审批服务**，零服务端改动；移动端竖屏 bottom-sheet 全量适配。
+SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.5.0**：在既有内核（Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝、工具审批、会话持久化）之上，新增**酒馆内 dsh 风格对话工作台**（消息流 / 输入发送 / 中止 / 工具调用卡片 / 审批卡片 / 会话列表与 localStorage 持久化恢复）、**dsh 风格 Todo 任务清单**（`todo_write` 整体快照 + 实时面板 + 勾选/进度）、**斜杠命令系统**（`/help /new /clear /todo /tools /approve /model /abort /compact`，中英文别名 + 输入补全）与**开箱内置工具**（`calculator` 安全求值、`datetime`），零服务端改动；移动端竖屏 bottom-sheet 全量适配。
 
 > 架构、命名与事件语义参考 deepseek-ai/deepseek-harness（MIT License, Copyright (c) 2026 DeepSeek）。本扩展是面向浏览器运行时的**语义级精简移植**，不是 dsh TypeScript + Cordis + Node monorepo 的逐文件复制；对应关系见 [NOTICE.md](./NOTICE.md)。
 
@@ -16,7 +16,10 @@ SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com
 - **Agent 注册表**（`src/dsh/agents.js`）：`ctx.agents.create({sessionId, agentOptions, setup})` 返回带 `run/abort/dispose` 的 AgentHandle，广播 `agent/created`。
 - **工具审批服务**（`src/dsh/approval.js`）：`ctx.approval.request()` 发起审批，决策 `allowed-once / allowed-always / rejected / cancelled / unavailable`；作为插件接入 `tools/pre-execute` waterfall，拒绝时工具管线返回 `TOOL_DENIED`。低危工具在 `autoApproveLow` 下自动放行，中高危弹审批卡片，`allowed-always` 记忆本会话内的工具，无 UI 时按 `defaultDenyHigh` 安全兜底。
 - **会话持久化**（`src/dsh/persistence.js`）：`PersistenceService` 订阅 `session/event` 防抖落盘到 localStorage（`st-dsh:session:<id>` + `st-dsh:index` 索引），`listStored / loadSession / deleteSession / restoreAll / clearAll`；`Session.fromStored()` 回填事件与 seq 且不重复广播，刷新后可在会话列表恢复历史对话。
-- **对话工作台**（`src/ui/chat.js` + `src/ui/chat-model.js`）：面板「对话 / 事件日志」双 tab。对话页含会话栏（历史下拉 / 新建 / 删除）、消息流（用户 / 助手 / 工具调用折叠卡片 / 审批卡片 / 系统提示）、底部自适应输入框（Enter 发送、Shift+Enter 换行、中文输入法组合态不误发）、发送 / 中止；事件日志页保留 turn/step 自检流。
+- **Todo 任务清单**（`src/dsh/todo.js` + `src/tools/todo.js`）：对齐 dsh `todo/write` 语义——条目极简（`content` + `status: pending/in_progress/completed`，无 id/priority），每次 `todo_write` 传入完整列表整体替换（last-write-wins）；`todo/write` 是 log-only UI 事件，不进模型历史但随会话持久化，刷新后由最后一条快照回放。`TodoService` 提供 `write/current/setStatus/clear`，UI 面板实时渲染进度条、状态徽标与可点击勾选。
+- **斜杠命令系统**（`src/ui/commands.js`）：`parseCommand/matchCommands` 纯函数 + 可注入副作用的命令注册表；内置 `/help /new /clear /todo /tools /approve /model /abort /compact`，支持中英文别名（如 `/任务`、`/模型`、`/审批`），composer 输入 `/` 弹出补全浮层（方向键/Tab/Enter/Esc），命令在发送给 LLM 前拦截执行。
+- **开箱内置工具**（`src/tools/builtin.js`）：`calculator`（tokenizer + 递归下降安全求值，无 eval，支持四则/幂/括号/函数/常量）与 `datetime`（IANA 时区时间），均为低风险自动放行；连同 `echo`、`todo_write` 构成离线 Demo 可完整驱动的工具集。
+- **对话工作台**（`src/ui/chat.js` + `src/ui/chat-model.js`）：面板「对话 / 事件日志」双 tab。对话页含会话栏（历史下拉 / 新建 / 删除）、消息流（用户 / 助手 / 工具调用折叠卡片 / 审批卡片 / Todo 面板 / 系统提示）、底部自适应输入框（Enter 发送、Shift+Enter 换行、中文输入法组合态不误发、`/` 命令补全）、发送 / 中止；事件日志页保留 turn/step 自检流。
 - **酒馆集成**：扩展设置卡片（`#extensions_settings`）、悬浮球、双 tab 面板；桌面端右下角悬浮球，移动端竖屏左下角悬浮球 + 贴底 bottom-sheet 面板、遮罩点击关闭、背景滚动锁、安全区与 ≥40px 触摸目标适配，对话消息流独立滚动、输入区固定底部。
 - **调试出口**：浏览器控制台 `window.STDSH`（`ctx` 内核、`run()` / `selfTest()` / `open()` / `close()`）。
 
@@ -53,7 +56,29 @@ git clone https://github.com/Neohero521/st-dsh.git \
    - 中高危工具会弹出审批卡：**允许一次 / 始终允许 / 拒绝**；低危工具在「低危工具自动放行」开启时直接执行；
    - 顶部会话栏可切换历史会话、新建会话、删除当前会话；开启「会话持久化」后刷新页面历史仍在；
    - 运行中「发送」变为「中止」，点击可取消当前 turn（AbortSignal 贯穿 llm 与工具执行）。
-4. 不勾「真实生成」时，对话走内置 **Demo 适配器**（离线可跑通：先调 `echo` 再产出回复），适合先验证界面与内核；勾选「真实生成」并在酒馆「API 连接」配好模型后，对话会用酒馆当前 API 规划。
+4. 不勾「真实生成」时，对话走内置 **Demo 适配器**（离线可跑通：按意图调用 `echo` / `calculator` / `datetime` / `todo_write` 再产出回复），适合先验证界面与内核；勾选「真实生成」并在酒馆「API 连接」配好模型后，对话会用酒馆当前 API 规划。
+
+### 斜杠命令（v0.5.0）
+
+在输入框键入 `/` 即弹出命令补全，`↑/↓` 选择、`Tab/Enter` 选中、`Esc` 关闭；也可直接输入完整命令回车：
+
+| 命令 | 别名 | 作用 |
+| --- | --- | --- |
+| `/help` | `/帮助` `/ ?` | 列出全部命令 |
+| `/new` | `/新建` | 新建空白会话 |
+| `/clear` | `/清空` | 清空当前会话消息与清单（需确认） |
+| `/todo` | `/任务` `/清单` | 查看当前任务清单；`/todo clear` 清空 |
+| `/tools` | `/工具` | 列出已注册工具与风险等级 |
+| `/approve on\|off` | `/审批` `/权限` | 切换低危工具自动批准 |
+| `/model demo\|st` | `/模型` | 切换离线 Demo / 酒馆真实模型规划器 |
+| `/abort` | `/中止` `/停止` | 中止当前 turn |
+| `/compact` | `/压缩` | 查看会话规模（长上下文压缩在 v0.6 提供） |
+
+命令在前端直接执行，不会发送给模型；未注册的 `/xxx` 会提示 `/help`。
+
+### Todo 任务清单（v0.5.0）
+
+模型在多步任务中调用 `todo_write` 后，消息流上方会出现**任务清单面板**：进度条、`待办/进行中/已完成` 徽标，点击左侧圆圈可手动切换状态，右上角「清空」重置。清单以 `todo/write` 事件追加进会话日志，刷新页面后随会话恢复；它属于 UI 状态，不会被投影进模型对话历史（与 dsh 一致）。离线 Demo 下发送「帮我列个任务清单」即可看到完整的写入→完成闭环。
 
 ### 事件日志与自检
 
@@ -88,31 +113,39 @@ st-dsh/
 │   ├── tool-protocol.js       # 工具调用协议解析 / 系统提示词生成（纯函数）
 │   ├── ui.js                  # 设置卡片、悬浮球、双 tab 面板（对话/日志）与自检
 │   ├── ui/
-│   │   ├── chat.js            # 对话工作台：消息流/输入/审批卡/会话栏/发送中止
-│   │   └── chat-model.js      # 无 DOM 视图模型：事件归约/转义/轻量格式化/标题
+│   │   ├── chat.js            # 对话工作台：消息流/输入/审批卡/Todo 面板/命令补全/会话栏
+│   │   ├── commands.js        # 斜杠命令：parse/match/注册表（中英文别名 + 副作用注入）
+│   │   └── chat-model.js      # 无 DOM 视图模型：事件归约/转义/轻量格式化/标题/Todo 回放
 │   ├── dsh/                   # —— dsh 内核浏览器 ESM 移植 ——
 │   │   ├── index.js           # mountDsh：按依赖顺序装配核心服务
 │   │   ├── context.js         # Cordis 风格 Context：plugin/service/事件/effect
-│   │   ├── events.js          # session/* / agent/* / tools/* / approval/* 事件常量
+│   │   ├── events.js          # session/* / agent/* / tools/* / approval/* / todo/* 事件常量
 │   │   ├── session.js         # Session 追加日志 + SessionStore（内存）+ fromStored
 │   │   ├── tools.js           # defineTool / ToolRegistry / 执行管线
 │   │   ├── approval.js        # 工具审批服务（pre-execute 决策 + 审批事件）
-│   │   ├── persistence.js      # 会话持久化（localStorage/内存后端 + 索引 + 恢复）
+│   │   ├── todo.js            # TodoService：todo/write 整体快照、回放、setStatus/clear
+│   │   ├── persistence.js     # 会话持久化（localStorage/内存后端 + 索引 + 恢复）
 │   │   ├── system-prompt.js   # 提示段注册与 assemble
 │   │   ├── llm.js             # ctx.llm 适配器接缝
 │   │   ├── agents.js          # AgentRegistry + AgentHandle
 │   │   └── agent-loop.js      # turn/step 状态机
 │   └── tools/
-│       └── echo.js            # 演示工具（自检链路）
+│       ├── echo.js            # 演示工具（自检链路）
+│       ├── todo.js            # todo_write 工具（整体替换清单）
+│       └── builtin.js         # calculator（安全求值）/ datetime
 └── tests/
     ├── dsh-context.test.js    # 容器：服务/五种事件/插件生命周期
     ├── dsh-session.test.js    # 日志 seq/广播/deriveMessages/仓库
     ├── dsh-tools.test.js      # 注册/成功/未知/拒绝/守卫/参数/中止
     ├── dsh-approval.test.js   # 自动放行/记忆/拒绝/取消/无 UI 兜底
+    ├── dsh-todo.test.js       # Todo 规范化/整体替换/事件/回放/持久化
     ├── dsh-persistence.test.js# 自动保存/索引/恢复/删除/防抖/fromStored
     ├── dsh-agent-loop.test.js # 完整 turn、abort 闭合、agent 事件、pre-step
-    ├── chat-model.test.js     # 事件归约/转义/格式化/标题/风险标签
-    ├── mobile-responsive.test.js # 移动端 CSS/交互防回归（含对话工作台）
+    ├── dsh-demo-adapter.test.js # Demo 意图路由 + calculator/datetime/todo 闭环
+    ├── tools-builtin.test.js  # calculator 求值/错误、datetime、todo_write 管线
+    ├── commands.test.js       # 命令解析/补全/注册表/别名/设置切换
+    ├── chat-model.test.js     # 事件归约/转义/格式化/标题/风险标签/Todo 回放
+    ├── mobile-responsive.test.js # 移动端 CSS/交互防回归（含对话/Todo/命令浮层）
     ├── extension-loading.test.js  # ESM 路径 + 真实加载 + open 面板冒烟
     └── tool-protocol.test.js  # 协议解析、JSON 修复、消息映射
 ```
@@ -125,7 +158,7 @@ st-dsh/
 npm test
 ```
 
-当前 **69 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、对话工作台发送/审批/会话恢复、离线自检、真实生成、中止与移动端布局。
+当前 **100 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、对话工作台发送/审批/Todo/命令/会话恢复、离线自检、真实生成、中止与移动端布局。
 
 ## 路线图
 
@@ -135,9 +168,10 @@ npm test
 - [x] v0.3.2：移动端竖屏 bottom-sheet / 横屏抽屉 / 安全区 / 触摸目标 / 遮罩滚动锁 / ARIA；
 - [x] v0.3.3：修复 ST 移动端 `<html>` transform 包含块塌缩导致浮层跑到视口外（手机打不开），浮层 z-index 置顶、竖屏 FAB 移至左下避让第三方浮动球；
 - [x] v0.4.0：酒馆内 dsh 风格对话工作台（消息流/输入发送/中止/工具卡片/会话栏）、工具审批服务（风险分级 + 审批卡片 + 始终允许记忆）、localStorage 会话持久化与刷新恢复；
+- [x] v0.5.0：dsh 风格 Todo 任务清单（`todo_write` 整体快照 + 实时面板/勾选/进度/持久化回放）、斜杠命令系统（中英文别名 + `/` 补全浮层 + 9 个内置命令）、开箱内置工具 `calculator`/`datetime`，Demo 适配器按意图驱动多工具闭环；
 - [ ] 流式生成接入（`generateRaw` 流式 / 打字机）与 `agent/assistant-stream` 事件；
-- [ ] 会话历史压缩、fork 与酒馆聊天楼层双向同步；
-- [ ] `@` 引用角色/世界书/文件、`/` 斜杠命令与命令面板；
+- [ ] 会话历史压缩（`/compact` 真实摘要）、fork 与酒馆聊天楼层双向同步；
+- [ ] `@` 引用角色/世界书/文件，命令面板增强（参数补全/历史）；
 - [ ] 酒馆原生工具：STscript 斜杠命令、世界书、角色卡、正则、MVU 变量；
 - [ ] 移动端魔法棒（魔杖菜单）入口；
 - [ ] 第三方工具模块的插件化加载与热重载；
@@ -145,6 +179,7 @@ npm test
 
 ## 更新日志
 
+- **v0.5.0**：对齐 dsh 标志性能力的一轮功能扩充。①**Todo 任务清单**：新增 `src/dsh/todo.js` TodoService 与 `todo_write` 工具，严格复刻上游极简语义（`content`+`status` 三态、每次整体替换 last-write-wins、`todo/write` log-only 事件不进模型历史、随会话持久化回放）；对话页新增可折叠 Todo 面板（进度条/状态徽标/点击勾选/清空），刷新后恢复。②**斜杠命令系统**：新增 `src/ui/commands.js`（`parseCommand`/`matchCommands` 纯函数 + 可注入注册表），内置 `/help /new /clear /todo /tools /approve /model /abort /compact` 并支持中英文别名，composer 输入 `/` 弹出补全浮层（方向键/Tab/Enter/Esc），命令在发送前拦截不进 LLM。③**开箱内置工具**：`calculator`（tokenizer+递归下降安全求值，无 eval，支持函数/常量/幂/浮点尾差修正）与 `datetime`（IANA 时区），均低风险自动放行。④Demo 适配器升级为意图路由，可离线驱动 calculator/datetime/todo_write 多步闭环（todo 写入→全部完成→最终回复）。新增 30 个测试（累计 100 个），移动端补 Todo/命令浮层触摸目标与横屏限高适配。
 - **v0.4.3**：真机移动复验收尾 polish——刷新页面后从 localStorage 异步恢复历史会话时，顶部「工具 N · 会话 N」统计未随 `loadSession` 回填内存 store 刷新（仍显示 0）；对话视图新增 `onStatsChange` 回调，在会话列表刷新/切换/新建/删除后通知外层重算统计。v0.4.2 已在 390×844 移动视口真机 CDP 全量复验：面板贴底、demo 单张工具卡完成、审批拒绝卡片保留并显示「已拒绝」、刷新后会话与历史消息完整恢复、composer 固定底部且输入字号 16px。
 - **v0.4.2**：修复真机移动复验发现的内核 callId 不一致——`AgentLoop` 此前在 `assistant/message` 与 `tool/call` 两处对同一无 callId 的工具调用各自生成随机 ID，导致 UI 把一次工具调用渲染成两张卡（首张残留「执行中」）；现先统一规范化 callId，assistant/message、tool/call、tools.execute、tool/result 全程共用。审批卡片点击决策后保留并显示「已允许/已拒绝」结果（仅 turn 中止等外部取消才移除）；新增 callId 一致性回归测试（累计 70 个）。
 - **v0.4.1**：修复真机移动复验发现的两个问题——①对话流中 `ASSISTANT_MESSAGE.toolCalls` 与随后的 `TOOL_CALL` 事件对同一 callId 重复渲染工具卡、首张残留「执行中」，改为按 callId 幂等 upsert（已存在则补全参数/状态，不重复插入）；②离线 Demo 适配器的 echo 入参由固定自检文案改为回显最后一条用户消息，对话演示更自然。补充同 callId 工具卡去重断言。

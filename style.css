@@ -917,3 +917,92 @@ body.stdsh-lock {
     .stdsh-bubble { max-width: 95%; font-size: 13.5px; }
     .stdsh-approval-actions .stdsh-btn { font-size: 12px; padding: 9px 6px; }
 }
+
+/* ---------------- v0.5.0 Todo 任务清单面板 ---------------- */
+.stdsh-todo-panel {
+    flex: 0 0 auto;
+    margin: 0 10px;
+    border: 1px solid rgba(255, 200, 90, 0.28);
+    border-radius: 12px;
+    background: linear-gradient(180deg, rgba(255, 190, 80, 0.08), rgba(255, 190, 80, 0.03));
+    padding: 9px 11px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+.stdsh-todo-panel[hidden] { display: none; }
+.stdsh-todo-head { display: flex; align-items: center; gap: 8px; }
+.stdsh-todo-title { font-size: 13px; font-weight: 600; color: #ffd48a; }
+.stdsh-todo-progress { margin-left: auto; font-size: 12px; color: rgba(255, 255, 255, 0.62); }
+.stdsh-todo-clear {
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: transparent;
+    color: rgba(255, 255, 255, 0.7);
+    border-radius: 7px;
+    font-size: 12px;
+    padding: 3px 9px;
+    cursor: pointer;
+}
+.stdsh-todo-clear:hover { border-color: rgba(255, 120, 120, 0.5); color: #ff9a9a; }
+.stdsh-todo-bar { height: 4px; border-radius: 99px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+.stdsh-todo-bar-fill { display: block; height: 100%; width: 0; border-radius: 99px;
+    background: linear-gradient(90deg, #ffb347, #7be0a0); transition: width .25s ease; }
+.stdsh-todo-list { display: flex; flex-direction: column; gap: 5px; }
+.stdsh-todo-item { display: flex; align-items: center; gap: 9px; font-size: 13px; }
+.stdsh-todo-check {
+    flex: 0 0 auto; width: 22px; height: 22px; border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.32); background: transparent;
+    color: #ffd48a; font-size: 13px; line-height: 1; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; padding: 0;
+}
+.stdsh-todo-check:hover { border-color: #ffd48a; }
+.stdsh-todo-text { flex: 1 1 auto; color: rgba(255, 255, 255, 0.88); line-height: 1.4; word-break: break-word; }
+.stdsh-todo-badge { flex: 0 0 auto; font-size: 11px; padding: 2px 8px; border-radius: 99px; }
+.stdsh-todo-badge-pending { background: rgba(255, 255, 255, 0.1); color: rgba(255, 255, 255, 0.6); }
+.stdsh-todo-badge-in_progress { background: rgba(90, 184, 255, 0.18); color: #8fd0ff; }
+.stdsh-todo-badge-completed { background: rgba(123, 224, 160, 0.16); color: #8ff0b4; }
+.stdsh-todo-completed .stdsh-todo-text { text-decoration: line-through; color: rgba(255, 255, 255, 0.45); }
+.stdsh-todo-in_progress .stdsh-todo-check { border-color: #5ab8ff; color: #5ab8ff; }
+
+/* ---------------- v0.5.0 斜杠命令补全浮层 ---------------- */
+.stdsh-composer { position: relative; }
+.stdsh-cmd-popup {
+    position: absolute;
+    left: 8px; right: 8px; bottom: calc(100% + 6px);
+    max-height: 248px; overflow-y: auto;
+    background: rgba(24, 26, 32, 0.98);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 12px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    padding: 6px;
+    z-index: 30;
+    display: flex; flex-direction: column; gap: 2px;
+}
+.stdsh-cmd-popup[hidden] { display: none; }
+.stdsh-cmd-item {
+    display: flex; align-items: center; gap: 9px; width: 100%;
+    text-align: left; border: 0; background: transparent; color: inherit;
+    padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px;
+}
+.stdsh-cmd-item.active, .stdsh-cmd-item:hover { background: rgba(90, 184, 255, 0.16); }
+.stdsh-cmd-name { font-weight: 600; color: #8fd0ff; flex: 0 0 auto; min-width: 74px; }
+.stdsh-cmd-alias { font-size: 11px; color: rgba(255, 255, 255, 0.45); flex: 0 0 auto; }
+.stdsh-cmd-desc { flex: 1 1 auto; color: rgba(255, 255, 255, 0.66); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------------- v0.5.0 移动竖屏适配 ---------------- */
+@media (max-width: 600px) and (orientation: portrait) {
+    .stdsh-todo-panel { margin: 0 8px; padding: 8px 10px; }
+    .stdsh-todo-check { width: 26px; height: 26px; }
+    .stdsh-todo-item { font-size: 13.5px; min-height: 34px; }
+    .stdsh-cmd-popup { left: 6px; right: 6px; max-height: 220px; }
+    .stdsh-cmd-item { min-height: 40px; padding: 9px 10px; }
+    .stdsh-cmd-name { min-width: 68px; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+    .stdsh-todo-panel { max-height: 38vh; overflow-y: auto; }
+    .stdsh-cmd-popup { max-height: 180px; }
+}
+@media (max-width: 360px) {
+    .stdsh-cmd-alias { display: none; }
+    .stdsh-todo-badge { padding: 2px 6px; }
+}

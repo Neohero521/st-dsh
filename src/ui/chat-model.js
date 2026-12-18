@@ -133,6 +133,27 @@ export function summarizeToolArgs(args) {
     }
 }
 
+/**
+ * 从会话事件回放当前任务清单（最后一条 todo/write 整体快照，last-wins）。
+ * @returns {{todos:Array<{content:string,status:string}>, counts:object}|null}
+ */
+export function reduceTodos(events) {
+    let latest = null;
+    for (const e of events || []) {
+        if (e.type === SESSION_EVENTS.TODO_WRITE && Array.isArray(e.data?.todos)) {
+            latest = e.data.todos;
+        }
+    }
+    if (!latest) return null;
+    const todos = latest.map(t => ({ content: String(t.content ?? ''), status: String(t.status || 'pending') }));
+    const counts = {
+        pending: todos.filter(t => t.status === 'pending').length,
+        inProgress: todos.filter(t => t.status === 'in_progress').length,
+        completed: todos.filter(t => t.status === 'completed').length,
+    };
+    return { todos, counts };
+}
+
 /** 审批风险等级的中文标签与样式类。 */
 export function riskLabel(risk) {
     if (risk === 'high') return { text: '高风险', cls: 'stdsh-risk-high' };
