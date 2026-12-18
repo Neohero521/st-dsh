@@ -42,6 +42,28 @@ export function matchCommands(query, commands) {
     });
 }
 
+/**
+ * 参数阶段用法提示：输入形如 "/name arg"（已进入参数阶段）且命令存在、声明了 usage 时返回提示。
+ * 与 matchCommands 互补：matchCommands 只负责「命令名前缀」候选，本函数负责「参数用法」提示行。
+ * @param {string} query 输入框当前文本
+ * @param {Array<{name:string,aliases?:string[],usage?:string,description?:string}>} commands
+ * @returns {{command:object, usage:string, entered:string}|null}
+ */
+export function commandArgHint(query, commands) {
+    const text = String(query ?? '');
+    if (!text.startsWith('/')) return null;
+    const body = text.slice(1);
+    const space = body.search(/\s/);
+    if (space === -1) return null; // 仍在命令名阶段，交给 matchCommands
+    const name = body.slice(0, space).toLowerCase();
+    const cmd = commands.find((c) => {
+        const names = [c.name, ...(c.aliases || [])].map((n) => String(n).toLowerCase());
+        return names.includes(name);
+    });
+    if (!cmd || !cmd.usage) return null;
+    return { command: cmd, usage: cmd.usage, entered: body.slice(space + 1) };
+}
+
 /** 把命令注册表展开成补全候选（name + 别名）。 */
 export function commandCatalog(registry) {
     return registry.list().map(c => ({
@@ -177,19 +199,31 @@ export function createCommandRegistry(deps) {
         {
             name: 'model',
             aliases: ['模型'],
-            description: '查看/切换规划器：demo（离线）或 st（酒馆真实模型）',
+            description: '打开生成后端选择器；或直接切换 demo（离线）/ st（酒馆真实模型）',
             usage: '/model [demo|st]',
             run: (args) => {
-                const settings = getSettings();
                 if (args[0] === 'demo' || args[0] === 'st') {
-                    settings.useRealGenerate = args[0] === 'st';
-                    saveSettings?.();
-                    appendSystem(`规划器已切换为「${args[0] === 'st' ? '酒馆真实模型 st' : '离线 Demo'}」，下一条消息生效。`, 'info');
-                } else {
-                    appendSystem(`当前规划器：${settings.useRealGenerate ? 'st（酒馆真实模型）' : 'demo（离线自检）'}。用法：/model demo|st`, 'info');
+                    return callView('setProvider', args[0]);
                 }
-                return { handled: true };
+                // 无参：打开可视化选择器（弹层），并在系统消息里给出当前状态
+                const settings = getSettings();
+                appendSystem(`当前生成后端：${settings.useRealGenerate ? 'st（酒馆真实模型）' : 'demo（离线自检）'}。已打开选择器，也可直接输入 /model demo 或 /model st。`, 'info');
+                return callView('openModelPicker');
             },
+        },
+        {
+            name: 'regenerate',
+            aliases: ['重新生成', '重发'],
+            description: '基于上一条用户消息重新生成最后一条助手回复',
+            usage: '/regenerate',
+            run: () => callView('regenerateLast'),
+        },
+        {
+            name: 'edit',
+            aliases: ['编辑消息', '修改消息'],
+            description: '编辑最后一条用户消息并重新发送',
+            usage: '/edit',
+            run: () => callView('editLastUser'),
         },
         {
             name: 'abort',

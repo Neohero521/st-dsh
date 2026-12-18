@@ -27,12 +27,12 @@ export class AgentHandle {
     }
 
     /** 运行一个 turn；实际状态机由 ctx.agentLoop 提供。 */
-    async run(input) {
+    async run(input, options) {
         const loop = this.ctx.getService('agentLoop');
         if (!loop) throw new Error('agentLoop 服务未挂载');
         this.running = true;
         try {
-            return await loop.runAgent(this, input);
+            return await loop.runAgent(this, input, options);
         } finally {
             this.running = false;
         }

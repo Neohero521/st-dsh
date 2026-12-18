@@ -9,7 +9,7 @@ import { getSettings, saveSettings } from '../settings.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from '../planner.js';
 import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel, reduceTodos } from './chat-model.js';
 import { renderMarkdown } from './markdown.js';
-import { createCommandRegistry, matchCommands, parseCommand } from './commands.js';
+import { createCommandRegistry, matchCommands, commandArgHint, parseCommand } from './commands.js';
 import { exportSessionText, safeSessionFileName } from '../dsh/session-export.js';
 
 function h(tag, className, html) {
@@ -63,8 +63,29 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let drawerQuery = '';
     let drawerShowArchived = false;
     let searchTimer = null;
+    // v0.9.0 生成后端/模型选择器
+    let modelModalEl = null;
+    let modelProviderBtns = [];
+    let modelMaxTokensEl = null;
+    let modelSpeedEl = null;
+    let modelCurrentNameEl = null;
+    let modelStFieldEl = null;
+    let modelDemoFieldEl = null;
+    let modelComposerBtn = null;
 
     /* ------------------------------ 渲染：消息流 ------------------------------ */
+
+    // 消息级操作线性图标（对齐 dsh MessageIconActions：复制/编辑/重生成/删除）
+    const MSG_ICONS = {
+        copy: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+        edit: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>',
+        regenerate: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 21v-5h5"/></svg>',
+        trash: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+    };
+
+    function msgActionButton(action, label, icon) {
+        return `<button type="button" class="stdsh-msg-action" data-msg-action="${action}" title="${label}" aria-label="${label}">${icon}</button>`;
+    }
 
     function scrollToBottom(smooth = true) {
         if (!scrollEl) return;
@@ -77,10 +98,18 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
         if (item.kind === 'user') {
             const node = h('div', 'stdsh-msg stdsh-msg-user');
-            node.innerHTML = `<div class="stdsh-bubble">${formatMessageText(item.content)}</div>`;
+            node.dataset.msgKind = 'user';
+            if (item.seq != null) node.dataset.seq = String(item.seq);
+            node.dataset.content = String(item.content ?? '');
+            node.innerHTML = `<div class="stdsh-bubble">${formatMessageText(item.content)}</div>
+                <div class="stdsh-msg-actions stdsh-msg-actions-user">
+                    ${msgActionButton('copy', '复制', MSG_ICONS.copy)}
+                    ${msgActionButton('edit', '编辑并重新发送', MSG_ICONS.edit)}
+                    ${msgActionButton('delete', '删除这条消息', MSG_ICONS.trash)}
+                </div>`;
             scrollEl.appendChild(node);
         } else if (item.kind === 'assistant') {
-            scrollEl.appendChild(buildAssistantNode(item.content));
+            scrollEl.appendChild(buildAssistantNode(item.content, item.seq));
         } else if (item.kind === 'system') {
             const node = h('div', `stdsh-msg stdsh-msg-system stdsh-tone-${item.tone || 'info'}`);
             node.textContent = item.content;
@@ -91,19 +120,37 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         scrollToBottom();
     }
 
-    /** 助手正式气泡：安全 Markdown 渲染 + 复制操作行（对齐 dsh 助手消息操作）。 */
-    function buildAssistantNode(content) {
+    /** 助手正式气泡：安全 Markdown 渲染 + 复制/重新生成/删除操作行（对齐 dsh 助手消息操作）。 */
+    function buildAssistantNode(content, seq) {
         const node = h('div', 'stdsh-msg stdsh-msg-assistant');
+        node.dataset.msgKind = 'assistant';
+        if (seq != null) node.dataset.seq = String(seq);
+        node.dataset.content = String(content ?? '');
         const bubble = h('div', 'stdsh-bubble stdsh-md-bubble');
         bubble.innerHTML = renderMarkdown(content);
         node.appendChild(bubble);
         const actions = h('div', 'stdsh-msg-actions');
-        const copyBtn = h('button', 'stdsh-msg-copy', '复制');
+        const copyBtn = h('button', 'stdsh-msg-action', MSG_ICONS.copy);
         copyBtn.type = 'button';
+        copyBtn.dataset.msgAction = 'copy';
         copyBtn.title = '复制回复内容';
         copyBtn.setAttribute('aria-label', '复制回复内容');
         copyBtn.addEventListener('click', () => copyText(content, copyBtn));
         actions.appendChild(copyBtn);
+        if (seq != null) {
+            const regenBtn = h('button', 'stdsh-msg-action', MSG_ICONS.regenerate);
+            regenBtn.type = 'button';
+            regenBtn.dataset.msgAction = 'regenerate';
+            regenBtn.title = '重新生成';
+            regenBtn.setAttribute('aria-label', '重新生成');
+            actions.appendChild(regenBtn);
+            const delBtn = h('button', 'stdsh-msg-action', MSG_ICONS.trash);
+            delBtn.type = 'button';
+            delBtn.dataset.msgAction = 'delete';
+            delBtn.title = '删除这条消息';
+            delBtn.setAttribute('aria-label', '删除这条消息');
+            actions.appendChild(delBtn);
+        }
         node.appendChild(actions);
         return node;
     }
@@ -111,10 +158,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     async function copyText(text, btn) {
         const feedback = () => {
             if (!btn) return;
-            const old = btn.textContent;
-            btn.textContent = '已复制';
+            // 图标按钮内含 SVG，必须保存/恢复 innerHTML（textContent 会清空图标）
+            if (btn.dataset.copiedHtml == null) btn.dataset.copiedHtml = btn.innerHTML;
             btn.classList.add('is-copied');
-            setTimeout(() => { btn.textContent = old; btn.classList.remove('is-copied'); }, 1200);
+            btn.innerHTML = '<span class="stdsh-msg-copied-label">已复制</span>';
+            setTimeout(() => {
+                btn.innerHTML = btn.dataset.copiedHtml || '';
+                btn.classList.remove('is-copied');
+            }, 1200);
         };
         try {
             if (navigator.clipboard?.writeText) {
@@ -389,7 +440,21 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         const matches = matchCommands(query, catalog);
         cmdItems = matches;
         cmdActiveIndex = 0;
-        if (matches.length === 0) { hideCommandPopup(); return; }
+        // 命令名候选为空时，尝试参数阶段 usage 提示（如 /model 后显示 /model [demo|st]）
+        if (matches.length === 0) {
+            const hint = commandArgHint(query, catalog);
+            if (!hint) { hideCommandPopup(); return; }
+            cmdItems = [];
+            cmdPopupEl.hidden = false;
+            cmdPopupEl.style.display = '';
+            cmdPopupEl.innerHTML = '';
+            const hintItem = h('div', 'stdsh-cmd-hint');
+            hintItem.innerHTML =
+                `<span class="stdsh-cmd-hint-usage">${escapeHtml(hint.usage)}</span>` +
+                `<span class="stdsh-cmd-hint-desc">${escapeHtml(hint.command.description || '')}</span>`;
+            cmdPopupEl.appendChild(hintItem);
+            return;
+        }
         // 必须移除 hidden 属性：模板自带 hidden，仅清内联 display 无法覆盖 UA 的 [hidden]{display:none}
         cmdPopupEl.hidden = false;
         cmdPopupEl.style.display = '';
@@ -801,6 +866,89 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         return { ok: true };
     }
 
+    /* ------------------------------ 生成后端 / 模型选择器（v0.9.0） ------------------------------ */
+
+    /** 尝试读取酒馆当前 API 模型名（不同 ST 版本字段位置有差异，读不到返回空串）。 */
+    function readCurrentStModel() {
+        try {
+            const host = (typeof window !== 'undefined'
+                && (window.SillyTavern?.getContext?.() || window.getContext?.())) || null;
+            const m = host?.model ?? host?.chatMetadata?.model ?? host?.currentModel ?? null;
+            if (m && typeof m === 'object') return String(m.name || m.id || m.model || '');
+            return m ? String(m) : '';
+        } catch {
+            return '';
+        }
+    }
+
+    function updateModelComposerButton() {
+        if (!modelComposerBtn) return;
+        const settings = getSettings();
+        const label = settings.useRealGenerate ? 'st' : 'demo';
+        modelComposerBtn.innerHTML =
+            `<span class="stdsh-model-pill">${label}</span>` +
+            '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
+        modelComposerBtn.title = `生成后端：${settings.useRealGenerate ? '酒馆真实模型 st' : '离线 Demo'}（点击切换）`;
+    }
+
+    function openModelPicker() {
+        if (!modelModalEl) return;
+        const settings = getSettings();
+        const useReal = !!settings.useRealGenerate;
+        modelProviderBtns.forEach((b) => b.classList.toggle('is-active', b.dataset.provider === (useReal ? 'st' : 'demo')));
+        if (modelMaxTokensEl) modelMaxTokensEl.value = String(Number(settings.maxTokens) || 4096);
+        if (modelSpeedEl) modelSpeedEl.value = String(Number(settings.demoStreamDelay ?? 14));
+        if (modelCurrentNameEl) {
+            const name = readCurrentStModel();
+            modelCurrentNameEl.textContent = name || '由酒馆「API 连接」当前模型决定';
+        }
+        if (modelStFieldEl) modelStFieldEl.hidden = !useReal;
+        if (modelDemoFieldEl) modelDemoFieldEl.hidden = useReal;
+        modelModalEl.removeAttribute('hidden');
+        setTimeout(() => {
+            const active = modelProviderBtns.find((b) => b.classList.contains('is-active'));
+            try { active?.focus?.(); } catch { /* ignore */ }
+        }, 40);
+    }
+
+    function closeModelPicker() {
+        modelModalEl?.setAttribute('hidden', '');
+    }
+
+    /**
+     * 即时切换生成后端并注册适配器（/model 命令与弹层共用）。
+     * @param {'st'|'demo'} provider
+     * @param {{maxTokens?:number, demoStreamDelay?:number}} [opts]
+     */
+    function setProvider(provider, opts = {}) {
+        const settings = getSettings();
+        const useReal = provider === 'st';
+        settings.useRealGenerate = useReal;
+        if (opts.maxTokens != null) {
+            const n = Number(opts.maxTokens);
+            if (Number.isFinite(n) && n >= 256) settings.maxTokens = n;
+        }
+        if (opts.demoStreamDelay != null) {
+            const n = Number(opts.demoStreamDelay);
+            if (Number.isFinite(n) && n >= 0) settings.demoStreamDelay = n;
+        }
+        saveSettings();
+        try {
+            if (useReal) {
+                ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096 }));
+            } else {
+                ctx.llm.registerAdapter('demo', createDemoLlmAdapter({ streamDelay: Number(settings.demoStreamDelay ?? 14) }));
+            }
+        } catch { /* 适配器注册失败不阻断 UI */ }
+        // 切换后端后中止当前 agent，下次 send 经 ensureAgent 用新 provider 重建
+        abortCurrentAgent();
+        updateModelComposerButton();
+        const label = useReal ? '酒馆真实模型（st）' : '离线 Demo';
+        appendMessage({ kind: 'system', tone: 'info', content: `生成后端已切换为「${label}」，下一条消息生效。` });
+        // 不返回 message：callView 会据此再追加一条，而本函数已自行 appendMessage，避免重复
+        return { ok: true };
+    }
+
     /** 清空当前会话事件（保留会话 id 与持久化索引），供 /clear 命令调用。 */
     function clearCurrentSession() {
         const session = ctx.sessions?.get?.(currentSessionId);
@@ -851,8 +999,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (settings.useRealGenerate) {
             ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096 }));
         } else {
-            // 真机 demo 流式分片带 14ms 间隔，形成可见打字机；单测/内核默认 0 延迟
-            ctx.llm.registerAdapter('demo', createDemoLlmAdapter({ streamDelay: 14 }));
+            // demo 流式分片间隔可在模型选择器配置（settings.demoStreamDelay，默认 14ms 形成打字机，0=最快）
+            ctx.llm.registerAdapter('demo', createDemoLlmAdapter({ streamDelay: Number(settings.demoStreamDelay ?? 14) }));
         }
         const agent = await ctx.agents.create({
             sessionId,
@@ -884,16 +1032,27 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             }
         }
 
+        inputEl.value = '';
+        hideCommandPopup();
+        await runUserTurn(text);
+    }
+
+    /**
+     * 运行一个用户 turn（send 与「编辑后重发」共用）。
+     * @param {string|null} text 用户文本；appendUser=false（重新生成）时可为 null
+     * @param {{appendUser?:boolean}} [opts] appendUser=false 时不重复追加 user 事件（重生成）
+     */
+    async function runUserTurn(text, { appendUser = true } = {}) {
+        if (busy) return;
+        if (appendUser && !String(text ?? '').trim()) return;
         if (!currentSessionId) {
             const s = ctx.sessions?.create();
             currentSessionId = s.id;
         }
-        inputEl.value = '';
-        hideCommandPopup();
         setBusy(true);
         try {
             const agent = await ensureAgent(currentSessionId);
-            const result = await agent.run(text);
+            const result = await agent.run(appendUser ? text : null, { appendUser });
             if (result?.aborted) {
                 // 中止提示由 TURN_END 事件渲染
             } else if (!result?.ok) {
@@ -906,6 +1065,147 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             setBusy(false);
             refreshSessionList(currentSessionId);
         }
+    }
+
+    /* ------------------------------ 消息级操作（编辑/重生成/删除） ------------------------------ */
+
+    function currentSession() {
+        return currentSessionId ? ctx.sessions?.get?.(currentSessionId) : null;
+    }
+
+    function persistCurrentSession() {
+        const session = currentSession();
+        if (session && ctx.persistence) {
+            try { ctx.persistence.saveSession(session); } catch { /* 落盘失败不阻断 UI */ }
+        }
+    }
+
+    /** 进入用户消息内联编辑态（气泡替换为 textarea + 保存/取消）。 */
+    function startEditUserMessage(seq, originalText) {
+        if (busy) {
+            appendMessage({ kind: 'system', tone: 'warn', content: '请先停止当前生成，再编辑消息。' });
+            return;
+        }
+        const node = scrollEl?.querySelector(`.stdsh-msg-user[data-seq="${Number(seq)}"]`);
+        if (!node || node.querySelector('.stdsh-msg-edit')) return;
+        const bubble = node.querySelector('.stdsh-bubble');
+        if (!bubble) return;
+        const edit = h('div', 'stdsh-msg-edit');
+        const ta = document.createElement('textarea');
+        ta.className = 'stdsh-msg-edit-input';
+        ta.rows = 3;
+        ta.value = String(originalText ?? '');
+        ta.setAttribute('aria-label', '编辑消息');
+        const actions = h('div', 'stdsh-msg-edit-actions');
+        const cancelBtn = h('button', 'stdsh-btn', '取消');
+        cancelBtn.type = 'button';
+        cancelBtn.dataset.editAction = 'cancel';
+        const saveBtn = h('button', 'stdsh-btn primary', '保存并发送');
+        saveBtn.type = 'button';
+        saveBtn.dataset.editAction = 'save';
+        actions.append(cancelBtn, saveBtn);
+        edit.append(ta, actions);
+        bubble.style.display = 'none';
+        node.insertBefore(edit, node.querySelector('.stdsh-msg-actions'));
+        setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 30);
+
+        let composing = false;
+        ta.addEventListener('compositionstart', () => { composing = true; });
+        ta.addEventListener('compositionend', () => { composing = false; });
+        ta.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !composing && !e.isComposing) {
+                e.preventDefault();
+                saveBtn.click();
+            } else if (e.key === 'Escape') {
+                e.preventDefault();
+                cancelBtn.click();
+            }
+        });
+        cancelBtn.addEventListener('click', () => {
+            // 取消：重渲染当前会话，恢复原始气泡
+            const session = currentSession();
+            if (session) renderHistory(session);
+        });
+        saveBtn.addEventListener('click', async () => {
+            const next = ta.value.trim();
+            if (!next) { ta.focus(); return; }
+            await resendUserMessage(Number(seq), next);
+        });
+    }
+
+    /** 编辑用户消息后重发：截断旧 user 及其后事件，再以新文本跑 turn。 */
+    async function resendUserMessage(seq, text) {
+        if (busy) return;
+        const session = currentSession();
+        if (!session) return;
+        session.truncateFromSeq(Number(seq), { includeAnchor: false });
+        persistCurrentSession();
+        renderHistory(session);
+        await runUserTurn(text);
+    }
+
+    /** 重新生成助手回复：保留触发它的 user 消息，删除其后的 assistant/tool 事件后重跑。 */
+    async function regenerateAssistant(seq) {
+        if (busy) {
+            appendMessage({ kind: 'system', tone: 'warn', content: '请先停止当前生成，再重新生成。' });
+            return;
+        }
+        const session = currentSession();
+        if (!session) return;
+        const userSeq = session.lastUserSeqBefore(Number(seq));
+        if (userSeq == null) {
+            appendMessage({ kind: 'system', tone: 'warn', content: '找不到对应的用户消息，无法重新生成。' });
+            return;
+        }
+        const ok = window.confirm?.('将删除该回复及其后的对话，并基于上一条用户消息重新生成。继续？');
+        if (!ok) return;
+        session.truncateFromSeq(userSeq, { includeAnchor: true });
+        persistCurrentSession();
+        renderHistory(session);
+        await runUserTurn(null, { appendUser: false });
+    }
+
+    /** 删除单条消息（物理移除事件并重渲染）。 */
+    async function deleteMessage(seq) {
+        if (busy) {
+            appendMessage({ kind: 'system', tone: 'warn', content: '生成进行中，请先停止后再删除消息。' });
+            return;
+        }
+        const session = currentSession();
+        if (!session) return;
+        const ok = window.confirm?.('确定删除这条消息吗？此操作不可恢复。');
+        if (!ok) return;
+        if (session.removeEvent(Number(seq))) {
+            persistCurrentSession();
+            renderHistory(session);
+            refreshSessionList(currentSessionId);
+        }
+    }
+
+    /** 命令用：重新生成最后一条助手消息。 */
+    function regenerateLast() {
+        const session = currentSession();
+        if (!session) return { ok: false, message: '当前没有会话。' };
+        let lastAssistantSeq = null;
+        for (const e of session.events) {
+            if (e.type === SESSION_EVENTS.ASSISTANT_MESSAGE && String(e.data?.content || '').trim()) lastAssistantSeq = e.seq;
+        }
+        if (lastAssistantSeq == null) return { ok: false, message: '当前没有可重新生成的助手回复。' };
+        regenerateAssistant(lastAssistantSeq);
+        return { ok: true, message: '正在重新生成…' };
+    }
+
+    /** 命令用：编辑最后一条用户消息（进入内联编辑态）。 */
+    function editLastUser() {
+        const session = currentSession();
+        if (!session) return { ok: false, message: '当前没有会话。' };
+        let lastUser = null;
+        for (const e of session.events) {
+            if (e.type === SESSION_EVENTS.USER_MESSAGE) lastUser = e;
+        }
+        if (!lastUser) return { ok: false, message: '当前没有可编辑的用户消息。' };
+        startEditUserMessage(lastUser.seq, String(lastUser.data?.content ?? ''));
+        return { ok: true, message: '已进入编辑态。' };
     }
 
     /* ------------------------------ 事件订阅 ------------------------------ */
@@ -963,6 +1263,25 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             const cur = ctx.sessions?.get?.(currentSessionId) || session;
             renderTodoPanel(cur);
         };
+        // 消息级操作委托（复制/编辑/重生成/删除）
+        scrollEl?.addEventListener('click', (e) => {
+            const btn = e.target.closest('button[data-msg-action]');
+            if (!btn || !scrollEl.contains(btn)) return;
+            const msgNode = btn.closest('.stdsh-msg');
+            const seq = msgNode?.dataset?.seq;
+            const action = btn.dataset.msgAction;
+            if (action === 'copy') {
+                const text = msgNode?.dataset?.content ?? '';
+                copyText(text, btn);
+            } else if (action === 'edit') {
+                if (seq != null) startEditUserMessage(Number(seq), msgNode?.dataset?.content ?? '');
+            } else if (action === 'regenerate') {
+                if (seq != null) regenerateAssistant(Number(seq));
+            } else if (action === 'delete') {
+                if (seq != null) deleteMessage(Number(seq));
+            }
+        });
+
         ctx.on(SESSION_EVENTS.SESSION_EVENT, onSessionEvent);
         ctx.on(APPROVAL_EVENTS.APPROVAL_REQUEST, onApprovalRequest);
         ctx.on(APPROVAL_EVENTS.APPROVAL_RESOLVED, onApprovalResolved);
@@ -1020,6 +1339,50 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                     </div>
                 </div>
             </div>
+            <div class="stdsh-modal-mask" id="stdsh-model-modal" hidden>
+                <div class="stdsh-model-sheet" role="dialog" aria-modal="true" aria-label="生成后端与模型">
+                    <div class="stdsh-model-head">
+                        <span class="stdsh-model-title">生成后端 / 模型</span>
+                        <button type="button" class="stdsh-icon-btn" id="stdsh-model-close" title="关闭" aria-label="关闭模型选择">✕</button>
+                    </div>
+                    <div class="stdsh-model-options">
+                        <button type="button" class="stdsh-model-option" data-provider="st">
+                            <span class="stdsh-model-option-main">
+                                <span class="stdsh-model-option-title">酒馆真实模型 <span class="stdsh-model-tag">st</span></span>
+                                <span class="stdsh-model-option-desc">使用酒馆「API 连接」中配置的模型（generateRaw）</span>
+                            </span>
+                            <span class="stdsh-model-check" aria-hidden="true">✓</span>
+                        </button>
+                        <button type="button" class="stdsh-model-option" data-provider="demo">
+                            <span class="stdsh-model-option-main">
+                                <span class="stdsh-model-option-title">离线 Demo <span class="stdsh-model-tag">demo</span></span>
+                                <span class="stdsh-model-option-desc">无需配置，内置 calculator / datetime / todo 演示工具</span>
+                            </span>
+                            <span class="stdsh-model-check" aria-hidden="true">✓</span>
+                        </button>
+                    </div>
+                    <div class="stdsh-model-field" id="stdsh-model-st-field">
+                        <label class="stdsh-model-field-label">当前酒馆模型
+                            <span class="stdsh-model-current" id="stdsh-model-current-name">读取中…</span>
+                        </label>
+                        <label class="stdsh-model-field-label">单次生成上限 maxTokens
+                            <input type="number" class="stdsh-model-input" id="stdsh-model-maxtokens" min="256" max="65536" step="256" inputmode="numeric">
+                        </label>
+                    </div>
+                    <div class="stdsh-model-field" id="stdsh-model-demo-field" hidden>
+                        <label class="stdsh-model-field-label">Demo 流式速度
+                            <select class="stdsh-model-input" id="stdsh-model-demo-speed">
+                                <option value="30">慢速（打字机明显）</option>
+                                <option value="14">标准</option>
+                                <option value="0">最快</option>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="stdsh-model-actions">
+                        <button type="button" class="stdsh-btn primary" id="stdsh-model-done">完成</button>
+                    </div>
+                </div>
+            </div>
             <div class="stdsh-todo-panel" id="stdsh-todo-panel" hidden>
                 <div class="stdsh-todo-head">
                     <span class="stdsh-todo-title">📋 任务清单</span>
@@ -1037,6 +1400,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                     <div class="stdsh-composer-row">
                         <div class="stdsh-composer-tools">
                             <button type="button" class="stdsh-composer-tool" id="stdsh-chat-command" title="斜杠命令" aria-label="斜杠命令">/</button>
+                            <button type="button" class="stdsh-composer-tool stdsh-composer-model" id="stdsh-chat-model" title="生成后端 / 模型" aria-label="生成后端与模型选择">
+                                <span class="stdsh-model-pill">demo</span>
+                                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                            </button>
                             <button type="button" class="stdsh-composer-tool" id="stdsh-chat-tools" title="查看可用工具" aria-label="查看可用工具">
                                 <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-2.4 2.6-2.6z"/></svg>
                             </button>
@@ -1066,6 +1433,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         sessionDrawerBtn = root.querySelector('#stdsh-session-drawer-btn');
         renameModalEl = root.querySelector('#stdsh-rename-modal');
         renameInputEl = root.querySelector('#stdsh-rename-input');
+        modelModalEl = root.querySelector('#stdsh-model-modal');
+        modelProviderBtns = [...root.querySelectorAll('.stdsh-model-option')];
+        modelMaxTokensEl = root.querySelector('#stdsh-model-maxtokens');
+        modelSpeedEl = root.querySelector('#stdsh-model-demo-speed');
+        modelCurrentNameEl = root.querySelector('#stdsh-model-current-name');
+        modelStFieldEl = root.querySelector('#stdsh-model-st-field');
+        modelDemoFieldEl = root.querySelector('#stdsh-model-demo-field');
+        modelComposerBtn = root.querySelector('#stdsh-chat-model');
         todoPanelEl = root.querySelector('#stdsh-todo-panel');
         todoListEl = root.querySelector('#stdsh-todo-list');
         todoProgressEl = root.querySelector('#stdsh-todo-progress');
@@ -1106,6 +1481,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 setArchiveCurrent,
                 forkCurrent,
                 exportCurrent,
+                openModelPicker,
+                setProvider,
+                regenerateLast,
+                editLastUser,
             },
             getSettings,
             saveSettings,
@@ -1157,6 +1536,42 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             if (e.key === 'Enter' && !renameComposing && !e.isComposing) { e.preventDefault(); confirmRename(); }
             else if (e.key === 'Escape') { e.preventDefault(); closeRenameModal(); }
         });
+
+        // v0.9.0 生成后端 / 模型选择器
+        modelComposerBtn?.addEventListener('click', () => openModelPicker());
+        root.querySelector('#stdsh-model-close')?.addEventListener('click', closeModelPicker);
+        root.querySelector('#stdsh-model-done')?.addEventListener('click', closeModelPicker);
+        modelModalEl?.addEventListener('click', (e) => { if (e.target === modelModalEl) closeModelPicker(); });
+        root.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && modelModalEl && !modelModalEl.hidden) { e.preventDefault(); closeModelPicker(); }
+        });
+        modelProviderBtns.forEach((b) => b.addEventListener('click', () => {
+            const p = b.dataset.provider;
+            setProvider(p);
+            modelProviderBtns.forEach((x) => x.classList.toggle('is-active', x === b));
+            if (modelStFieldEl) modelStFieldEl.hidden = p !== 'st';
+            if (modelDemoFieldEl) modelDemoFieldEl.hidden = p !== 'demo';
+            if (modelCurrentNameEl && p === 'st') {
+                const name = readCurrentStModel();
+                modelCurrentNameEl.textContent = name || '由酒馆「API 连接」当前模型决定';
+            }
+        }));
+        modelMaxTokensEl?.addEventListener('change', () => {
+            const n = Number(modelMaxTokensEl.value);
+            if (!Number.isFinite(n) || n < 256) return;
+            const s = getSettings();
+            s.maxTokens = n;
+            saveSettings();
+            if (s.useRealGenerate) ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: n }));
+        });
+        modelSpeedEl?.addEventListener('change', () => {
+            const n = Number(modelSpeedEl.value);
+            const s = getSettings();
+            s.demoStreamDelay = Number.isFinite(n) && n >= 0 ? n : 14;
+            saveSettings();
+            if (!s.useRealGenerate) ctx.llm.registerAdapter('demo', createDemoLlmAdapter({ streamDelay: s.demoStreamDelay }));
+        });
+
         inputEl.addEventListener('keydown', (e) => {
             // 命令补全浮层导航优先
             const popupVisible = cmdPopupEl && !cmdPopupEl.hidden && cmdItems.length > 0;
@@ -1189,7 +1604,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         inputEl.addEventListener('input', () => {
             autoGrowInput();
             const value = inputEl.value;
-            if (value.startsWith('/') && !/\s/.test(value.slice(1))) {
+            if (value.startsWith('/')) {
+                // 命令名阶段显示候选；进入参数阶段（含空格）由 showCommandPopup 内部给 usage 提示
                 showCommandPopup(value);
             } else {
                 hideCommandPopup();
@@ -1210,6 +1626,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
         bindEvents();
         refreshSessionList();
+        updateModelComposerButton();
 
         // 首次打开：优先恢复最近活跃会话（不受置顶影响），否则新建空白会话
         const latest = ctx.persistence?.latestStored?.() || (ctx.persistence?.listStored?.() || [])[0];
@@ -1245,6 +1662,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         forkCurrent,
         exportCurrent,
         searchSessions,
+        openModelPicker,
+        closeModelPicker,
+        setProvider,
+        regenerateLast,
+        editLastUser,
+        resendUserMessage,
+        regenerateAssistant,
+        deleteMessage,
         get currentSessionId() { return currentSessionId; },
         get busy() { return busy; },
     };

@@ -41,6 +41,9 @@ test('reduceSessionEvents 投影 user/assistant/tool 并按 callId 聚合结果'
     const items = reduceSessionEvents(events);
     assert.equal(items[0].kind, 'user');
     assert.equal(items[1].kind, 'assistant');
+    // v0.9.0：user/assistant 条目必须带源事件 seq，供消息操作（编辑/重生成/删除）定位
+    assert.equal(items[0].seq, 1);
+    assert.equal(items[1].seq, 2);
     // ASSISTANT_MESSAGE.toolCalls 与 TOOL_CALL 同 callId 必须聚合为一张卡（真机曾重复渲染）
     const toolCards = items.filter(i => i.kind === 'tool');
     assert.equal(toolCards.length, 1);

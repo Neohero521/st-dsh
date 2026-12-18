@@ -47,6 +47,53 @@ export class Session {
         return event;
     }
 
+    /** 按 seq 查找事件下标。 */
+    findEventIndexBySeq(seq) {
+        return this.events.findIndex(e => e.seq === seq);
+    }
+
+    /**
+     * 删除单条事件（消息级删除）。不回退 seq 计数器，保证后续 append 单调递增、事件 id 不复用。
+     * @param {number} seq
+     * @returns {boolean} 是否删除成功
+     */
+    removeEvent(seq) {
+        const idx = this.findEventIndexBySeq(seq);
+        if (idx === -1) return false;
+        this.events.splice(idx, 1);
+        return true;
+    }
+
+    /**
+     * 截断事件日志：删除锚点 seq 及其之后（或保留锚点、删除其后）的事件。
+     * 用于编辑重发（删旧 user 及后续）与重新生成（保留 user、删其后 assistant/tool）。
+     * 不回退 seq 计数器（追加式日志语义，避免 seq 复用）。
+     * @param {number} seq 锚点事件 seq
+     * @param {{includeAnchor?:boolean}} [opts] includeAnchor=true 保留锚点本身（仅删其后）；false 删除锚点及之后
+     * @returns {number} 被删除的事件数
+     */
+    truncateFromSeq(seq, { includeAnchor = false } = {}) {
+        const idx = this.findEventIndexBySeq(seq);
+        if (idx === -1) return 0;
+        const cut = includeAnchor ? idx + 1 : idx;
+        const removed = this.events.splice(cut);
+        return removed.length;
+    }
+
+    /**
+     * 找到指定事件之前最后一条 user 消息的 seq（重新生成时定位触发该回复的用户消息）。
+     * @param {number} beforeSeq
+     * @returns {number|null}
+     */
+    lastUserSeqBefore(beforeSeq) {
+        let found = null;
+        for (const e of this.events) {
+            if (e.seq >= beforeSeq) break;
+            if (e.type === SESSION_EVENTS.USER_MESSAGE) found = e.seq;
+        }
+        return found;
+    }
+
     /**
      * 从日志投影模型历史。
      * 支持 system/user/assistant/tool 四种角色；assistant 可带 toolCalls。

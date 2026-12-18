@@ -76,12 +76,12 @@ export function reduceSessionEvents(events) {
         const d = event.data || {};
         switch (event.type) {
             case SESSION_EVENTS.USER_MESSAGE:
-                items.push({ kind: 'user', id: `u_${event.seq}`, content: String(d.content ?? '') });
+                items.push({ kind: 'user', id: `u_${event.seq}`, seq: event.seq, content: String(d.content ?? '') });
                 break;
             case SESSION_EVENTS.ASSISTANT_MESSAGE: {
                 const toolCalls = Array.isArray(d.toolCalls) ? d.toolCalls : [];
                 if (d.content && String(d.content).trim()) {
-                    items.push({ kind: 'assistant', id: `a_${event.seq}`, content: String(d.content) });
+                    items.push({ kind: 'assistant', id: `a_${event.seq}`, seq: event.seq, content: String(d.content) });
                 }
                 for (const call of toolCalls) ensureToolCard(call);
                 break;

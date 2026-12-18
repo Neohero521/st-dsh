@@ -28,9 +28,11 @@ export class AgentLoopService {
      * 驱动一个 Agent 跑完整 turn。
      * @param {import('./agents.js').AgentHandle} agent
      * @param {string} input 用户输入
+     * @param {{appendUser?:boolean}} [options] appendUser=false 时不追加 user 事件
+     *   （用于重新生成：历史中已保留触发用的 user 消息，避免重复 append）。
      * @returns {Promise<{ok:boolean, final:string, steps:Array, session:object, error?:string}>}
      */
-    async runAgent(agent, input) {
+    async runAgent(agent, input, options = {}) {
         const { session, ctx } = agent;
         const signal = agent.signal;
         const toolsSvc = ctx.getService('tools');
@@ -42,7 +44,9 @@ export class AgentLoopService {
         let final = '';
 
         session.append(SESSION_EVENTS.TURN_START, { agentId: agent.id });
-        session.append(SESSION_EVENTS.USER_MESSAGE, { content: String(input ?? '') });
+        if (options.appendUser !== false) {
+            session.append(SESSION_EVENTS.USER_MESSAGE, { content: String(input ?? '') });
+        }
 
         try {
             for (let step = 1; step <= maxSteps; step += 1) {

@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = {
     showFab: true,         // 桌面端右下角悬浮球
     useRealGenerate: false, // 用酒馆当前 API（generateRaw）做真实规划；关闭时走内置 Demo 规划器
     maxTokens: 4096,       // 真实规划单次生成上限
+    demoStreamDelay: 14,   // Demo 流式分片间隔 ms（0=最快，越大打字机越明显）
     maxSteps: 8,            // AgentLoop 最大步数
     autoBoot: false,        // 预留：酒馆启动后自动运行任务
     autoApproveLow: true,   // 低危工具（risk=low，如 echo）自动放行；中高危弹审批卡片

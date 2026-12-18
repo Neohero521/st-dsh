@@ -170,7 +170,7 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.8.0'",
+        "VERSION = '0.9.0'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
@@ -256,4 +256,54 @@ test('v0.8.0 多会话抽屉/重命名模态前后端防回归', () => {
     assert.ok(/\.stdsh-session-drawer\s*\{[^}]*width:\s*100%/.test(portraitBlock), '竖屏抽屉应全屏宽');
     assert.ok(/\.stdsh-modal\s*\{[^}]*border-radius:\s*18px\s*18px\s*0\s*0/.test(portraitBlock), '竖屏模态应为底部 sheet');
     assert.ok(/\.stdsh-session-action\s*\{[^}]*width:\s*38px/.test(portraitBlock), '竖屏行操作触控目标应≥38px');
+});
+
+test('v0.9.0 消息级操作（编辑/重生成/删除）与模型选择器前后端防回归', () => {
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    for (const token of [
+        'data-msg-action', 'startEditUserMessage', 'resendUserMessage',
+        'regenerateAssistant', 'deleteMessage', 'regenerateLast', 'editLastUser',
+        'openModelPicker', 'closeModelPicker', 'setProvider', 'readCurrentStModel',
+        'stdsh-model-modal', 'stdsh-model-sheet', 'stdsh-msg-edit', 'commandArgHint',
+        'truncateFromSeq', 'lastUserSeqBefore', 'removeEvent',
+    ]) {
+        assert.ok(chat.includes(token), `chat.js 缺少 v0.9.0 标记：${token}`);
+    }
+    // 事件委托必须挂在消息滚动容器上，且覆盖四类动作
+    assert.ok(/scrollEl\?\.addEventListener\('click'/.test(chat), '消息操作应在 scrollEl 上事件委托');
+    for (const action of ['copy', 'edit', 'regenerate', 'delete']) {
+        assert.ok(chat.includes(`'${action}'`), `应处理消息动作 ${action}`);
+    }
+    const session = fs.readFileSync(path.join(repoRoot, 'src', 'dsh', 'session.js'), 'utf8');
+    for (const token of ['removeEvent', 'truncateFromSeq', 'lastUserSeqBefore']) {
+        assert.ok(session.includes(token), `session.js 缺少消息变异方法：${token}`);
+    }
+    const commands = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'commands.js'), 'utf8');
+    for (const token of ['commandArgHint', "name: 'regenerate'", "name: 'edit'", "name: 'model'"]) {
+        assert.ok(commands.includes(token), `commands.js 缺少 v0.9.0 命令：${token}`);
+    }
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    for (const token of ['.stdsh-msg-action', '.stdsh-msg-edit', '.stdsh-model-sheet', '.stdsh-model-option', '.stdsh-cmd-hint']) {
+        assert.ok(css.includes(token), `style.css 缺少 v0.9.0 类：${token}`);
+    }
+});
+
+test('v0.9.0 移动竖屏：消息操作常显、编辑输入 16px、模型选择器底部 sheet 与触控目标', () => {
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    const portraitBlock = lastMediaBlock('(max-width: 600px) and (orientation: portrait)');
+    // 消息操作行在触屏竖屏常显（不依赖 hover）
+    assert.ok(/\.stdsh-msg-actions\s*\{[^}]*opacity:\s*1/.test(portraitBlock), '竖屏消息操作行应常显 opacity:1');
+    assert.ok(/\.stdsh-msg-action\s*\{[^}]*width:\s*34px/.test(portraitBlock), '竖屏消息操作按钮触控目标≥34px');
+    // 内联编辑输入 ≥16px 防 iOS 聚焦缩放
+    assert.ok(/\.stdsh-msg-edit-input\s*\{[^}]*font-size:\s*16px/.test(portraitBlock), '编辑输入框字号≥16px');
+    assert.ok(/\.stdsh-msg-edit-actions\s+\.stdsh-btn\s*\{[^}]*min-height:\s*42px/.test(portraitBlock), '编辑保存/取消按钮≥42px');
+    // 模型选择器贴底 bottom-sheet
+    assert.ok(/\.stdsh-model-sheet\s*\{[^}]*bottom:\s*0/.test(portraitBlock), '模型 sheet 应贴底 bottom:0');
+    assert.ok(/\.stdsh-model-sheet\s*\{[^}]*width:\s*100%/.test(portraitBlock), '模型 sheet 竖屏宽度占满');
+    assert.ok(/\.stdsh-model-sheet\s*\{[^}]*border-radius:\s*18px\s*18px\s*0\s*0/.test(portraitBlock), '模型 sheet 顶部圆角');
+    assert.ok(portraitBlock.includes('stdsh-sheet-up'), '模型 sheet 应使用上滑动画');
+    assert.ok(/\.stdsh-model-option\s*\{[^}]*min-height:\s*48px/.test(portraitBlock), '模型选项触控目标≥48px');
+    assert.ok(/\.stdsh-model-input\s*\{[^}]*font-size:\s*16px/.test(portraitBlock), '模型参数输入≥16px');
+    assert.ok(/\.stdsh-model-actions\s+\.stdsh-btn\s*\{[^}]*min-height:\s*44px/.test(portraitBlock), '模型完成按钮≥44px');
+    assert.ok(portraitBlock.includes('safe-area-inset-bottom'), '模型 sheet 应适配底部安全区');
 });
