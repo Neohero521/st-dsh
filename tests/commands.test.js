@@ -1,7 +1,7 @@
 // tests/commands.test.js — 斜杠命令解析/补全/注册表
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCommand, matchCommands, commandArgHint, createCommandRegistry } from '../src/ui/commands.js';
+import { parseCommand, matchCommands, matchCommandParams, commandArgHint, createCommandRegistry } from '../src/ui/commands.js';
 
 test('parseCommand：名称/参数/别名', () => {
     assert.deepEqual(parseCommand('/help'), { name: 'help', rawName: 'help', args: '', argList: [] });
@@ -46,6 +46,7 @@ function makeDeps(overrides = {}) {
         setProviderCalls: [],
         regenerateCalls: 0,
         editCalls: 0,
+        compactCalls: 0,
         newSession() { this.newSessionCalls += 1; },
         abortCurrentAgent() { this.abortCalls += 1; },
         clearCurrentSession() { this.clearCalls += 1; },
@@ -67,6 +68,7 @@ function makeDeps(overrides = {}) {
         },
         regenerateLast() { this.regenerateCalls += 1; return { ok: true, message: '正在重新生成…' }; },
         editLastUser() { this.editCalls += 1; return { ok: true, message: '已进入编辑态。' }; },
+        compactCurrent() { this.compactCalls += 1; return { ok: true }; },
     };
     const ctx = {
         sessions: { get: () => ({ id: 's1', events: [{ type: 'x' }] }) },
@@ -214,4 +216,64 @@ test('v0.8.0 help 列出会话管理命令', () => {
     for (const name of ['/sessions', '/rename', '/pin', '/archive', '/fork', '/export', '/search']) {
         assert.match(text, new RegExp(name.replace('/', '\\/')));
     }
+});
+
+test('v0.10.0 matchCommandParams：参数阶段枚举候选（前缀过滤、尾空格、已完成参数）', () => {
+    const cmds = [
+        { name: 'model', aliases: ['模型'], params: [{ name: 'provider', values: ['demo', 'st'], labels: { demo: '离线', st: '真实' } }] },
+        { name: 'approve', params: [{ name: 'mode', values: ['on', 'off'] }] },
+        { name: 'export', params: [{ name: 'format', values: ['md', 'json'] }] },
+        { name: 'rename', params: [] }, // 自由文本，无枚举
+    ];
+    // 命令名阶段（无空格）返回 null
+    assert.equal(matchCommandParams('/mod', cmds), null);
+    // /model d → 第一个参数 token=d，前缀匹配 demo
+    const m1 = matchCommandParams('/model d', cmds);
+    assert.equal(m1.command.name, 'model');
+    assert.equal(m1.paramIndex, 0);
+    assert.equal(m1.token, 'd');
+    assert.deepEqual(m1.candidates.map(c => c.value), ['demo']);
+    assert.equal(m1.candidates[0].label, '离线');
+    // /model 尾空格 → 空 token，列出全部
+    const m2 = matchCommandParams('/model ', cmds);
+    assert.equal(m2.paramIndex, 0);
+    assert.equal(m2.token, '');
+    assert.deepEqual(m2.candidates.map(c => c.value), ['demo', 'st']);
+    // /approve o → on/off（两者都以 o 开头）；/approve of → off
+    assert.deepEqual(matchCommandParams('/approve o', cmds).candidates.map(c => c.value), ['on', 'off']);
+    assert.deepEqual(matchCommandParams('/approve of', cmds).candidates.map(c => c.value), ['off']);
+    // /export j → json
+    assert.deepEqual(matchCommandParams('/export j', cmds).candidates.map(c => c.value), ['json']);
+    // 已完整输入且唯一匹配时不弹层（避免打扰）
+    assert.equal(matchCommandParams('/model demo', cmds), null);
+    // 无 params 的自由文本命令返回 null
+    assert.equal(matchCommandParams('/rename 新标题', cmds), null);
+    // 超出参数个数（/model demo 尾空格进入第二参数）返回 null
+    assert.equal(matchCommandParams('/model demo ', cmds), null);
+    // 非斜杠文本返回 null
+    assert.equal(matchCommandParams('model d', cmds), null);
+});
+
+test('v0.10.0 /compact 委托 chatView.compactCurrent', () => {
+    const deps = makeDeps();
+    const reg = createCommandRegistry(deps);
+    const r = reg.execute('/compact');
+    assert.equal(r.handled, true);
+    assert.equal(deps.chatView.compactCalls, 1);
+    // 中文别名同样委托
+    reg.execute('/压缩');
+    assert.equal(deps.chatView.compactCalls, 2);
+});
+
+test('v0.10.0 命令注册表为枚举命令声明 params', () => {
+    const deps = makeDeps();
+    const reg = createCommandRegistry(deps);
+    const catalog = reg.list();
+    const byName = Object.fromEntries(catalog.map(c => [c.name, c]));
+    assert.ok(byName.model.params?.some(p => p.values.includes('demo') && p.values.includes('st')));
+    assert.ok(byName.approve.params?.some(p => p.values.includes('on') && p.values.includes('off')));
+    assert.ok(byName.export.params?.some(p => p.values.includes('md') && p.values.includes('json')));
+    assert.ok(byName.todo.params?.some(p => p.values.includes('clear')));
+    // /compact 不再是占位，而是委托视图
+    assert.equal(typeof byName.compact.run, 'function');
 });

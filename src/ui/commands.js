@@ -64,6 +64,61 @@ export function commandArgHint(query, commands) {
     return { command: cmd, usage: cmd.usage, entered: body.slice(space + 1) };
 }
 
+/**
+ * 参数阶段枚举补全：输入形如 "/model d"（正在输入第 1 个参数）时返回候选值。
+ * 与 commandArgHint（仅 usage 文本提示）互补：本函数给出可点选 / Tab 补全的枚举候选。
+ * 光标假定在输入末尾（composer 仅在 input 事件触发，不处理中间光标）。
+ * @param {string} query 输入框当前文本
+ * @param {Array<{name:string,aliases?:string[],params?:Array}>} commands
+ * @returns {{command:object, rawName:string, paramIndex:number, token:string, committedArgs:string[], candidates:Array<{value:string,label:string,description:string}>}|null}
+ */
+export function matchCommandParams(query, commands) {
+    const text = String(query ?? '');
+    if (!text.startsWith('/')) return null;
+    const body = text.slice(1);
+    const space = body.search(/\s/);
+    if (space === -1) return null; // 仍在命令名阶段，交给 matchCommands
+    const rawName = body.slice(0, space);
+    const name = rawName.toLowerCase();
+    const cmd = commands.find((c) => {
+        const names = [c.name, ...(c.aliases || [])].map((n) => String(n).toLowerCase());
+        return names.includes(name);
+    });
+    if (!cmd || !Array.isArray(cmd.params) || !cmd.params.length) return null;
+
+    const trailingSpace = /\s$/.test(body);
+    const tokens = body.slice(space + 1).split(/\s+/).filter(Boolean);
+    let paramIndex;
+    let token;
+    let committedArgs;
+    if (trailingSpace) {
+        // 尾空格：已输入参数均为已完成，当前参数为空 token
+        paramIndex = tokens.length;
+        token = '';
+        committedArgs = tokens;
+    } else {
+        if (!tokens.length) return null;
+        // 无尾空格：最后一个 token 是正在输入的参数
+        paramIndex = tokens.length - 1;
+        token = tokens[tokens.length - 1];
+        committedArgs = tokens.slice(0, -1);
+    }
+    const param = cmd.params[paramIndex];
+    if (!param) return null;
+    const prefix = token.toLowerCase();
+    const candidates = (param.values || [])
+        .filter((v) => String(v).toLowerCase().startsWith(prefix))
+        .map((v) => ({
+            value: String(v),
+            label: param.labels?.[v] || String(v),
+            description: param.description || '',
+        }));
+    if (!candidates.length) return null;
+    // 已完整输入且唯一匹配时不再弹层，避免打扰
+    if (candidates.length === 1 && candidates[0].value.toLowerCase() === token.toLowerCase()) return null;
+    return { command: cmd, rawName, paramIndex, token, committedArgs, candidates };
+}
+
 /** 把命令注册表展开成补全候选（name + 别名）。 */
 export function commandCatalog(registry) {
     return registry.list().map(c => ({
@@ -146,6 +201,12 @@ export function createCommandRegistry(deps) {
             aliases: ['任务', '清单'],
             description: '查看当前任务清单；/todo clear 清空',
             usage: '/todo [clear]',
+            params: [{
+                name: 'action',
+                values: ['clear'],
+                labels: { clear: '清空任务清单' },
+                description: '清单操作',
+            }],
             run: (args) => {
                 const session = ctx.sessions?.get?.(chatView.currentSessionId);
                 if (args[0] === 'clear') {
@@ -184,6 +245,12 @@ export function createCommandRegistry(deps) {
             aliases: ['审批', '权限'],
             description: '查看/切换低危工具自动批准（on/off）',
             usage: '/approve [on|off]',
+            params: [{
+                name: 'mode',
+                values: ['on', 'off'],
+                labels: { on: '自动批准低危工具', off: '中高危需手动审批' },
+                description: '低危工具自动批准开关',
+            }],
             run: (args) => {
                 const settings = getSettings();
                 if (args[0] === 'on' || args[0] === 'off') {
@@ -201,6 +268,12 @@ export function createCommandRegistry(deps) {
             aliases: ['模型'],
             description: '打开生成后端选择器；或直接切换 demo（离线）/ st（酒馆真实模型）',
             usage: '/model [demo|st]',
+            params: [{
+                name: 'provider',
+                values: ['demo', 'st'],
+                labels: { demo: '离线 Demo（内置演示工具）', st: '酒馆真实模型（generateRaw）' },
+                description: '生成后端',
+            }],
             run: (args) => {
                 if (args[0] === 'demo' || args[0] === 'st') {
                     return callView('setProvider', args[0]);
@@ -235,14 +308,9 @@ export function createCommandRegistry(deps) {
         {
             name: 'compact',
             aliases: ['压缩'],
-            description: '查看当前会话规模（上下文压缩将在后续版本提供）',
+            description: '压缩当前会话历史为摘要（保留最近消息，旧事件摘要注入模型上下文）',
             usage: '/compact',
-            run: () => {
-                const session = ctx.sessions?.get?.(chatView.currentSessionId);
-                const count = session?.events?.length || 0;
-                appendSystem(`当前会话共 ${count} 条事件。会话压缩（长上下文摘要/fork）将在后续版本提供。`, 'info');
-                return { handled: true };
-            },
+            run: () => callView('compactCurrent'),
         },
         {
             name: 'sessions',
@@ -309,6 +377,12 @@ export function createCommandRegistry(deps) {
             aliases: ['导出'],
             description: '导出当前会话为 Markdown（默认）或 JSON 文件',
             usage: '/export [md|json]',
+            params: [{
+                name: 'format',
+                values: ['md', 'json'],
+                labels: { md: 'Markdown', json: 'JSON' },
+                description: '导出格式',
+            }],
             run: (args) => callView('exportCurrent', (args[0] || 'md').toLowerCase()),
         },
     ];

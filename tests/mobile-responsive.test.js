@@ -170,7 +170,7 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.9.0'",
+        "VERSION = '0.10.0'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
@@ -306,4 +306,70 @@ test('v0.9.0 移动竖屏：消息操作常显、编辑输入 16px、模型选�
     assert.ok(/\.stdsh-model-input\s*\{[^}]*font-size:\s*16px/.test(portraitBlock), '模型参数输入≥16px');
     assert.ok(/\.stdsh-model-actions\s+\.stdsh-btn\s*\{[^}]*min-height:\s*44px/.test(portraitBlock), '模型完成按钮≥44px');
     assert.ok(portraitBlock.includes('safe-area-inset-bottom'), '模型 sheet 应适配底部安全区');
+});
+
+test('v0.10.0 /compact 真实摘要：后端压缩内核 + chat.js 委托与卡片', () => {
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    for (const token of [
+        'compactCurrent', 'compactSession', 'buildCompactionNode',
+        'stdsh-msg-compaction', 'stdsh-compaction-head', 'stdsh-compaction-body',
+    ]) {
+        assert.ok(chat.includes(token), `chat.js 缺少 /compact 标记：${token}`);
+    }
+    const session = fs.readFileSync(path.join(repoRoot, 'src', 'dsh', 'session.js'), 'utf8');
+    for (const token of ['planCompaction', 'appendCompaction', 'COMPACTION_SUMMARY', 'coveredSeq']) {
+        assert.ok(session.includes(token), `session.js 缺少压缩方法：${token}`);
+    }
+    assert.ok(fs.existsSync(path.join(repoRoot, 'src', 'dsh', 'compact.js')), '应存在 src/dsh/compact.js');
+    const commands = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'commands.js'), 'utf8');
+    assert.ok(commands.includes("name: 'compact'"), 'commands.js 应注册 /compact');
+    assert.ok(commands.includes("callView('compactCurrent')"), '/compact 应委托视图 compactCurrent');
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    for (const token of ['.stdsh-msg-compaction', '.stdsh-compaction-head', '.stdsh-compaction-body']) {
+        assert.ok(css.includes(token), `style.css 缺少压缩卡片类：${token}`);
+    }
+});
+
+test('v0.10.0 @ 引用：mentions 模块 + chat.js 弹层/注入 + 移动竖屏触控', () => {
+    assert.ok(fs.existsSync(path.join(repoRoot, 'src', 'ui', 'mentions.js')), '应存在 src/ui/mentions.js');
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    for (const token of [
+        'stdsh-mention-popup', 'showMentionPopup', 'hideMentionPopup', 'moveMentionSelection',
+        'applyMentionSelection', 'ensureMentionSources', 'detectMentionToken',
+        'resolveMentions', 'buildMentionInjection', 'mentionBlocks', 'stdsh-chat-mention',
+    ]) {
+        assert.ok(chat.includes(token), `chat.js 缺少 @引用标记：${token}`);
+    }
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    for (const token of ['.stdsh-mention-popup', '.stdsh-mention-item', '.stdsh-mention-group', '.stdsh-mention-name']) {
+        assert.ok(css.includes(token), `style.css 缺少 @弹层类：${token}`);
+    }
+    const portraitBlock = lastMediaBlock('(max-width: 600px) and (orientation: portrait)');
+    assert.ok(/\.stdsh-mention-item\s*\{[^}]*min-height:\s*44px/.test(portraitBlock), '竖屏 @候选项触控目标≥44px');
+    assert.ok(/\.stdsh-mention-popup\s*\{[^}]*max-height:\s*46dvh/.test(portraitBlock), '竖屏 @弹层应限高可滚');
+});
+
+test('v0.10.0 命令历史 + 参数枚举：input-history 模块、commands 纯函数与 chat.js 键位', () => {
+    assert.ok(fs.existsSync(path.join(repoRoot, 'src', 'ui', 'input-history.js')), '应存在 src/ui/input-history.js');
+    const commands = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'commands.js'), 'utf8');
+    assert.ok(commands.includes('matchCommandParams'), 'commands.js 应导出 matchCommandParams');
+    assert.ok(commands.includes('params:'), '命令应声明 params 枚举');
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    for (const token of [
+        'createInputHistory', 'inputHistory', 'handleHistoryKey', 'suppressHistoryEdit',
+        'matchCommandParams', '__param', 'stdsh-cmd-param-tag', 'ArrowUp', 'ArrowDown',
+    ]) {
+        assert.ok(chat.includes(token), `chat.js 缺少历史/参数标记：${token}`);
+    }
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    assert.ok(css.includes('.stdsh-cmd-param-tag'), 'style.css 应有参数候选标签样式');
+    const portraitBlock = lastMediaBlock('(max-width: 600px) and (orientation: portrait)');
+    assert.ok(/\.stdsh-cmd-item\s*\{[^}]*min-height:\s*44px/.test(portraitBlock), '竖屏命令/参数项触控目标≥44px');
+});
+
+test('v0.10.0 st 流式适配器：completeStream 平滑分片且保留 complete 回退', () => {
+    const planner = fs.readFileSync(path.join(repoRoot, 'src', 'planner.js'), 'utf8');
+    assert.ok(planner.includes('completeStream'), 'st 适配器应实现 completeStream');
+    assert.ok(planner.includes('streamChunkSize'), '应支持分片大小配置');
+    assert.ok(planner.includes('yield { delta: piece, text: accumulated }'), '应 yield {delta,text} 帧');
 });

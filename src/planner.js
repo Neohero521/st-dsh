@@ -143,13 +143,44 @@ export function createStPlanner({ maxTokens = 4096, extraSystemPrompt = '' } = {
 /**
  * 酒馆 generateRaw 适配器（ctx.llm 命名适配器 'st'）。
  * complete 入参由 AgentLoop 组装：{ messages, tools, signal, maxTokens }。
+ *
+ * 流式说明（v0.10.0）：ST 1.19 的 generateRaw/generateRawData 走 quiet 非流式请求
+ * （openai 用 sendOpenAIRequest('quiet')、其余 fetch().json()），签名不暴露 onStream，
+ * 因此这里在拿到完整响应后按小块平滑 yield，驱动 UI 打字机；工具调用响应（无 content）
+ * 直接 return，不产生文本帧。若未来宿主给 generateRaw 增加 onStream，可在此无缝替换为真网络流。
  */
-export function createStLlmAdapter({ maxTokens = 4096, extraSystemPrompt = '' } = {}) {
+export function createStLlmAdapter({ maxTokens = 4096, extraSystemPrompt = '', streamChunkSize = 3, streamDelay = 12 } = {}) {
     const plan = createStPlanner({ maxTokens, extraSystemPrompt });
+    const chunkSize = Math.max(1, Number(streamChunkSize) || 3);
+    const delay = Math.max(0, Number(streamDelay) || 0);
     return {
         name: 'st',
         async complete(request = {}) {
             return await plan(request.messages || [], request.tools || [], request.signal);
+        },
+        /**
+         * 流式：先一次性取得最终响应，再把 content 按 chunkSize 字符切片 yield { delta, text }。
+         * 工具调用响应（toolCalls 非空、content 为空）不切片，直接 return 最终响应。
+         */
+        async *completeStream(request = {}) {
+            const response = await plan(request.messages || [], request.tools || [], request.signal);
+            const content = String(response.content || '');
+            if (content) {
+                let accumulated = '';
+                for (let i = 0; i < content.length; i += chunkSize) {
+                    if (request.signal?.aborted) {
+                        const err = new Error('Aborted');
+                        err.name = 'AbortError';
+                        err.code = 'ABORTED';
+                        throw err;
+                    }
+                    const piece = content.slice(i, i + chunkSize);
+                    accumulated += piece;
+                    yield { delta: piece, text: accumulated };
+                    if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+                }
+            }
+            return response;
         },
     };
 }

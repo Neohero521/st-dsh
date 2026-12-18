@@ -20,6 +20,8 @@ export const DEFAULT_SETTINGS = {
     autoBoot: false,        // 预留：酒馆启动后自动运行任务
     autoApproveLow: true,   // 低危工具（risk=low，如 echo）自动放行；中高危弹审批卡片
     persistSessions: true,  // 会话持久化到 localStorage（刷新后可在会话列表恢复）
+    compactKeepRecent: 6,   // /compact 保留最近 N 条 USER/ASSISTANT 消息，更早的事件进入摘要
+    stStreamDelay: 12,      // st 适配器拿到完整 generateRaw 后平滑分片的间隔 ms（0=一次性吐出）
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

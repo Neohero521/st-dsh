@@ -95,12 +95,68 @@ export class Session {
     }
 
     /**
+     * 计算可压缩的旧 surface 事件窗口（不修改日志）。
+     * 保留最近 keepRecent 条 USER/ASSISTANT 消息（及其间的工具结果）；窗口之前的事件可被摘要覆盖。
+     * 已被上一条 compaction/summary 覆盖的事件不再纳入。
+     * @param {{keepRecent?:number}} [opts]
+     * @returns {{throughSeq:number, oldEvents:Array, recentEvents:Array, compressedCount:number}|null}
+     */
+    planCompaction({ keepRecent = 6 } = {}) {
+        const lastCompact = [...this.events].reverse()
+            .find(e => e.type === SESSION_EVENTS.COMPACTION_SUMMARY);
+        const coveredSeq = lastCompact?.data?.throughSeq || 0;
+        const eligible = this.events.filter(e =>
+            e.seq > coveredSeq && SURFACE_TYPES.has(e.type));
+        const msgPositions = [];
+        eligible.forEach((e, i) => {
+            if (e.type === SESSION_EVENTS.USER_MESSAGE || e.type === SESSION_EVENTS.ASSISTANT_MESSAGE) {
+                msgPositions.push(i);
+            }
+        });
+        const keep = Math.max(0, Number(keepRecent) || 6);
+        const keepStart = msgPositions.length > keep
+            ? msgPositions[msgPositions.length - keep]
+            : 0;
+        const oldEvents = eligible.slice(0, keepStart);
+        if (!oldEvents.length) return null;
+        return {
+            throughSeq: oldEvents[oldEvents.length - 1].seq,
+            oldEvents,
+            recentEvents: eligible.slice(keepStart),
+            compressedCount: oldEvents.length,
+        };
+    }
+
+    /** 追加一条压缩摘要事件（追加式日志，不物理删除旧事件，保留审计/导出）。 */
+    appendCompaction({ throughSeq, summary, compressedCount = 0, model = '', keepRecent = 6 } = {}) {
+        return this.append(SESSION_EVENTS.COMPACTION_SUMMARY, {
+            throughSeq: Number(throughSeq) || 0,
+            summary: String(summary || ''),
+            compressedCount: Number(compressedCount) || 0,
+            model: String(model || ''),
+            keepRecent: Number(keepRecent) || 6,
+        });
+    }
+
+    /**
      * 从日志投影模型历史。
      * 支持 system/user/assistant/tool 四种角色；assistant 可带 toolCalls。
+     * 存在 compaction/summary 时：摘要作为 system 消息置于最前，seq<=throughSeq 的旧事件跳过（已被摘要覆盖）。
      */
     deriveMessages() {
+        const lastCompact = [...this.events].reverse()
+            .find(e => e.type === SESSION_EVENTS.COMPACTION_SUMMARY);
+        const coveredSeq = lastCompact?.data?.throughSeq || 0;
         const messages = [];
+        if (lastCompact && String(lastCompact.data?.summary || '').trim()) {
+            messages.push({
+                role: 'system',
+                content: `【历史对话摘要（/compact 自动生成）】\n${String(lastCompact.data.summary)}`,
+            });
+        }
         for (const event of this.events) {
+            if (event.type === SESSION_EVENTS.COMPACTION_SUMMARY) continue;
+            if (lastCompact && event.seq <= coveredSeq) continue;
             const d = event.data || {};
             switch (event.type) {
                 case SESSION_EVENTS.SYSTEM_MESSAGE:

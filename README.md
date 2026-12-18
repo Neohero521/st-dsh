@@ -1,6 +1,6 @@
 # ST DSH · 酒馆内的 dsh
 
-SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.9.0**：在既有内核（Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝、工具审批、会话持久化）之上，持续打磨**酒馆内 dsh 风格对话工作台**——v0.9.0 补齐**对话工作台消息级操作与生成后端选择**：用户消息内联编辑重发（截断旧 user 及其后事件后以新文本重跑）、助手消息重新生成（保留触发它的 user、删除其后 assistant/tool 后不重复追加 user 重放）、单条消息删除（追加式日志语义、不回退 seq 不复用 id）、composer 生成后端胶囊 + 模型选择底部 sheet（st/demo 即时切换并注册适配器、maxTokens 与 demo 流式速度参数、尝试读取酒馆当前模型名）、命令参数 usage 提示行与 `/regenerate /edit` 命令，移动端竖屏消息操作常显、内联编辑卡与模型 sheet 全量触控适配；v0.8.0 补齐**多会话管理体系**：dsh 风格会话抽屉（搜索、置顶/最近/归档分组、行内重命名/置顶/归档/分叉/导出/删除）、重命名模态（IME 组合态 + Enter/Esc）、会话分叉（深拷贝事件到新会话）、Markdown/JSON 导出下载、标题/预览/事件内容深度搜索、置顶优先排序与空会话过滤，配套 `/sessions /search /rename /pin /unpin /archive /unarchive /fork /export` 命令；v0.7.0 前端高保真复刻官方 dsh web 观感：deepseek 蓝 + neutral-bluish 深色设计令牌、助手全宽安全 Markdown 排版（代码块/标题/列表/引用/链接）与一键复制、dsh 风格 Hero 空状态（示例快捷指令）、卡片式 Composer（自适应输入 + 圆形发送/停止键 + 快捷工具钮）、菜单表面化的工具卡/Todo/命令浮层，并强化移动端竖屏（贴底、安全区、16px 输入防缩放、42px 触控目标）；v0.7.1 修复 Composer 初始 placeholder 裁切、竖屏 96dvh、桌面舒适高度与线性 SVG 工具钮；此前已具备消息流 / 输入发送 / 中止 / 工具调用卡片 / 审批卡片 / localStorage 持久化恢复、**dsh 风格 Todo 任务清单**（`todo_write` 整体快照 + 实时面板 + 勾选/进度）、**斜杠命令系统**（中英文别名 + 输入补全）、**开箱内置工具**（`calculator` 安全求值、`datetime`）与**流式打字机**（`agent/assistant-stream` 瞬态帧 + 临时气泡光标，最终消息持久落盘），零服务端改动；移动端竖屏 bottom-sheet 全量适配。
+SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.10.0**：在既有内核（Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝、工具审批、会话持久化）之上，持续打磨**酒馆内 dsh 风格对话工作台**——v0.10.0 一次性补齐四项「继续抄 dsh」能力：①st 适配器新增 `completeStream`，拿到完整 `generateRaw` 响应后按小块平滑 yield `{delta,text}` 驱动打字机（纯扩展路线下 ST 1.19 的 quiet `generateRaw` 非流式，此为适配器层平滑流，已预留宿主真 `onStream` 前向兼容）；②`/compact` 真实摘要压缩——追加 `compaction/summary` 事件（`throughSeq` 标记覆盖边界，不物理删旧事件），`deriveMessages()` 投影时跳过旧 surface 事件并把摘要作为 system 消息注入，st 走 LLM 摘要、demo/失败回退离线启发式，消息流渲染可展开的压缩卡片；③作曲家 `@` 引用角色卡/世界书——独立分组弹层（角色卡 + 世界书名）、异步 `loadWorldInfo` 取条目、发送时把引用资料块作为 system 事件注入本轮上下文；④输入框 `↑/↓` 命令历史回溯（localStorage 持久化、越过最新恢复草稿、IME/修饰键/光标末尾/生成中保护）与命令参数枚举补全（`/model d`→demo/st、`/approve o`→on/off，可点选/Tab 替换当前参数 token）；v0.9.0 补齐**对话工作台消息级操作与生成后端选择**：用户消息内联编辑重发（截断旧 user 及其后事件后以新文本重跑）、助手消息重新生成（保留触发它的 user、删除其后 assistant/tool 后不重复追加 user 重放）、单条消息删除（追加式日志语义、不回退 seq 不复用 id）、composer 生成后端胶囊 + 模型选择底部 sheet（st/demo 即时切换并注册适配器、maxTokens 与 demo 流式速度参数、尝试读取酒馆当前模型名）、命令参数 usage 提示行与 `/regenerate /edit` 命令，移动端竖屏消息操作常显、内联编辑卡与模型 sheet 全量触控适配；v0.8.0 补齐**多会话管理体系**：dsh 风格会话抽屉（搜索、置顶/最近/归档分组、行内重命名/置顶/归档/分叉/导出/删除）、重命名模态（IME 组合态 + Enter/Esc）、会话分叉（深拷贝事件到新会话）、Markdown/JSON 导出下载、标题/预览/事件内容深度搜索、置顶优先排序与空会话过滤，配套 `/sessions /search /rename /pin /unpin /archive /unarchive /fork /export` 命令；v0.7.0 前端高保真复刻官方 dsh web 观感：deepseek 蓝 + neutral-bluish 深色设计令牌、助手全宽安全 Markdown 排版（代码块/标题/列表/引用/链接）与一键复制、dsh 风格 Hero 空状态（示例快捷指令）、卡片式 Composer（自适应输入 + 圆形发送/停止键 + 快捷工具钮）、菜单表面化的工具卡/Todo/命令浮层，并强化移动端竖屏（贴底、安全区、16px 输入防缩放、42px 触控目标）；v0.7.1 修复 Composer 初始 placeholder 裁切、竖屏 96dvh、桌面舒适高度与线性 SVG 工具钮；此前已具备消息流 / 输入发送 / 中止 / 工具调用卡片 / 审批卡片 / localStorage 持久化恢复、**dsh 风格 Todo 任务清单**（`todo_write` 整体快照 + 实时面板 + 勾选/进度）、**斜杠命令系统**（中英文别名 + 输入补全）、**开箱内置工具**（`calculator` 安全求值、`datetime`）与**流式打字机**（`agent/assistant-stream` 瞬态帧 + 临时气泡光标，最终消息持久落盘），零服务端改动；移动端竖屏 bottom-sheet 全量适配。
 
 > 架构、命名与事件语义参考 deepseek-ai/deepseek-harness（MIT License, Copyright (c) 2026 DeepSeek）。本扩展是面向浏览器运行时的**语义级精简移植**，不是 dsh TypeScript + Cordis + Node monorepo 的逐文件复制；对应关系见 [NOTICE.md](./NOTICE.md)。
 
@@ -17,7 +17,9 @@ SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com
 - **工具审批服务**（`src/dsh/approval.js`）：`ctx.approval.request()` 发起审批，决策 `allowed-once / allowed-always / rejected / cancelled / unavailable`；作为插件接入 `tools/pre-execute` waterfall，拒绝时工具管线返回 `TOOL_DENIED`。低危工具在 `autoApproveLow` 下自动放行，中高危弹审批卡片，`allowed-always` 记忆本会话内的工具，无 UI 时按 `defaultDenyHigh` 安全兜底。
 - **会话持久化**（`src/dsh/persistence.js`）：`PersistenceService` 订阅 `session/event` 防抖落盘到 localStorage（`st-dsh:session:<id>` + `st-dsh:index` 索引），`listStored / loadSession / deleteSession / restoreAll / clearAll`；`Session.fromStored()` 回填事件与 seq 且不重复广播，刷新后可在会话列表恢复历史对话。
 - **Todo 任务清单**（`src/dsh/todo.js` + `src/tools/todo.js`）：对齐 dsh `todo/write` 语义——条目极简（`content` + `status: pending/in_progress/completed`，无 id/priority），每次 `todo_write` 传入完整列表整体替换（last-write-wins）；`todo/write` 是 log-only UI 事件，不进模型历史但随会话持久化，刷新后由最后一条快照回放。`TodoService` 提供 `write/current/setStatus/clear`，UI 面板实时渲染进度条、状态徽标与可点击勾选。
-- **斜杠命令系统**（`src/ui/commands.js`）：`parseCommand/matchCommands/commandArgHint` 纯函数 + 可注入副作用的命令注册表；内置 `/help /new /clear /todo /tools /approve /model /regenerate /edit /abort /compact` 及 v0.8.0 会话管理命令，支持中英文别名（如 `/任务`、`/模型`、`/审批`、`/重新生成`），composer 输入 `/` 弹出命令名补全浮层（方向键/Tab/Enter/Esc），进入参数阶段（如 `/model `）显示 usage 提示行，命令在发送给 LLM 前拦截执行。
+- **斜杠命令系统**（`src/ui/commands.js`）：`parseCommand/matchCommands/matchCommandParams/commandArgHint` 纯函数 + 可注入副作用的命令注册表；内置 `/help /new /clear /todo /tools /approve /model /regenerate /edit /abort /compact` 及 v0.8.0 会话管理命令，支持中英文别名（如 `/任务`、`/模型`、`/审批`、`/重新生成`），composer 输入 `/` 弹出命令名补全浮层（方向键/Tab/Enter/Esc），进入参数阶段（如 `/model `）优先弹出**枚举候选**（`/model d`→demo/st、`/approve o`→on/off、`/export`→md/json、`/todo clear`）可点选/Tab 替换，无枚举时退回 usage 提示行；命令在发送给 LLM 前拦截执行。
+- **输入历史与 @ 引用**（`src/ui/input-history.js`、`src/ui/mentions.js`）：输入框 `↑/↓` 回溯已发送文本（localStorage 持久化、连续重复去重、越过最新恢复草稿、手动编辑即退出浏览、IME/修饰键/光标末尾/生成中保护）；`@` 触发角色卡/世界书分组弹层（角色卡 + `getWorldInfoNames` 书名，选中世界书时异步 `loadWorldInfo` 取条目），插入 `@[名称]` / `@[世界书:书名]` 标记，发送前解析并把资料块作为 system 事件注入本轮上下文。
+- **上下文压缩**（`src/dsh/compact.js` + `session.js`）：`/compact` 选窗口（保留最近 N 条 USER/ASSISTANT，默认 6）→ st 走 `llm.complete` 生成中文结构化摘要、demo/失败回退启发式抽取 → 追加 `compaction/summary` 事件（`throughSeq` 覆盖边界，旧事件保留在日志可审计/导出）；`deriveMessages()` 投影时把摘要作为 system 消息置于最前并跳过 `throughSeq` 及之前的 surface 事件，UI 渲染可展开的压缩卡片。
 - **开箱内置工具**（`src/tools/builtin.js`）：`calculator`（tokenizer + 递归下降安全求值，无 eval，支持四则/幂/括号/函数/常量）与 `datetime`（IANA 时区时间），均为低风险自动放行；连同 `echo`、`todo_write` 构成离线 Demo 可完整驱动的工具集。
 - **对话工作台**（`src/ui/chat.js` + `src/ui/chat-model.js` + `src/ui/markdown.js`）：面板「对话 / 事件日志」双 tab。对话页含会话栏（会话抽屉入口 + 当前会话标题点击重命名 + 新建）、**多会话抽屉**（搜索 / 置顶·最近·归档分组 / 行操作：重命名·置顶·归档·分叉·导出·删除 / 重命名模态）、消息流（用户蓝色气泡 / 助手全宽 Markdown + 复制 / 工具调用折叠卡片 / 审批卡片 / Todo 面板 / 系统提示）、**消息级操作**（用户消息复制·编辑重发·删除，助手消息复制·重新生成·删除；桌面 hover 显现、移动竖屏常显，编辑态内联 textarea 支持 IME/Enter 保存/Esc 取消）、**生成后端选择器**（composer 胶囊 + 底部 sheet：st/demo 即时切换、maxTokens/流式速度参数、当前酒馆模型名只读展示）、dsh 风格 Hero 空状态与示例快捷指令、底部卡片式自适应输入框（Enter 发送、Shift+Enter 换行、中文输入法组合态不误发、`/` 命令补全与参数提示、圆形发送/停止键）；事件日志页保留 turn/step 自检流。
 - **酒馆集成**：扩展设置卡片（`#extensions_settings`）、悬浮球、双 tab 面板；桌面端右下角悬浮球，移动端竖屏左下角悬浮球 + 贴底 bottom-sheet 面板、遮罩点击关闭、背景滚动锁、安全区与 ≥40px 触摸目标适配，对话消息流独立滚动、输入区固定底部。
@@ -75,7 +77,7 @@ git clone https://github.com/Neohero521/st-dsh.git \
 | `/regenerate` | `/重新生成` `/重发` | 基于上一条用户消息重新生成最后一条助手回复 |
 | `/edit` | `/编辑消息` `/修改消息` | 内联编辑最后一条用户消息并重新发送 |
 | `/abort` | `/中止` `/停止` | 中止当前 turn |
-| `/compact` | `/压缩` | 查看会话规模（长上下文压缩在 v0.6 提供） |
+| `/compact` | `/压缩` | 压缩当前会话历史为摘要（保留最近消息，旧事件摘要注入上下文，可展开卡片查看） |
 
 命令在前端直接执行，不会发送给模型；未注册的 `/xxx` 会提示 `/help`。
 
@@ -118,8 +120,10 @@ st-dsh/
 │   ├── ui/
 │   │   ├── chat.js            # 对话工作台：消息流/Markdown/复制/消息操作(编辑·重生成·删除)/模型选择器/Hero/卡片输入/审批/Todo/命令/会话抽屉
 │   │   ├── markdown.js        # 安全轻量 Markdown：转义优先 + 代码块/标题/列表/引用/安全链接
-│   │   ├── commands.js        # 斜杠命令：parse/match/commandArgHint/注册表（中英文别名 + 副作用注入）
-│   │   └── chat-model.js      # 无 DOM 视图模型：事件归约(含 seq)/转义/轻量格式化/标题/Todo 回放
+│   │   ├── commands.js        # 斜杠命令：parse/match/matchCommandParams/commandArgHint/注册表（别名 + 参数枚举 + 副作用注入）
+│   │   ├── mentions.js        # @ 引用：角色卡/世界书归一化/过滤/光标 token/标记解析/序列化/异步 resolve
+│   │   ├── input-history.js   # 输入历史状态机：↑↓ 回溯/草稿恢复/去重/持久化降级
+│   │   └── chat-model.js      # 无 DOM 视图模型：事件归约(含 seq/compaction)/转义/轻量格式化/标题/Todo 回放
 │   ├── dsh/                   # —— dsh 内核浏览器 ESM 移植 ——
 │   │   ├── index.js           # mountDsh：按依赖顺序装配核心服务
 │   │   ├── context.js         # Cordis 风格 Context：plugin/service/事件/effect
@@ -130,6 +134,7 @@ st-dsh/
 │   │   ├── todo.js            # TodoService：todo/write 整体快照、回放、setStatus/clear
 │   │   ├── persistence.js     # 会话持久化（localStorage/内存 + 索引/重命名/置顶/归档/分叉/搜索）
 │   │   ├── session-export.js  # 会话导出 Markdown/JSON 纯函数 + 安全文件名
+│   │   ├── compact.js         # /compact 压缩：窗口选择/启发式摘要/LLM 摘要编排
 │   │   ├── system-prompt.js   # 提示段注册与 assemble
 │   │   ├── llm.js             # ctx.llm 适配器接缝
 │   │   ├── agents.js          # AgentRegistry + AgentHandle
@@ -142,6 +147,9 @@ st-dsh/
     ├── dsh-context.test.js    # 容器：服务/五种事件/插件生命周期
     ├── dsh-session.test.js    # 日志 seq/广播/deriveMessages/仓库
     ├── dsh-session-mutation.test.js # v0.9.0 单条删除/截断重放/定位触发 user（seq 不回退）
+    ├── dsh-compact.test.js    # v0.10.0 压缩窗口/摘要/append 事件/deriveMessages 过滤/LLM 回退
+    ├── mentions.test.js       # v0.10.0 @ 引用归一化/过滤/token/标记/序列化/异步 resolve
+    ├── input-history.test.js  # v0.10.0 输入历史状态机/去重/持久化降级
     ├── dsh-tools.test.js      # 注册/成功/未知/拒绝/守卫/参数/中止
     ├── dsh-approval.test.js   # 自动放行/记忆/拒绝/取消/无 UI 兜底
     ├── dsh-todo.test.js       # Todo 规范化/整体替换/事件/回放/持久化
@@ -166,7 +174,7 @@ st-dsh/
 npm test
 ```
 
-当前 **149 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、对话工作台发送/Markdown/复制/Hero/审批/Todo/命令/会话抽屉（搜索/重命名/置顶/归档/分叉/导出）/消息操作（编辑重发/重新生成/单条删除）/模型选择器（st·demo 切换与参数）/会话恢复、离线自检、真实生成、中止与移动端竖屏布局。
+当前 **196 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、对话工作台发送/Markdown/复制/Hero/审批/Todo/命令（`/` 补全 + 参数枚举 + `↑/↓` 历史）/`@` 引用/`/compact` 压缩卡片/会话抽屉（搜索/重命名/置顶/归档/分叉/导出）/消息操作（编辑重发/重新生成/单条删除）/模型选择器（st·demo 切换与参数）/会话恢复、离线自检、真实生成、中止与移动端竖屏布局。
 
 ## 路线图
 
@@ -181,9 +189,11 @@ npm test
 - [x] v0.7.0：前端高保真复刻官方 dsh web——deepseek 蓝/neutral-bluish 设计令牌、助手全宽安全 Markdown + 复制、Hero 空状态示例 chips、卡片式 Composer（圆形发送/停止键 + 快捷工具钮）、工具卡/Todo/命令浮层菜单表面化、移动竖屏 100dvh/安全区/42px 触控精修；
 - [x] v0.8.0：多会话管理体系——dsh 风格会话抽屉（搜索/置顶·最近·归档分组/行操作）、重命名模态、分叉、Markdown/JSON 导出、深度搜索、置顶排序与空会话过滤，配套 9 个会话命令；
 - [x] v0.9.0：对话工作台消息级操作（用户编辑重发/助手重新生成/单条删除，Session 截断与 seq 不回退）、生成后端选择器（st/demo 即时切换 + maxTokens/流式速度 + 移动底部 sheet）、命令参数 usage 提示与 `/regenerate /edit`，移动竖屏消息操作常显与编辑卡适配；
-- [ ] 真实 `generateRaw` 流式对接（ST 流式回调）与 `agent/assistant-stream` 透传；
-- [ ] 会话历史压缩（`/compact` 真实摘要）、fork 与酒馆聊天楼层双向同步；
-- [ ] `@` 引用角色/世界书/文件，命令面板增强（参数补全/历史）；
+- [x] v0.10.0：st 适配器 `completeStream` 平滑分片流式（宿主真网络 token 流待 ST 暴露 `onStream` 后无缝替换）；
+- [x] v0.10.0：`/compact` 真实摘要压缩（追加式 `compaction/summary` + `deriveMessages` 投影过滤 + LLM/启发式双路 + 可展开卡片）；
+- [x] v0.10.0：`@` 引用角色卡/世界书（分组弹层 + 异步条目 + system 注入）、命令参数枚举补全与 `↑/↓` 输入历史；
+- [ ] 真实 `generateRaw` 网络逐 token 流（依赖 ST 宿主流式回调，当前为适配器层打字机）；
+- [ ] fork 与酒馆聊天楼层双向同步；`@` 引用文件/STscript 与世界书条目级选择；
 - [ ] 酒馆原生工具：STscript 斜杠命令、世界书、角色卡、正则、MVU 变量；
 - [ ] 移动端魔法棒（魔杖菜单）入口；
 - [ ] 第三方工具模块的插件化加载与热重载；
@@ -191,6 +201,7 @@ npm test
 
 ## 更新日志
 
+- **v0.10.0**：四项「继续抄 dsh」能力——真实流式体感、`/compact` 摘要、`@` 引用、命令历史与参数枚举。①**st 流式适配器**：`planner.js` 的 `createStLlmAdapter` 新增 `completeStream` async generator，先 `await plan()` 取得完整 `{content,toolCalls}`，再按 `streamChunkSize`（默认 3 字符）+ `stStreamDelay`（默认 12ms）平滑 yield `{delta,text}`，工具调用响应直接 return 不切片；`llm.js`/`agent-loop.js` 既有流式接缝无需改动，UI 打字机自动生效。诚实说明：ST 1.19 的 `generateRaw`/`generateRawData` quiet 路径走非流式 `sendOpenAIRequest('quiet')`/`fetch().json()`，签名不暴露 `onStream`，纯扩展路线无法获得真网络 token 流，本版为适配器层平滑打字机，已在调用处预留前向兼容，待宿主暴露流式回调即可无缝替换。②**`/compact` 真实摘要**：`events.js` 新增 `compaction/summary`；`session.js` 新增 `planCompaction({keepRecent})`（保留最近 N 条 USER/ASSISTANT 及其工具结果，排除已被上次摘要覆盖的事件）、`appendCompaction()`（追加式不删旧事件），`deriveMessages()` 找到最后一条压缩事件后把摘要作为 system 消息置于最前并跳过 `seq<=throughSeq` 的旧 surface 事件；新增 `src/dsh/compact.js`（`serializeEventsForSummary/heuristicSummary/buildCompactMessages/compactSession`，st 走 `llm.complete`、demo 与 LLM 失败回退启发式，不经过 agent-loop 不污染对话流）；`chat-model.js` 投影 `kind:'compaction'` 卡片，`chat.js` 新增 `compactCurrent()`（busy 守卫、落盘、重渲染、系统反馈）与可展开摘要卡片 `buildCompactionNode`，`/compact` 由占位改为 `callView('compactCurrent')`。③**`@` 引用角色卡/世界书**：新增 `src/ui/mentions.js`（`normalizeCharacterSources/normalizeWorldBookSources/combineMentionSources/filterMentionSources/detectMentionToken/mentionMarkerFor/insertMentionToken/parseMentionMarkers/serializeCharacterSource/normalizeWorldEntries/serializeWorldBookSource/buildMentionInjection/loadMentionSources/resolveMentions`）；`chat.js` 新增独立 `#stdsh-mention-popup`（与 `/` 命令弹层分离）、`@` 工具钮、光标前 `@token` 检测、方向键/Tab/Enter/点击选择、插入 `@[名称]`/`@[世界书:书名]`；`send` 普通消息先 `await resolveMentions`（世界书异步 `loadWorldInfo` 取 entries，单本失败不阻断），`runUserTurn` 在 agent.run 前把引用块作为 `SYSTEM_MESSAGE`（`kind:'mention'`）注入，重生成不重复注入。④**命令历史 + 参数枚举**：新增 `src/ui/input-history.js` 纯函数状态机（`push/recall(noteEdit/reset/clear`，连续重复去重、max=50、localStorage 持久化 try/catch 降级、越过最新恢复进入前草稿）；`chat.js` 发送成功（含 `/` 命令）后 push，`ArrowUp/Down` 在命令/@弹层均关闭、光标在末尾、无 shift/ctrl/alt/meta、非 IME、非 busy 时回溯，程序化设值用 `suppressHistoryEdit` 避免误退出浏览；`commands.js` 新增 `matchCommandParams(query,commands)`（解析 `/name a b` 定位当前参数 token、尾空格/前缀过滤、返回候选与 `committedArgs`），`model/approve/export/todo` 声明 `params` 枚举与中文 label，`showCommandPopup` 在命令名候选为空时优先渲染参数候选（`data-kind=__param`），`applyCommandSelection` 保留 `/命令名 已完成参数` 并替换当前 token、补尾空格，Enter/Tab/点击均可选中。⑤`style.css` 追加 @弹层（分组/选中/副标题）、参数候选标签、压缩胶囊卡片与可展开正文，移动竖屏 @候选与命令项 ≥44px、@弹层 46dvh 限高、压缩正文 40dvh 与安全区适配。新增 17 个 compact 测试、15 个 mentions 测试、9 个 input-history 测试，扩展 commands/chat-model/mobile 契约（累计 196 个），移动防回归静态测试升级到 0.10.0。
 - **v0.9.0**：对话工作台消息级操作 + 生成后端选择器 + 命令参数提示。①后端 `session.js` 新增 `findEventIndexBySeq/removeEvent`（单条删除、不回退 seq）、`truncateFromSeq(seq,{includeAnchor})`（编辑重发删锚点及之后 / 重新生成保留锚点删其后）、`lastUserSeqBefore`（定位触发回复的用户消息）；`agent-loop.js` 与 `agents.js` 的 `runAgent/AgentHandle.run` 支持 `options.appendUser=false`，重新生成时不重复追加 user 事件；`chat-model.js` user/assistant 视图条目透传源事件 `seq`；`settings.js` 新增 `demoStreamDelay`（Demo 流式分片毫秒，0=最快）。②前端 `chat.js` 消息气泡新增操作行：用户消息复制/编辑/删除、助手消息复制/重新生成/删除（桌面 hover 显现、触摸设备与移动竖屏常显）；编辑态为内联 textarea（IME composition 保护、Enter 保存重发、Shift+Enter 换行、Esc 取消，取消经 `renderHistory` 恢复）；`resendUserMessage` 截断旧 user 及后续后以新文本跑 turn，`regenerateAssistant` 定位上一条 user、确认后保留 user 截断其后并以 `appendUser:false` 重放，`deleteMessage` 二次确认后物理移除并重渲染；`send` 抽出 `runUserTurn(text,{appendUser})` 供发送与重发共用；实时 `SESSION_EVENT` 追加 user/assistant 气泡时同样透传数字 `seq`（此前仅 `renderHistory` 归约路径带 seq，导致当轮新消息缺少 `data-seq`、助手不渲染重生成/删除按钮）。③生成后端选择器：composer 工具行新增 st/demo 胶囊按钮，打开居中卡片（移动竖屏为贴底 bottom-sheet + 安全区），两个 provider 选项即时 `setProvider`（写设置、注册对应适配器、中止当前 agent 使下次重建、系统消息反馈），st 字段只读展示酒馆当前模型名（`SillyTavern.getContext().model` 多字段容错）与 maxTokens，demo 字段提供流式速度选择；`/model` 无参打开选择器、带参直接切换。④命令补全增强：`commands.js` 新增纯函数 `commandArgHint`，参数阶段（如 `/model `、`/export `）显示 usage 提示行；新增 `/regenerate`（重新生成最后一条助手回复）与 `/edit`（编辑最后一条用户消息）。⑤`style.css` 追加消息操作图标按钮、内联编辑卡、模型选择 sheet/选项/字段、命令提示行样式，移动竖屏消息操作常显、编辑输入 16px 防缩放、模型 sheet 贴底 + 48/44px 触控目标与安全区。新增 8 个 Session 变异测试、2 个命令测试、1 个 seq 透传断言与 2 个移动静态契约测试（累计 149 个），移动防回归静态测试升级到 0.9.0。
 - **v0.8.0**：多会话管理体系（前端抽屉 + 后端持久化增强 + 命令 + 导出）。①后端 `persistence.js` 索引摘要扩展 `pinned/archived/manualTitle/preview/empty`：新增 `renameSession`（手动标题优先，后续自动保存不覆盖）、`setPinned/setArchived`、`forkSession`（深拷贝事件到新 Session、`meta.forkedFrom`、副本标题保留）、`searchStored`（标题/预览 + 事件内容深度匹配）、`latestStored`（启动恢复最近活跃，不受置顶影响），`listStored({includeArchived,includeEmpty,query})` 置顶优先排序并兼容旧无参调用；`saveSession` 写入最后一条用户消息预览与空会话标记。②新增 `src/dsh/session-export.js`：`sessionToMarkdown/sessionToJson/exportSessionText/safeSessionFileName` 纯函数导出。③前端 `chat.js` 用 dsh 风格会话抽屉替换原下拉：搜索框（150ms 防抖）、置顶/最近/归档分组、行 hover 操作（置顶/归档/重命名/分叉/导出/删除，线性 SVG 图标）、重命名模态（聚焦全选、IME composition、Enter/Esc、底部 sheet 移动形态）、导出 Blob 下载、归档当前会话先中止并确认、删除二次确认、切换后自动关抽屉；会话栏改为抽屉按钮（数量徽标）+ 当前标题（点击重命名）+ 新建。④命令新增 `/sessions /search /rename /pin /unpin /archive /unarchive /fork /export`（chatView 方法可选注入，旧测试 mock 不受影响）。⑤`style.css` 追加抽屉滑入/遮罩/分组/行操作/模态动画，移动竖屏抽屉全屏、行操作常显 38px 触控、模态底部 sheet + 安全区。新增 9 个会话管理后端/导出测试与 2 个命令测试（累计 137 个），移动防回归静态测试升级到 0.8.0。
 - **v0.7.1**：v0.7.0 Windows 真机双视口（390×844 移动 + 1280×800 桌面）复验后的视觉 polish。①修复卡片式 Composer 在空会话时长 placeholder 换行被 textarea 固定高度裁切、与底部工具行拥挤的问题：抽取 `autoGrowInput()`，挂载后与每次输入都按 `scrollHeight` 自适应（上限 120px），移动端按视口改用短 placeholder「发消息… Enter 发送」，textarea 初始 min-height 提升至 40/42px 并让 composer-card 采用 flex 列布局。②移动竖屏面板由 90dvh 提升到 96dvh，更接近 dsh 移动端全屏对话；桌面面板固定 `height: min(680px, calc(100vh - 100px))`，Hero 居中、Composer 贴底。③Composer 左侧工具钮由彩色 emoji 换成与 dsh 一致的线性 SVG（扳手）。新增 1 个 composer 自适应/竖屏高度防回归测试（累计 125 个）。

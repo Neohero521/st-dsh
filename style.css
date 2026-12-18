@@ -2248,3 +2248,122 @@ select.stdsh-model-input { appearance: auto; }
     .stdsh-model-sheet { max-height: 92dvh; border-radius: 14px; }
     .stdsh-model-option { min-height: 40px; padding: 9px 12px; }
 }
+
+/* ============================================================
+   v0.10.0 @引用弹层 + 命令参数标签 + /compact 压缩卡片
+   ============================================================ */
+
+/* @ 引用弹层（与命令弹层同表面，定位在 composer 上方） */
+.stdsh-mention-popup {
+    position: absolute;
+    left: 8px; right: 8px; bottom: calc(100% + 6px);
+    max-height: 264px;
+    overflow-y: auto;
+    background: rgba(24, 26, 32, 0.98);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 12px;
+    box-shadow: var(--stdsh-shadow-panel);
+    padding: 6px;
+    z-index: 2000000001;
+}
+.stdsh-mention-group {
+    padding: 6px 11px 3px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--stdsh-text-3);
+}
+.stdsh-mention-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    background: transparent;
+    color: var(--stdsh-text-1);
+    border-radius: 10px;
+    padding: 9px 11px;
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1.35;
+}
+.stdsh-mention-item.active, .stdsh-mention-item:hover { background: var(--stdsh-primary-soft); }
+.stdsh-mention-name { font-weight: 600; color: #9ec1ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stdsh-mention-sub { margin-left: auto; flex: 0 0 auto; font-size: 11px; color: var(--stdsh-text-3); }
+
+/* 命令参数候选小标签 + 候选行布局 */
+.stdsh-cmd-item { display: flex; align-items: center; gap: 8px; }
+.stdsh-cmd-item .stdsh-cmd-desc { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stdsh-cmd-param-tag {
+    flex: 0 0 auto;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(65, 118, 230, 0.18);
+    color: #9ec1ff;
+    border: 1px solid rgba(65, 118, 230, 0.4);
+}
+
+/* /compact 压缩摘要卡片（对齐官方 CompactionItem） */
+.stdsh-msg-compaction { display: flex; justify-content: center; margin: 8px 0; }
+.stdsh-compaction-head {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    border: 1px solid var(--stdsh-border-strong);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--stdsh-text-2);
+    border-radius: 999px;
+    padding: 7px 14px;
+    cursor: pointer;
+    font-size: 12.5px;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+.stdsh-compaction-head:hover { background: var(--stdsh-primary-soft); border-color: rgba(65, 118, 230, 0.45); }
+.stdsh-compaction-icon { font-size: 13px; }
+.stdsh-compaction-title { font-weight: 700; color: var(--stdsh-text-1); }
+.stdsh-compaction-meta { font-size: 11px; color: var(--stdsh-text-3); }
+.stdsh-compaction-chevron { color: var(--stdsh-text-3); transition: transform 0.18s ease; font-size: 11px; }
+.stdsh-compaction-head.is-open .stdsh-compaction-chevron { transform: rotate(90deg); }
+.stdsh-compaction-body {
+    margin: 8px 4px 2px;
+    padding: 11px 13px;
+    border: 1px solid var(--stdsh-border);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--stdsh-text-2);
+    font-size: 12.5px;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 280px;
+    overflow-y: auto;
+}
+
+/* 移动竖屏：@弹层贴 composer 上方全宽、触摸目标 ≥44px、输入 16px 防 iOS 缩放 */
+@media (max-width: 600px) and (orientation: portrait) {
+    .stdsh-mention-popup {
+        left: 0; right: 0;
+        bottom: calc(100% + 4px);
+        max-height: 46dvh;
+        border-radius: 14px;
+        padding: 5px;
+        z-index: 2000000002;
+    }
+    .stdsh-mention-item { min-height: 44px; padding: 11px 13px; font-size: 14px; }
+    .stdsh-mention-group { padding: 8px 13px 4px; font-size: 11px; }
+    .stdsh-mention-sub { font-size: 11.5px; }
+    .stdsh-cmd-item { min-height: 44px; padding: 11px 13px; }
+    .stdsh-compaction-head { min-height: 40px; padding: 8px 14px; font-size: 12.5px; }
+    .stdsh-compaction-body { font-size: 13px; max-height: 40dvh; }
+}
+
+/* 横屏小高度：@弹层限高可滚 */
+@media (max-height: 500px) and (orientation: landscape) {
+    .stdsh-mention-popup { max-height: 60dvh; }
+    .stdsh-mention-item { min-height: 40px; padding: 8px 11px; }
+}

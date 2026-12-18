@@ -9,8 +9,14 @@ import { getSettings, saveSettings } from '../settings.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from '../planner.js';
 import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel, reduceTodos } from './chat-model.js';
 import { renderMarkdown } from './markdown.js';
-import { createCommandRegistry, matchCommands, commandArgHint, parseCommand } from './commands.js';
+import { createCommandRegistry, matchCommands, matchCommandParams, commandArgHint, parseCommand } from './commands.js';
 import { exportSessionText, safeSessionFileName } from '../dsh/session-export.js';
+import { compactSession } from '../dsh/compact.js';
+import { createInputHistory } from './input-history.js';
+import {
+    loadMentionSources, filterMentionSources, detectMentionToken,
+    insertMentionToken, mentionMarkerFor, buildMentionInjection, resolveMentions,
+} from './mentions.js';
 
 function h(tag, className, html) {
     const node = document.createElement(tag);
@@ -73,6 +79,20 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let modelDemoFieldEl = null;
     let modelComposerBtn = null;
 
+    // v0.10.0 @ 引用弹层
+    let mentionPopupEl = null;
+    let mentionToolBtn = null;
+    let mentionItems = [];
+    let mentionActiveIndex = 0;
+    let mentionState = null;
+    let mentionSources = [];
+    let mentionSourcesLoaded = false;
+    let mentionReqId = 0;
+    // v0.10.0 输入历史（↑/↓）与程序化设值抑制
+    let inputHistory = null;
+    let suppressHistoryEdit = false;
+    let sendLock = false;
+
     /* ------------------------------ 渲染：消息流 ------------------------------ */
 
     // 消息级操作线性图标（对齐 dsh MessageIconActions：复制/编辑/重生成/删除）
@@ -116,8 +136,36 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             scrollEl.appendChild(node);
         } else if (item.kind === 'tool') {
             upsertToolCard(item);
+        } else if (item.kind === 'compaction') {
+            scrollEl.appendChild(buildCompactionNode(item));
         }
         scrollToBottom();
+    }
+
+    /** /compact 压缩摘要卡片（对齐官方 CompactionItem：标题 + 压缩条数 + 可展开摘要）。 */
+    function buildCompactionNode(item) {
+        const node = h('div', 'stdsh-msg stdsh-msg-compaction');
+        node.dataset.msgKind = 'compaction';
+        if (item.seq != null) node.dataset.seq = String(item.seq);
+        const head = h('button', 'stdsh-compaction-head');
+        head.type = 'button';
+        head.setAttribute('aria-expanded', 'false');
+        head.innerHTML =
+            `<span class="stdsh-compaction-icon" aria-hidden="true">🗜️</span>` +
+            `<span class="stdsh-compaction-title">历史已压缩</span>` +
+            `<span class="stdsh-compaction-meta">${Number(item.compressedCount) || 0} 条事件 · ${escapeHtml(item.model || 'heuristic')}</span>` +
+            `<span class="stdsh-compaction-chevron" aria-hidden="true">▸</span>`;
+        const body = h('div', 'stdsh-compaction-body');
+        body.hidden = true;
+        body.textContent = item.summary || '';
+        head.addEventListener('click', () => {
+            const open = !body.hidden;
+            body.hidden = open;
+            head.setAttribute('aria-expanded', String(!open));
+            head.classList.toggle('is-open', !open);
+        });
+        node.append(head, body);
+        return node;
     }
 
     /** 助手正式气泡：安全 Markdown 渲染 + 复制/重新生成/删除操作行（对齐 dsh 助手消息操作）。 */
@@ -440,8 +488,34 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         const matches = matchCommands(query, catalog);
         cmdItems = matches;
         cmdActiveIndex = 0;
-        // 命令名候选为空时，尝试参数阶段 usage 提示（如 /model 后显示 /model [demo|st]）
+        // 命令名候选为空时：优先参数枚举（/model d → demo/st），否则退回 usage 提示
         if (matches.length === 0) {
+            const param = matchCommandParams(query, catalog);
+            if (param && param.candidates.length) {
+                cmdItems = param.candidates.map((c) => ({
+                    __param: true,
+                    value: c.value,
+                    label: c.label,
+                    description: c.description,
+                    rawName: param.rawName,
+                    committedArgs: param.committedArgs,
+                }));
+                cmdPopupEl.hidden = false;
+                cmdPopupEl.style.display = '';
+                cmdPopupEl.innerHTML = '';
+                param.candidates.forEach((c, i) => {
+                    const item = h('button', `stdsh-cmd-item${i === 0 ? ' active' : ''}`);
+                    item.type = 'button';
+                    item.dataset.index = String(i);
+                    item.innerHTML = `<span class="stdsh-cmd-name">${escapeHtml(c.value)}</span><span class="stdsh-cmd-param-tag">参数</span><span class="stdsh-cmd-desc">${escapeHtml(c.label || c.description || '')}</span>`;
+                    item.addEventListener('mousedown', (e) => {
+                        e.preventDefault();
+                        applyCommandSelection(cmdItems[i]);
+                    });
+                    cmdPopupEl.appendChild(item);
+                });
+                return;
+            }
             const hint = commandArgHint(query, catalog);
             if (!hint) { hideCommandPopup(); return; }
             cmdItems = [];
@@ -484,12 +558,120 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
     function applyCommandSelection(cmd) {
         if (!inputEl || !cmd) return;
-        inputEl.value = `/${cmd.name} `;
+        if (cmd.__param) {
+            // 参数候选：保留 /命令名 与已完成参数，替换当前 token 为候选值并补尾空格
+            const committed = Array.isArray(cmd.committedArgs) ? cmd.committedArgs.join(' ') : '';
+            inputEl.value = `/${cmd.rawName} ${committed}${committed ? ' ' : ''}${cmd.value} `;
+        } else {
+            inputEl.value = `/${cmd.name} `;
+        }
         hideCommandPopup();
         inputEl.focus();
         // 光标移到末尾
         const len = inputEl.value.length;
         inputEl.setSelectionRange(len, len);
+        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    /* ------------------------------ @ 引用弹层 ------------------------------ */
+
+    async function ensureMentionSources() {
+        if (mentionSourcesLoaded) return mentionSources;
+        try {
+            mentionSources = loadMentionSources();
+        } catch {
+            mentionSources = [];
+        }
+        mentionSourcesLoaded = true;
+        return mentionSources;
+    }
+
+    function hideMentionPopup() {
+        mentionReqId += 1;
+        if (mentionPopupEl) {
+            mentionPopupEl.hidden = true;
+            mentionPopupEl.style.display = 'none';
+        }
+        mentionItems = [];
+        mentionActiveIndex = 0;
+        mentionState = null;
+    }
+
+    async function showMentionPopup(token) {
+        if (!mentionPopupEl || !inputEl) return;
+        const reqId = ++mentionReqId;
+        mentionState = token;
+        const sources = await ensureMentionSources();
+        if (reqId !== mentionReqId) return; // 已有更新的输入/关闭动作
+        const matches = filterMentionSources(sources, token.query);
+        mentionItems = matches;
+        mentionActiveIndex = 0;
+        if (!matches.length) {
+            hideMentionPopup();
+            return;
+        }
+        mentionPopupEl.hidden = false;
+        mentionPopupEl.style.display = '';
+        mentionPopupEl.innerHTML = '';
+        let lastKind = '';
+        matches.forEach((s, i) => {
+            if (s.kind !== lastKind) {
+                const group = h('div', 'stdsh-mention-group', s.kind === 'character' ? '角色卡' : '世界书');
+                mentionPopupEl.appendChild(group);
+                lastKind = s.kind;
+            }
+            const item = h('button', `stdsh-mention-item${i === 0 ? ' active' : ''}`);
+            item.type = 'button';
+            item.dataset.index = String(i);
+            item.innerHTML = `<span class="stdsh-mention-name">${escapeHtml(s.name)}</span><span class="stdsh-mention-sub">${escapeHtml(s.subtitle || '')}</span>`;
+            item.addEventListener('mousedown', (e) => {
+                e.preventDefault();
+                applyMentionSelection(s);
+            });
+            mentionPopupEl.appendChild(item);
+        });
+    }
+
+    function moveMentionSelection(delta) {
+        if (!mentionItems.length) return;
+        mentionActiveIndex = (mentionActiveIndex + delta + mentionItems.length) % mentionItems.length;
+        mentionPopupEl?.querySelectorAll('.stdsh-mention-item').forEach((el, i) => {
+            el.classList.toggle('active', i === mentionActiveIndex);
+            if (i === mentionActiveIndex) el.scrollIntoView({ block: 'nearest' });
+        });
+    }
+
+    function applyMentionSelection(source) {
+        if (!inputEl || !mentionState || !source) return;
+        const marker = mentionMarkerFor(source);
+        const { text, caret } = insertMentionToken(inputEl.value, mentionState, marker);
+        inputEl.value = text;
+        hideMentionPopup();
+        inputEl.focus();
+        inputEl.setSelectionRange(caret, caret);
+        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    /**
+     * ↑/↓ 输入历史回溯。仅在光标位于末尾、无修饰键、非 IME、非生成中时生效。
+     * @returns {boolean} 是否已消费按键（false 时调用方放行浏览器默认行为）
+     */
+    function handleHistoryKey(e) {
+        if (!inputHistory || busy) return false;
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return false;
+        if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return false;
+        const pos = inputEl.selectionStart ?? inputEl.value.length;
+        if (pos !== inputEl.value.length) return false; // 光标不在末尾时不拦截
+        const direction = e.key === 'ArrowUp' ? 'older' : 'newer';
+        const recalled = inputHistory.recall(direction, inputEl.value);
+        if (recalled == null) return false; // 已到边界，放行默认
+        e.preventDefault();
+        suppressHistoryEdit = true; // 程序化设值，不触发 noteEdit 退出浏览
+        inputEl.value = recalled;
+        const len = recalled.length;
+        inputEl.setSelectionRange(len, len);
+        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
     }
 
     function renderHistory(session) {
@@ -575,6 +757,9 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (!session && ctx.persistence) session = ctx.persistence.loadSession(sessionId);
         if (!session) return;
         currentSessionId = sessionId;
+        hideCommandPopup();
+        hideMentionPopup();
+        inputHistory?.reset();
         renderHistory(session);
         refreshSessionList(sessionId);
         setBusy(false);
@@ -583,6 +768,9 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
     function newSession() {
         abortCurrentAgent();
+        hideCommandPopup();
+        hideMentionPopup();
+        inputHistory?.reset();
         const session = ctx.sessions?.create();
         currentSessionId = session.id;
         if (scrollEl) {
@@ -935,7 +1123,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         saveSettings();
         try {
             if (useReal) {
-                ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096 }));
+                ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096, streamDelay: Number(settings.stStreamDelay ?? 12) }));
             } else {
                 ctx.llm.registerAdapter('demo', createDemoLlmAdapter({ streamDelay: Number(settings.demoStreamDelay ?? 14) }));
             }
@@ -997,7 +1185,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         const settings = getSettings();
         const provider = settings.useRealGenerate ? 'st' : 'demo';
         if (settings.useRealGenerate) {
-            ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096 }));
+            ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096, streamDelay: Number(settings.stStreamDelay ?? 12) }));
         } else {
             // demo 流式分片间隔可在模型选择器配置（settings.demoStreamDelay，默认 14ms 形成打字机，0=最快）
             ctx.llm.registerAdapter('demo', createDemoLlmAdapter({ streamDelay: Number(settings.demoStreamDelay ?? 14) }));
@@ -1016,15 +1204,17 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
     async function send() {
         const text = (inputEl?.value || '').trim();
-        if (!text || busy) return;
+        if (!text || busy || sendLock) return;
 
         // 斜杠命令：在发送给 LLM 前拦截，由命令注册表执行（不进入 agent turn）
         if (text.startsWith('/') && commandRegistry) {
             const parsed = parseCommand(text);
             if (parsed) {
                 const result = commandRegistry.execute(text);
+                inputHistory?.push(text);
                 inputEl.value = '';
                 hideCommandPopup();
+                hideMentionPopup();
                 if (result.unknown) {
                     appendMessage({ kind: 'system', tone: 'warn', content: `未知命令 /${result.name}，输入 /help 查看可用命令。` });
                 }
@@ -1032,9 +1222,18 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             }
         }
 
-        inputEl.value = '';
-        hideCommandPopup();
-        await runUserTurn(text);
+        // 普通消息：先解析 @ 引用（世界书可能异步加载），再进入 agent turn
+        sendLock = true;
+        try {
+            const { blocks } = await resolveMentions(text, mentionSources);
+            inputHistory?.push(text);
+            inputEl.value = '';
+            hideCommandPopup();
+            hideMentionPopup();
+            await runUserTurn(text, { mentionBlocks: blocks });
+        } finally {
+            sendLock = false;
+        }
     }
 
     /**
@@ -1042,7 +1241,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
      * @param {string|null} text 用户文本；appendUser=false（重新生成）时可为 null
      * @param {{appendUser?:boolean}} [opts] appendUser=false 时不重复追加 user 事件（重生成）
      */
-    async function runUserTurn(text, { appendUser = true } = {}) {
+    async function runUserTurn(text, { appendUser = true, mentionBlocks = null } = {}) {
         if (busy) return;
         if (appendUser && !String(text ?? '').trim()) return;
         if (!currentSessionId) {
@@ -1052,6 +1251,15 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         setBusy(true);
         try {
             const agent = await ensureAgent(currentSessionId);
+            // @ 引用资料：作为 system 事件注入本轮上下文（仅新发送；编辑重发/重生成不重复注入）
+            if (appendUser && Array.isArray(mentionBlocks) && mentionBlocks.length) {
+                const session = currentSession();
+                const injection = buildMentionInjection(mentionBlocks);
+                if (session && injection) {
+                    session.append(SESSION_EVENTS.SYSTEM_MESSAGE, { content: injection, kind: 'mention' });
+                    persistCurrentSession();
+                }
+            }
             const result = await agent.run(appendUser ? text : null, { appendUser });
             if (result?.aborted) {
                 // 中止提示由 TURN_END 事件渲染
@@ -1078,6 +1286,46 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (session && ctx.persistence) {
             try { ctx.persistence.saveSession(session); } catch { /* 落盘失败不阻断 UI */ }
         }
+    }
+
+    /** /compact：真实摘要压缩当前会话（追加 compaction/summary 事件，投影时过滤旧事件）。 */
+    async function compactCurrent() {
+        const session = currentSession();
+        if (!session) {
+            appendMessage({ kind: 'system', tone: 'warn', content: '当前没有会话，无法压缩。' });
+            return { ok: true };
+        }
+        if (busy) {
+            appendMessage({ kind: 'system', tone: 'warn', content: '请先停止当前生成，再压缩历史。' });
+            return { ok: true };
+        }
+        const settings = getSettings();
+        appendMessage({ kind: 'system', tone: 'info', content: '正在压缩历史对话…' });
+        try {
+            const result = await compactSession(session, {
+                llm: ctx.llm,
+                provider: settings.useRealGenerate ? 'st' : 'demo',
+                keepRecent: Number(settings.compactKeepRecent) || 6,
+            });
+            if (!result.ok) {
+                if (result.reason === 'nothing-to-compact') {
+                    appendMessage({ kind: 'system', tone: 'info', content: '上下文尚短（保留窗口内），暂无需压缩。' });
+                } else {
+                    appendMessage({ kind: 'system', tone: 'warn', content: '压缩失败：当前会话不可用。' });
+                }
+                return { ok: true };
+            }
+            persistCurrentSession();
+            renderHistory(session);
+            refreshSessionList(currentSessionId);
+            appendMessage({
+                kind: 'system', tone: 'info',
+                content: `已压缩 ${result.compressedCount} 条历史事件（${result.usedLlm ? 'LLM 摘要' : '离线启发式摘要'}），摘要已注入后续上下文。`,
+            });
+        } catch (err) {
+            appendMessage({ kind: 'system', tone: 'error', content: `压缩失败：${String(err?.message || err)}` });
+        }
+        return { ok: true };
     }
 
     /** 进入用户消息内联编辑态（气泡替换为 textarea + 保存/取消）。 */
@@ -1395,12 +1643,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             </div>
             <div class="stdsh-composer">
                 <div class="stdsh-cmd-popup" id="stdsh-cmd-popup" hidden></div>
+                <div class="stdsh-mention-popup" id="stdsh-mention-popup" hidden></div>
                 <div class="stdsh-composer-card">
                     <textarea id="stdsh-chat-input" class="stdsh-chat-input" rows="1"
                         placeholder="发消息…  Enter 发送 / Shift+Enter 换行" aria-label="对话输入"></textarea>
                     <div class="stdsh-composer-row">
                         <div class="stdsh-composer-tools">
                             <button type="button" class="stdsh-composer-tool" id="stdsh-chat-command" title="斜杠命令" aria-label="斜杠命令">/</button>
+                            <button type="button" class="stdsh-composer-tool" id="stdsh-chat-mention" title="引用角色卡 / 世界书（@）" aria-label="引用角色卡或世界书">@</button>
                             <button type="button" class="stdsh-composer-tool stdsh-composer-model" id="stdsh-chat-model" title="生成后端 / 模型" aria-label="生成后端与模型选择">
                                 <span class="stdsh-model-pill">demo</span>
                                 <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
@@ -1446,6 +1696,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         todoListEl = root.querySelector('#stdsh-todo-list');
         todoProgressEl = root.querySelector('#stdsh-todo-progress');
         cmdPopupEl = root.querySelector('#stdsh-cmd-popup');
+        mentionPopupEl = root.querySelector('#stdsh-mention-popup');
+        mentionToolBtn = root.querySelector('#stdsh-chat-mention');
         const todoClearBtn = root.querySelector('#stdsh-todo-clear');
         todoBarFillEl = root.querySelector('#stdsh-todo-bar-fill');
         todoClearBtn?.addEventListener('click', () => {
@@ -1465,6 +1717,28 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         toolsToolBtn?.addEventListener('click', () => {
             if (!busy) commandRegistry?.execute('/tools');
         });
+        mentionToolBtn?.addEventListener('click', () => {
+            if (!inputEl) return;
+            const cur = inputEl.value;
+            const needSpace = cur && !/\s$/.test(cur) ? ' ' : '';
+            inputEl.value = `${cur}${needSpace}@`;
+            inputEl.focus();
+            const len = inputEl.value.length;
+            inputEl.setSelectionRange(len, len);
+            inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+
+        // v0.10.0 输入历史（↑/↓ 回溯，localStorage 持久化；隐私模式降级为内存）
+        try {
+            const ls = typeof localStorage !== 'undefined' ? localStorage : null;
+            inputHistory = createInputHistory({
+                max: 50,
+                storageKey: 'st-dsh:input-history',
+                storage: ls ? { get: (k) => ls.getItem(k), set: (k, v) => ls.setItem(k, v) } : null,
+            });
+        } catch {
+            inputHistory = createInputHistory({ max: 50 });
+        }
 
         // 斜杠命令注册表（副作用通过闭包注入）
         commandRegistry = createCommandRegistry({
@@ -1486,6 +1760,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 setProvider,
                 regenerateLast,
                 editLastUser,
+                compactCurrent,
             },
             getSettings,
             saveSettings,
@@ -1563,7 +1838,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             const s = getSettings();
             s.maxTokens = n;
             saveSettings();
-            if (s.useRealGenerate) ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: n }));
+            if (s.useRealGenerate) ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: n, streamDelay: Number(s.stStreamDelay ?? 12) }));
         });
         modelSpeedEl?.addEventListener('change', () => {
             const n = Number(modelSpeedEl.value);
@@ -1574,7 +1849,24 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         });
 
         inputEl.addEventListener('keydown', (e) => {
-            // 命令补全浮层导航优先
+            // 1) @ 引用弹层导航最高优先
+            const mentionVisible = mentionPopupEl && !mentionPopupEl.hidden && mentionItems.length > 0;
+            if (mentionVisible && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                e.preventDefault();
+                moveMentionSelection(e.key === 'ArrowDown' ? 1 : -1);
+                return;
+            }
+            if (mentionVisible && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey))) {
+                e.preventDefault();
+                applyMentionSelection(mentionItems[mentionActiveIndex]);
+                return;
+            }
+            if (mentionVisible && e.key === 'Escape') {
+                e.preventDefault();
+                hideMentionPopup();
+                return;
+            }
+            // 2) 斜杠命令补全浮层导航
             const popupVisible = cmdPopupEl && !cmdPopupEl.hidden && cmdItems.length > 0;
             if (popupVisible && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
                 e.preventDefault();
@@ -1591,6 +1883,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 hideCommandPopup();
                 return;
             }
+            // 3) 命令/引用弹层均关闭时，↑/↓ 回溯输入历史（光标在末尾、无修饰键、非 IME、非生成中）
+            if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !popupVisible && !mentionVisible) {
+                if (handleHistoryKey(e)) return;
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
                 e.preventDefault();
                 send();
@@ -1604,9 +1900,23 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         };
         inputEl.addEventListener('input', () => {
             autoGrowInput();
+            // 程序化回溯设值不视为用户编辑；真实键入则退出历史浏览态
+            if (suppressHistoryEdit) {
+                suppressHistoryEdit = false;
+            } else {
+                inputHistory?.noteEdit();
+            }
             const value = inputEl.value;
+            const caret = inputEl.selectionStart ?? value.length;
+            // @ 引用触发（光标前的 @token）
+            const mentionToken = detectMentionToken(value, caret);
+            if (mentionToken) {
+                showMentionPopup(mentionToken);
+            } else {
+                hideMentionPopup();
+            }
             if (value.startsWith('/')) {
-                // 命令名阶段显示候选；进入参数阶段（含空格）由 showCommandPopup 内部给 usage 提示
+                // 命令名阶段显示候选；参数阶段由 showCommandPopup 内部给枚举/usage 提示
                 showCommandPopup(value);
             } else {
                 hideCommandPopup();
@@ -1671,6 +1981,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         resendUserMessage,
         regenerateAssistant,
         deleteMessage,
+        compactCurrent,
         get currentSessionId() { return currentSessionId; },
         get busy() { return busy; },
     };

@@ -8,7 +8,7 @@ import { createStLlmAdapter, createDemoLlmAdapter } from './planner.js';
 import { SESSION_EVENTS, AGENT_EVENTS } from './dsh/events.js';
 import { createChatView } from './ui/chat.js';
 
-const VERSION = '0.9.0';
+const VERSION = '0.10.0';
 
 let panelEl = null;
 let overlayEl = null;
@@ -331,7 +331,7 @@ export async function runSelfTest(ctx) {
 
     const provider = settings.useRealGenerate ? 'st' : 'demo';
     if (settings.useRealGenerate) {
-        ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096 }));
+        ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096, streamDelay: Number(settings.stStreamDelay ?? 12) }));
         appendLog('info', '已启用酒馆当前 API 真实规划（generateRaw → ctx.llm.st）');
     } else {
         ctx.llm.registerAdapter('demo', createDemoLlmAdapter());

@@ -106,6 +106,17 @@ export function reduceSessionEvents(events) {
                 }
                 break;
             }
+            case SESSION_EVENTS.COMPACTION_SUMMARY:
+                items.push({
+                    kind: 'compaction',
+                    id: `compact_${event.seq}`,
+                    seq: event.seq,
+                    summary: String(d.summary ?? ''),
+                    throughSeq: d.throughSeq || 0,
+                    compressedCount: d.compressedCount || 0,
+                    model: d.model || '',
+                });
+                break;
             case SESSION_EVENTS.TURN_END:
                 if (d.outcome === 'error' || d.outcome === 'aborted') {
                     items.push({

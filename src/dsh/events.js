@@ -17,6 +17,7 @@ export const SESSION_EVENTS = {
     TOOL_CALL: 'tool/call',
     TOOL_RESULT: 'tool/result',
     TODO_WRITE: 'todo/write', // 任务清单整体快照（log-only UI 状态，不进模型历史，对齐 dsh todo/write）
+    COMPACTION_SUMMARY: 'compaction/summary', // 上下文压缩摘要（追加式，data.throughSeq 标记被覆盖边界，对齐官方 compaction/summary）
 };
 
 // 任务清单实时域（UI 订阅；持久化与回放走 SESSION_EVENT 的 todo/write）。
