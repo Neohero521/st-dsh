@@ -1,0 +1,422 @@
+// src/ui/chat.js
+// dsh 风格对话工作台（原生 DOM，无 jQuery 依赖）。
+// 职责：会话栏（新建/切换/删除）、消息流（用户/助手/工具卡片/审批卡片/系统）、
+// 底部输入框与发送/中止、订阅内核 session/event 与 approval/request 实时渲染。
+// 所有类名 stdsh- 前缀；移动端由 style.css 的 bottom-sheet 规则适配。
+
+import { SESSION_EVENTS, APPROVAL_EVENTS } from '../dsh/events.js';
+import { getSettings } from '../settings.js';
+import { createStLlmAdapter, createDemoLlmAdapter } from '../planner.js';
+import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel } from './chat-model.js';
+
+function h(tag, className, html) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (html != null) node.innerHTML = html;
+    return node;
+}
+
+export function createChatView(ctx, { onBusyChange } = {}) {
+    let root = null;
+    let scrollEl = null;
+    let inputEl = null;
+    let sendBtn = null;
+    let abortBtn = null;
+    let sessionSelect = null;
+    let newSessionBtn = null;
+    let deleteSessionBtn = null;
+    let sessionTitleEl = null;
+    let emptyHint = null;
+
+    let currentSessionId = null;
+    let currentAgent = null;
+    let busy = false;
+    let unsubscribers = [];
+    // callId -> 工具卡片 DOM，用于增量更新
+    const toolCardEls = new Map();
+    // requestId -> 审批卡片 DOM
+    const approvalCardEls = new Map();
+
+    /* ------------------------------ 渲染：消息流 ------------------------------ */
+
+    function scrollToBottom(smooth = true) {
+        if (!scrollEl) return;
+        scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    }
+
+    function appendMessage(item) {
+        if (!scrollEl) return;
+        if (emptyHint) { emptyHint.style.display = 'none'; }
+
+        if (item.kind === 'user') {
+            const node = h('div', 'stdsh-msg stdsh-msg-user');
+            node.innerHTML = `<div class="stdsh-bubble">${formatMessageText(item.content)}</div>`;
+            scrollEl.appendChild(node);
+        } else if (item.kind === 'assistant') {
+            const node = h('div', 'stdsh-msg stdsh-msg-assistant');
+            node.innerHTML = `<div class="stdsh-bubble">${formatMessageText(item.content)}</div>`;
+            scrollEl.appendChild(node);
+        } else if (item.kind === 'system') {
+            const node = h('div', `stdsh-msg stdsh-msg-system stdsh-tone-${item.tone || 'info'}`);
+            node.textContent = item.content;
+            scrollEl.appendChild(node);
+        } else if (item.kind === 'tool') {
+            scrollEl.appendChild(renderToolCard(item));
+        }
+        scrollToBottom();
+    }
+
+    function renderToolCard(card) {
+        const node = h('div', `stdsh-tool-card stdsh-tool-${card.status}`);
+        node.dataset.callId = card.callId;
+        const statusText = card.status === 'running' ? '执行中…' : card.status === 'done' ? '完成' : '失败';
+        node.innerHTML = `
+            <button type="button" class="stdsh-tool-head" aria-expanded="false">
+                <span class="stdsh-tool-icon">${card.status === 'running' ? '⏳' : card.status === 'done' ? '✓' : '✗'}</span>
+                <span class="stdsh-tool-name">${escapeHtml(card.name)}</span>
+                <span class="stdsh-tool-status">${statusText}</span>
+                <span class="stdsh-tool-chevron">▸</span>
+            </button>
+            <div class="stdsh-tool-body" hidden>
+                <div class="stdsh-tool-args">${escapeHtml(summarizeToolArgs(card.arguments))}</div>
+                <pre class="stdsh-tool-result"></pre>
+            </div>`;
+        const head = node.querySelector('.stdsh-tool-head');
+        const body = node.querySelector('.stdsh-tool-body');
+        head.addEventListener('click', () => {
+            const open = body.hasAttribute('hidden');
+            if (open) body.removeAttribute('hidden'); else body.setAttribute('hidden', '');
+            head.setAttribute('aria-expanded', String(open));
+        });
+        const resultEl = node.querySelector('.stdsh-tool-result');
+        if (card.result != null) resultEl.textContent = typeof card.result === 'string' ? card.result : JSON.stringify(card.result, null, 2);
+        toolCardEls.set(card.callId, node);
+        return node;
+    }
+
+    function updateToolCard(callId, patch) {
+        const node = toolCardEls.get(callId);
+        if (!node) return;
+        if (patch.status) {
+            node.classList.remove('stdsh-tool-running', 'stdsh-tool-done', 'stdsh-tool-error');
+            node.classList.add(`stdsh-tool-${patch.status}`);
+            const statusEl = node.querySelector('.stdsh-tool-status');
+            if (statusEl) statusEl.textContent = patch.status === 'running' ? '执行中…' : patch.status === 'done' ? '完成' : '失败';
+            const icon = node.querySelector('.stdsh-tool-icon');
+            if (icon) icon.textContent = patch.status === 'running' ? '⏳' : patch.status === 'done' ? '✓' : '✗';
+        }
+        if (patch.result != null) {
+            const resultEl = node.querySelector('.stdsh-tool-result');
+            if (resultEl) resultEl.textContent = typeof patch.result === 'string' ? patch.result : JSON.stringify(patch.result, null, 2);
+        }
+    }
+
+    function renderApprovalCard(req) {
+        if (!scrollEl) return;
+        if (approvalCardEls.has(req.requestId)) return;
+        const risk = riskLabel(req.risk);
+        const node = h('div', 'stdsh-approval');
+        node.dataset.requestId = req.requestId;
+        node.innerHTML = `
+            <div class="stdsh-approval-head">
+                <span class="stdsh-approval-title">⚠ 工具执行审批</span>
+                <span class="stdsh-approval-risk ${risk.cls}">${risk.text}</span>
+            </div>
+            <div class="stdsh-approval-tool">${escapeHtml(req.name)}</div>
+            <pre class="stdsh-approval-args">${escapeHtml(summarizeToolArgs(req.arguments))}</pre>
+            <div class="stdsh-approval-actions">
+                <button type="button" class="stdsh-btn primary" data-decision="allowed-once">允许一次</button>
+                <button type="button" class="stdsh-btn" data-decision="allowed-always">始终允许</button>
+                <button type="button" class="stdsh-btn stdsh-btn-danger" data-decision="rejected">拒绝</button>
+            </div>`;
+        node.querySelectorAll('button[data-decision]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const decision = btn.dataset.decision;
+                ctx.approval?.resolve(req.requestId, decision);
+                node.classList.add('stdsh-approval-resolved');
+                node.querySelectorAll('button').forEach(b => { b.disabled = true; });
+                const label = decision === 'rejected' ? '已拒绝' : decision === 'allowed-always' ? '已始终允许' : '已允许';
+                const actions = node.querySelector('.stdsh-approval-actions');
+                if (actions) actions.innerHTML = `<span class="stdsh-approval-done">${label}</span>`;
+            });
+        });
+        approvalCardEls.set(req.requestId, node);
+        scrollEl.appendChild(node);
+        scrollToBottom();
+    }
+
+    function removeApprovalCard(requestId) {
+        const node = approvalCardEls.get(requestId);
+        if (node) { node.remove(); approvalCardEls.delete(requestId); }
+    }
+
+    function renderHistory(session) {
+        if (!scrollEl || !session) return;
+        scrollEl.innerHTML = '';
+        toolCardEls.clear();
+        approvalCardEls.clear();
+        const items = reduceSessionEvents(session.events);
+        if (items.length === 0) {
+            scrollEl.appendChild(emptyHint || h('div', 'stdsh-chat-empty', '开始对话吧。输入任务后，DSH 内核会规划步骤并调用工具。'));
+            return;
+        }
+        for (const item of items) appendMessage(item);
+    }
+
+    /* ------------------------------ 会话栏 ------------------------------ */
+
+    function refreshSessionList(selectId) {
+        if (!sessionSelect || !ctx.persistence) return;
+        const stored = ctx.persistence.listStored();
+        const current = currentSessionId;
+        sessionSelect.innerHTML = '';
+        if (stored.length === 0) {
+            const opt = h('option', '', '（暂无历史会话）');
+            opt.value = '';
+            sessionSelect.appendChild(opt);
+        } else {
+            for (const s of stored) {
+                const opt = h('option', '', `${s.title || '新会话'} · ${new Date(s.updatedAt).toLocaleString('zh-CN', { hour12: false })}`);
+                opt.value = s.id;
+                if (s.id === (selectId || current)) opt.selected = true;
+                sessionSelect.appendChild(opt);
+            }
+        }
+        if (sessionTitleEl) {
+            const cur = stored.find(s => s.id === current);
+            sessionTitleEl.textContent = cur ? cur.title : '新会话';
+        }
+        if (deleteSessionBtn) deleteSessionBtn.disabled = !current;
+    }
+
+    async function switchSession(sessionId) {
+        if (!sessionId || sessionId === currentSessionId) return;
+        await abortCurrentAgent();
+        let session = ctx.sessions?.get(sessionId);
+        if (!session && ctx.persistence) session = ctx.persistence.loadSession(sessionId);
+        if (!session) return;
+        currentSessionId = sessionId;
+        renderHistory(session);
+        refreshSessionList(sessionId);
+        setBusy(false);
+    }
+
+    function newSession() {
+        abortCurrentAgent();
+        const session = ctx.sessions?.create();
+        currentSessionId = session.id;
+        if (scrollEl) {
+            scrollEl.innerHTML = '';
+            emptyHint = h('div', 'stdsh-chat-empty', '新会话已创建。输入任务开始对话。');
+            scrollEl.appendChild(emptyHint);
+        }
+        toolCardEls.clear();
+        approvalCardEls.clear();
+        refreshSessionList(currentSessionId);
+        inputEl?.focus();
+    }
+
+    async function deleteCurrentSession() {
+        if (!currentSessionId) return;
+        const ok = window.confirm?.('确定删除当前会话及其本地记录吗？此操作不可恢复。');
+        if (!ok) return;
+        await abortCurrentAgent();
+        if (ctx.persistence) ctx.persistence.deleteSession(currentSessionId);
+        currentSessionId = null;
+        newSession();
+        refreshSessionList();
+    }
+
+    /* ------------------------------ 发送与运行 ------------------------------ */
+
+    function setBusy(value) {
+        busy = value;
+        if (sendBtn) sendBtn.disabled = value;
+        if (abortBtn) abortBtn.disabled = !value;
+        if (inputEl) inputEl.disabled = false;
+        onBusyChange?.(value);
+    }
+
+    async function abortCurrentAgent() {
+        if (currentAgent) {
+            try { currentAgent.abort(); } catch { /* ignore */ }
+            currentAgent = null;
+        }
+        setBusy(false);
+    }
+
+    async function ensureAgent(sessionId) {
+        if (currentAgent && currentAgent.session?.id === sessionId) return currentAgent;
+        const settings = getSettings();
+        const provider = settings.useRealGenerate ? 'st' : 'demo';
+        if (settings.useRealGenerate) {
+            ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096 }));
+        } else {
+            ctx.llm.registerAdapter('demo', createDemoLlmAdapter());
+        }
+        const agent = await ctx.agents.create({
+            sessionId,
+            agentOptions: {
+                provider,
+                maxTokens: Number(settings.maxTokens) || 4096,
+                maxSteps: Number(settings.maxSteps) || 8,
+            },
+        });
+        currentAgent = agent;
+        return agent;
+    }
+
+    async function send() {
+        const text = (inputEl?.value || '').trim();
+        if (!text || busy) return;
+        if (!currentSessionId) {
+            const s = ctx.sessions?.create();
+            currentSessionId = s.id;
+        }
+        inputEl.value = '';
+        setBusy(true);
+        try {
+            const agent = await ensureAgent(currentSessionId);
+            const result = await agent.run(text);
+            if (result?.aborted) {
+                // 中止提示由 TURN_END 事件渲染
+            } else if (!result?.ok) {
+                appendMessage({ kind: 'system', tone: 'error', content: result?.error || '运行失败' });
+            }
+        } catch (err) {
+            appendMessage({ kind: 'system', tone: 'error', content: String(err?.message || err) });
+        } finally {
+            currentAgent = null;
+            setBusy(false);
+            refreshSessionList(currentSessionId);
+        }
+    }
+
+    /* ------------------------------ 事件订阅 ------------------------------ */
+
+    function bindEvents() {
+        const onSessionEvent = (session, event) => {
+            // 只渲染当前会话；其他会话（如自检）不进对话流
+            if (currentSessionId && session?.id !== currentSessionId) return;
+            const d = event.data || {};
+            switch (event.type) {
+                case SESSION_EVENTS.USER_MESSAGE:
+                    appendMessage({ kind: 'user', id: `u_${event.seq}`, content: String(d.content ?? '') });
+                    break;
+                case SESSION_EVENTS.ASSISTANT_MESSAGE: {
+                    if (d.content && String(d.content).trim()) {
+                        appendMessage({ kind: 'assistant', id: `a_${event.seq}`, content: String(d.content) });
+                    }
+                    for (const call of Array.isArray(d.toolCalls) ? d.toolCalls : []) {
+                        appendMessage({ kind: 'tool', callId: call.callId, name: call.name, arguments: call.arguments || {}, status: 'running', result: null, isError: false });
+                    }
+                    break;
+                }
+                case SESSION_EVENTS.TOOL_CALL:
+                    appendMessage({ kind: 'tool', callId: d.callId, name: d.name, arguments: d.arguments || {}, status: 'running', result: null, isError: false });
+                    break;
+                case SESSION_EVENTS.TOOL_RESULT:
+                    updateToolCard(d.callId, { status: d.isError ? 'error' : 'done', result: d.content ?? '' });
+                    break;
+                case SESSION_EVENTS.TURN_END:
+                    if (d.outcome === 'aborted') appendMessage({ kind: 'system', tone: 'warn', content: '■ 已中止' });
+                    else if (d.outcome === 'error') appendMessage({ kind: 'system', tone: 'error', content: `■ turn 异常结束：${d.error || ''}` });
+                    refreshSessionList(currentSessionId);
+                    break;
+                default:
+                    break;
+            }
+        };
+        const onApprovalRequest = (req) => renderApprovalCard(req);
+        const onApprovalResolved = ({ requestId }) => removeApprovalCard(requestId);
+
+        ctx.on(SESSION_EVENTS.SESSION_EVENT, onSessionEvent);
+        ctx.on(APPROVAL_EVENTS.APPROVAL_REQUEST, onApprovalRequest);
+        ctx.on(APPROVAL_EVENTS.APPROVAL_RESOLVED, onApprovalResolved);
+        unsubscribers.push(() => ctx.off(SESSION_EVENTS.SESSION_EVENT, onSessionEvent));
+        unsubscribers.push(() => ctx.off(APPROVAL_EVENTS.APPROVAL_REQUEST, onApprovalRequest));
+        unsubscribers.push(() => ctx.off(APPROVAL_EVENTS.APPROVAL_RESOLVED, onApprovalResolved));
+    }
+
+    /* ------------------------------ 挂载 ------------------------------ */
+
+    function mount(container) {
+        root = h('div', 'stdsh-chat');
+        root.innerHTML = `
+            <div class="stdsh-session-bar">
+                <select class="stdsh-session-select" id="stdsh-session-select" aria-label="历史会话"></select>
+                <button type="button" class="stdsh-icon-btn" id="stdsh-new-session" title="新建会话">＋</button>
+                <button type="button" class="stdsh-icon-btn" id="stdsh-delete-session" title="删除当前会话">🗑</button>
+                <span class="stdsh-session-title" id="stdsh-session-title"></span>
+            </div>
+            <div class="stdsh-chat-scroll" id="stdsh-chat-scroll" aria-live="polite"></div>
+            <div class="stdsh-composer">
+                <textarea id="stdsh-chat-input" class="stdsh-chat-input" rows="1"
+                    placeholder="输入任务，Enter 发送 / Shift+Enter 换行…" aria-label="对话输入"></textarea>
+                <div class="stdsh-composer-actions">
+                    <button type="button" class="stdsh-btn" id="stdsh-chat-abort" disabled>中止</button>
+                    <button type="button" class="stdsh-btn primary" id="stdsh-chat-send">发送</button>
+                </div>
+            </div>`;
+        container.appendChild(root);
+
+        scrollEl = root.querySelector('#stdsh-chat-scroll');
+        inputEl = root.querySelector('#stdsh-chat-input');
+        sendBtn = root.querySelector('#stdsh-chat-send');
+        abortBtn = root.querySelector('#stdsh-chat-abort');
+        sessionSelect = root.querySelector('#stdsh-session-select');
+        newSessionBtn = root.querySelector('#stdsh-new-session');
+        deleteSessionBtn = root.querySelector('#stdsh-delete-session');
+        sessionTitleEl = root.querySelector('#stdsh-session-title');
+
+        emptyHint = h('div', 'stdsh-chat-empty', '开始对话吧。输入任务后，DSH 内核会规划步骤并调用工具。');
+        scrollEl.appendChild(emptyHint);
+
+        sendBtn.addEventListener('click', send);
+        abortBtn.addEventListener('click', abortCurrentAgent);
+        newSessionBtn.addEventListener('click', newSession);
+        deleteSessionBtn.addEventListener('click', deleteCurrentSession);
+        sessionSelect.addEventListener('change', () => switchSession(sessionSelect.value));
+        inputEl.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+                e.preventDefault();
+                send();
+            }
+        });
+        // 自适应高度
+        inputEl.addEventListener('input', () => {
+            inputEl.style.height = 'auto';
+            inputEl.style.height = `${Math.min(inputEl.scrollHeight, 120)}px`;
+        });
+
+        bindEvents();
+        refreshSessionList();
+
+        // 首次打开：优先恢复最近会话，否则新建空白会话
+        const stored = ctx.persistence?.listStored?.() || [];
+        if (stored.length > 0) {
+            switchSession(stored[0].id);
+        } else {
+            newSession();
+        }
+        return root;
+    }
+
+    function dispose() {
+        unsubscribers.forEach(fn => { try { fn(); } catch { /* ignore */ } });
+        unsubscribers = [];
+        abortCurrentAgent();
+        root?.remove();
+        root = null;
+    }
+
+    return {
+        mount,
+        dispose,
+        send,
+        newSession,
+        switchSession,
+        get currentSessionId() { return currentSessionId; },
+        get busy() { return busy; },
+    };
+}

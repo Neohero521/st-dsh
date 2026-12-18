@@ -36,8 +36,15 @@ export const TOOL_EVENTS = {
     TOOLS_RESULT: 'tools/result',           // observe：冻结的最终结果
 };
 
+// 工具审批域（对应 dsh approval.request 的浏览器精简版）。
+export const APPROVAL_EVENTS = {
+    APPROVAL_REQUEST: 'approval/request',   // emit：UI 监听后渲染审批卡片
+    APPROVAL_RESOLVED: 'approval/resolved',   // emit：决策完成（allowed/rejected/cancelled）
+};
+
 export const ALL_EVENTS = {
     ...SESSION_EVENTS,
     ...AGENT_EVENTS,
     ...TOOL_EVENTS,
+    ...APPROVAL_EVENTS,
 };

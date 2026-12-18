@@ -1,12 +1,14 @@
 // src/ui.js
-// 原生 DOM 面板（不依赖 jQuery）：扩展设置卡片 + 右下角悬浮球 + dsh 事件流自检面板。
+// 原生 DOM 面板（不依赖 jQuery）：扩展设置卡片 + 右下角悬浮球 + dsh 风格对话工作台 + 事件日志。
 // 所有类名统一 stdsh- 前缀，避免与酒馆原生样式或其他扩展冲突。
-// v0.3.0：面板订阅 dsh 内核 session/event，实时呈现 turn/step、工具调用与结果。
+// v0.4.0：面板升级为双 tab——「对话」（chat.js 工作台：消息流/输入/审批/会话持久化）
+// 与「日志」（内核 session/event 自检流）。保留 buildSettingsCard/buildFab/togglePanel/runSelfTest/initUI 导出。
 import { getSettings, saveSettings } from './settings.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from './planner.js';
 import { SESSION_EVENTS, AGENT_EVENTS } from './dsh/events.js';
+import { createChatView } from './ui/chat.js';
 
-const VERSION = '0.3.3';
+const VERSION = '0.4.0';
 
 let panelEl = null;
 let overlayEl = null;
@@ -17,6 +19,8 @@ let statsEl = null;
 let busy = false;
 let currentAgent = null;
 let dshCtx = null;
+let chatView = null;
+let activeTab = 'chat';
 
 function el(tag, className, html) {
     const node = document.createElement(tag);
@@ -119,10 +123,12 @@ export function buildSettingsCard() {
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
-                <p class="stdsh-hint">高保真移植 DeepSeek Harness（dsh）内核：Cordis 风格 Context/Service/Events、Session 追加日志、Tools 防护管线、Agent turn/step 状态机与 systemPrompt 段装配。不勾「真实生成」时走离线 Demo 适配器自检。</p>
+                <p class="stdsh-hint">高保真移植 DeepSeek Harness（dsh）内核：Cordis 风格 Context/Service/Events、Session 追加日志、Tools 防护管线、Agent turn/step 状态机、工具审批与会话持久化。打开面板进入「对话」工作台；不勾「真实生成」时走离线 Demo 适配器。</p>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="enabled"> 启用扩展（构建悬浮球与面板）</label>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="showFab"> 显示右下角悬浮球</label>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="useRealGenerate"> 真实生成（用酒馆当前 API 规划，需已配置模型）</label>
+                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="autoApproveLow"> 低危工具自动放行（中高危弹审批卡片）</label>
+                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="persistSessions"> 会话持久化（刷新后可恢复历史对话）</label>
                 <label class="stdsh-row">最大步数
                     <input type="number" class="stdsh-num" data-key="maxSteps" min="1" max="100" step="1">
                 </label>
@@ -130,7 +136,7 @@ export function buildSettingsCard() {
                     <input type="number" class="stdsh-num" data-key="maxTokens" min="256" max="65536" step="256">
                 </label>
                 <div class="stdsh-row">
-                    <button type="button" class="stdsh-btn" id="stdsh-open-panel">打开面板 / 自检</button>
+                    <button type="button" class="stdsh-btn" id="stdsh-open-panel">打开对话工作台</button>
                 </div>
             </div>
         </div>`;
@@ -195,6 +201,22 @@ export function toggleFab(show) {
     if (fabEl) fabEl.style.display = show ? '' : 'none';
 }
 
+function switchTab(tab) {
+    activeTab = tab;
+    panelEl?.querySelectorAll('.stdsh-tab').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === tab);
+    });
+    const chatPane = panelEl?.querySelector('#stdsh-tab-chat');
+    const logPane = panelEl?.querySelector('#stdsh-tab-log');
+    if (chatPane) chatPane.classList.toggle('active', tab === 'chat');
+    if (logPane) logPane.classList.toggle('active', tab === 'log');
+    if (tab === 'chat') {
+        // 切回对话时滚动到底部
+        const scroll = panelEl?.querySelector('#stdsh-chat-scroll');
+        if (scroll) scroll.scrollTop = scroll.scrollHeight;
+    }
+}
+
 export function buildPanel() {
     if (panelEl) return;
 
@@ -218,13 +240,20 @@ export function buildPanel() {
                 <button type="button" class="stdsh-icon-btn" id="stdsh-close" title="关闭">✕</button>
             </div>
         </div>
+        <div class="stdsh-tabs" role="tablist">
+            <button type="button" class="stdsh-tab active" data-tab="chat" role="tab">对话</button>
+            <button type="button" class="stdsh-tab" data-tab="log" role="tab">事件日志</button>
+        </div>
         <div class="stdsh-panel-body">
-            <div class="stdsh-toolbar">
-                <button type="button" class="stdsh-btn primary" id="stdsh-self-test">运行自检</button>
-                <button type="button" class="stdsh-btn" id="stdsh-abort" disabled>中止</button>
-                <button type="button" class="stdsh-btn" id="stdsh-clear-log">清空日志</button>
-            </div>
-            <div class="stdsh-log" id="stdsh-log"></div>
+            <section class="stdsh-tab-pane active" id="stdsh-tab-chat" role="tabpanel"></section>
+            <section class="stdsh-tab-pane" id="stdsh-tab-log" role="tabpanel">
+                <div class="stdsh-toolbar">
+                    <button type="button" class="stdsh-btn primary" id="stdsh-self-test">运行自检</button>
+                    <button type="button" class="stdsh-btn" id="stdsh-abort" disabled>中止</button>
+                    <button type="button" class="stdsh-btn" id="stdsh-clear-log">清空日志</button>
+                </div>
+                <div class="stdsh-log" id="stdsh-log"></div>
+            </section>
         </div>`;
     document.body.appendChild(panelEl);
 
@@ -242,6 +271,22 @@ export function buildPanel() {
             appendLog('warn', '已请求中止当前 turn…');
         }
     });
+    panelEl.querySelectorAll('.stdsh-tab').forEach(btn => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    // 挂载对话工作台（懒挂载一次；面板关闭后保留状态）
+    const chatHost = panelEl.querySelector('#stdsh-tab-chat');
+    if (chatHost && dshCtx && !chatView) {
+        chatView = createChatView(dshCtx, {
+            onBusyChange: (value) => {
+                setStatus(value ? '运行中…' : '就绪', value ? 'busy' : 'idle');
+                const abortBtn = panelEl?.querySelector('#stdsh-abort');
+                if (abortBtn) abortBtn.disabled = !value;
+            },
+        });
+        chatView.mount(chatHost);
+    }
     refreshStats();
 }
 
@@ -266,7 +311,8 @@ export function togglePanel(force) {
     if (open) {
         if (isMobileLayout()) document.body.classList.add('stdsh-lock');
         refreshStats();
-        appendLog('info', '面板已打开。点击「运行自检」验证 dsh 内核 turn/step 闭环。');
+        switchTab(activeTab);
+        appendLog('info', '面板已打开。「对话」页可直接发任务；「事件日志」页可运行自检验证内核闭环。');
     } else {
         document.body.classList.remove('stdsh-lock');
     }

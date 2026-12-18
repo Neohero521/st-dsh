@@ -1,6 +1,6 @@
 # ST DSH · 酒馆内的 dsh
 
-SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.3.3**：Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配与 llm 适配器接缝，零服务端改动；并完成移动端竖屏 bottom-sheet 适配与浮层定位修复。
+SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.4.0**：在既有内核（Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝）之上，新增**酒馆内 dsh 风格对话工作台**（消息流 / 输入发送 / 中止 / 工具调用卡片 / 审批卡片 / 会话列表与 localStorage 持久化恢复）与**工具审批服务**，零服务端改动；移动端竖屏 bottom-sheet 全量适配。
 
 > 架构、命名与事件语义参考 deepseek-ai/deepseek-harness（MIT License, Copyright (c) 2026 DeepSeek）。本扩展是面向浏览器运行时的**语义级精简移植**，不是 dsh TypeScript + Cordis + Node monorepo 的逐文件复制；对应关系见 [NOTICE.md](./NOTICE.md)。
 
@@ -14,7 +14,10 @@ SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com
 - **SystemPrompt 段装配**（`src/dsh/system-prompt.js`）：`ctx.systemPrompt.section({name, text, order})` 可逆注册，`assemble(tools)` 按序拼接并追加工具 schema 段。
 - **LLM 接缝**（`src/dsh/llm.js`）：`ctx.llm.registerAdapter(name, adapter)`；内置 `st`（酒馆 `generateRaw`）与 `demo`（离线自检）两个适配器。
 - **Agent 注册表**（`src/dsh/agents.js`）：`ctx.agents.create({sessionId, agentOptions, setup})` 返回带 `run/abort/dispose` 的 AgentHandle，广播 `agent/created`。
-- **酒馆集成**：扩展设置卡片（`#extensions_settings`）、悬浮球、dsh 事件流自检面板（turn/step/工具调用实时日志、工具/会话计数、中止按钮）；桌面端右下角悬浮球，移动端竖屏左下角悬浮球 + 贴底 bottom-sheet 面板、遮罩点击关闭、背景滚动锁、安全区与 ≥40px 触摸目标适配。
+- **工具审批服务**（`src/dsh/approval.js`）：`ctx.approval.request()` 发起审批，决策 `allowed-once / allowed-always / rejected / cancelled / unavailable`；作为插件接入 `tools/pre-execute` waterfall，拒绝时工具管线返回 `TOOL_DENIED`。低危工具在 `autoApproveLow` 下自动放行，中高危弹审批卡片，`allowed-always` 记忆本会话内的工具，无 UI 时按 `defaultDenyHigh` 安全兜底。
+- **会话持久化**（`src/dsh/persistence.js`）：`PersistenceService` 订阅 `session/event` 防抖落盘到 localStorage（`st-dsh:session:<id>` + `st-dsh:index` 索引），`listStored / loadSession / deleteSession / restoreAll / clearAll`；`Session.fromStored()` 回填事件与 seq 且不重复广播，刷新后可在会话列表恢复历史对话。
+- **对话工作台**（`src/ui/chat.js` + `src/ui/chat-model.js`）：面板「对话 / 事件日志」双 tab。对话页含会话栏（历史下拉 / 新建 / 删除）、消息流（用户 / 助手 / 工具调用折叠卡片 / 审批卡片 / 系统提示）、底部自适应输入框（Enter 发送、Shift+Enter 换行、中文输入法组合态不误发）、发送 / 中止；事件日志页保留 turn/step 自检流。
+- **酒馆集成**：扩展设置卡片（`#extensions_settings`）、悬浮球、双 tab 面板；桌面端右下角悬浮球，移动端竖屏左下角悬浮球 + 贴底 bottom-sheet 面板、遮罩点击关闭、背景滚动锁、安全区与 ≥40px 触摸目标适配，对话消息流独立滚动、输入区固定底部。
 - **调试出口**：浏览器控制台 `window.STDSH`（`ctx` 内核、`run()` / `selfTest()` / `open()` / `close()`）。
 
 ## 安装
@@ -40,16 +43,29 @@ git clone https://github.com/Neohero521/st-dsh.git \
 
 ## 使用
 
+### 对话工作台（v0.4.0 起默认入口）
+
 1. 打开酒馆「扩展设置」，找到 **ST DSH** 卡片，确认「启用扩展」勾选；
-2. 桌面端点击右下角 **DSH** 悬浮球；移动端竖屏点击左下角 **DSH** 悬浮球（避开右下角发送键与其他扩展浮动球），或在扩展设置卡片点「打开面板 / 自检」；
-3. **离线自检**：不勾「真实生成」，直接点「运行自检」。Demo 适配器会先调用 `echo` 工具，再基于工具结果产出最终回复，面板事件流可看到完整 turn/step 闭环；
-4. **真实 Agent**：先在酒馆「API 连接」配好模型，勾选「真实生成（用酒馆当前 API 规划）」，设置最大步数与单次生成上限，再点自检。模型按文本工具协议输出调用，Tools 管线执行后把结果回灌继续规划；
-5. 运行中可点「中止」取消当前 turn（AbortSignal 贯穿 llm 与工具执行）；
-6. 控制台调试：
+2. 桌面端点击右下角 **DSH** 悬浮球；移动端竖屏点击左下角 **DSH** 悬浮球（避开右下角发送键与其他扩展浮动球），或在扩展设置卡片点「打开对话工作台」；
+3. 面板默认停在「**对话**」页：
+   - 底部输入框输入任务，**Enter 发送**、Shift+Enter 换行（中文输入法组词时不会误发）；
+   - 助手回复、工具调用（可点开看参数与结果）、审批卡片、中止提示都会实时出现在消息流；
+   - 中高危工具会弹出审批卡：**允许一次 / 始终允许 / 拒绝**；低危工具在「低危工具自动放行」开启时直接执行；
+   - 顶部会话栏可切换历史会话、新建会话、删除当前会话；开启「会话持久化」后刷新页面历史仍在；
+   - 运行中「发送」变为「中止」，点击可取消当前 turn（AbortSignal 贯穿 llm 与工具执行）。
+4. 不勾「真实生成」时，对话走内置 **Demo 适配器**（离线可跑通：先调 `echo` 再产出回复），适合先验证界面与内核；勾选「真实生成」并在酒馆「API 连接」配好模型后，对话会用酒馆当前 API 规划。
+
+### 事件日志与自检
+
+切到「**事件日志**」页可看 turn/step/工具调用的完整内核事件流，点「运行自检」验证离线闭环（Demo 适配器先调 `echo` 再产出最终回复）。
+
+### 控制台调试
 
 ```js
 STDSH.ctx.tools.getAll();                          // 查看已注册工具
 STDSH.ctx.sessions.list();                         // 查看内存会话
+STDSH.ctx.persistence.listStored();                // 查看已持久化会话摘要
+await STDSH.ctx.approval.request({ name: 'echo', risk: 'medium', arguments: {} }); // 手动发起审批
 await STDSH.selfTest();                            // 面板同款自检（按当前设置）
 await STDSH.run('你好');                            // Demo 适配器跑一轮
 await STDSH.run('查一下当前聊天', { real: true });   // 用酒馆当前 API 真实规划
@@ -70,13 +86,18 @@ st-dsh/
 │   ├── settings.js            # extension_settings['st-dsh'] 持久化
 │   ├── planner.js             # st/demo 两个 llm 适配器 + generateRaw 动态加载
 │   ├── tool-protocol.js       # 工具调用协议解析 / 系统提示词生成（纯函数）
-│   ├── ui.js                  # 设置卡片、悬浮球、事件流面板与自检
+│   ├── ui.js                  # 设置卡片、悬浮球、双 tab 面板（对话/日志）与自检
+│   ├── ui/
+│   │   ├── chat.js            # 对话工作台：消息流/输入/审批卡/会话栏/发送中止
+│   │   └── chat-model.js      # 无 DOM 视图模型：事件归约/转义/轻量格式化/标题
 │   ├── dsh/                   # —— dsh 内核浏览器 ESM 移植 ——
 │   │   ├── index.js           # mountDsh：按依赖顺序装配核心服务
 │   │   ├── context.js         # Cordis 风格 Context：plugin/service/事件/effect
-│   │   ├── events.js          # session/* / agent/* / tools/* 事件常量
-│   │   ├── session.js         # Session 追加日志 + SessionStore（内存）
+│   │   ├── events.js          # session/* / agent/* / tools/* / approval/* 事件常量
+│   │   ├── session.js         # Session 追加日志 + SessionStore（内存）+ fromStored
 │   │   ├── tools.js           # defineTool / ToolRegistry / 执行管线
+│   │   ├── approval.js        # 工具审批服务（pre-execute 决策 + 审批事件）
+│   │   ├── persistence.js      # 会话持久化（localStorage/内存后端 + 索引 + 恢复）
 │   │   ├── system-prompt.js   # 提示段注册与 assemble
 │   │   ├── llm.js             # ctx.llm 适配器接缝
 │   │   ├── agents.js          # AgentRegistry + AgentHandle
@@ -87,7 +108,12 @@ st-dsh/
     ├── dsh-context.test.js    # 容器：服务/五种事件/插件生命周期
     ├── dsh-session.test.js    # 日志 seq/广播/deriveMessages/仓库
     ├── dsh-tools.test.js      # 注册/成功/未知/拒绝/守卫/参数/中止
+    ├── dsh-approval.test.js   # 自动放行/记忆/拒绝/取消/无 UI 兜底
+    ├── dsh-persistence.test.js# 自动保存/索引/恢复/删除/防抖/fromStored
     ├── dsh-agent-loop.test.js # 完整 turn、abort 闭合、agent 事件、pre-step
+    ├── chat-model.test.js     # 事件归约/转义/格式化/标题/风险标签
+    ├── mobile-responsive.test.js # 移动端 CSS/交互防回归（含对话工作台）
+    ├── extension-loading.test.js  # ESM 路径 + 真实加载 + open 面板冒烟
     └── tool-protocol.test.js  # 协议解析、JSON 修复、消息映射
 ```
 
@@ -99,7 +125,7 @@ st-dsh/
 npm test
 ```
 
-当前 **42 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、离线自检、真实生成、中止与移动端布局。
+当前 **69 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、对话工作台发送/审批/会话恢复、离线自检、真实生成、中止与移动端布局。
 
 ## 路线图
 
@@ -108,9 +134,10 @@ npm test
 - [x] v0.3.1：修复 ESM 入口路径致命 bug，插件在酒馆内可正常加载；
 - [x] v0.3.2：移动端竖屏 bottom-sheet / 横屏抽屉 / 安全区 / 触摸目标 / 遮罩滚动锁 / ARIA；
 - [x] v0.3.3：修复 ST 移动端 `<html>` transform 包含块塌缩导致浮层跑到视口外（手机打不开），浮层 z-index 置顶、竖屏 FAB 移至左下避让第三方浮动球；
+- [x] v0.4.0：酒馆内 dsh 风格对话工作台（消息流/输入发送/中止/工具卡片/会话栏）、工具审批服务（风险分级 + 审批卡片 + 始终允许记忆）、localStorage 会话持久化与刷新恢复；
 - [ ] 流式生成接入（`generateRaw` 流式 / 打字机）与 `agent/assistant-stream` 事件；
-- [ ] 工具调用审批与风险分级（`tools/pre-execute` ask 决策 + 面板审批 UI）；
-- [ ] 会话持久化（localStorage / 酒馆聊天楼层）与历史压缩、fork；
+- [ ] 会话历史压缩、fork 与酒馆聊天楼层双向同步；
+- [ ] `@` 引用角色/世界书/文件、`/` 斜杠命令与命令面板；
 - [ ] 酒馆原生工具：STscript 斜杠命令、世界书、角色卡、正则、MVU 变量；
 - [ ] 移动端魔法棒（魔杖菜单）入口；
 - [ ] 第三方工具模块的插件化加载与热重载；
@@ -118,6 +145,7 @@ npm test
 
 ## 更新日志
 
+- **v0.4.0**：面板升级为「对话 / 事件日志」双 tab。新增 `src/ui/chat.js` 对话工作台（消息流、自适应输入框、Enter 发送/Shift+Enter 换行/输入法组合态保护、发送与中止、工具调用折叠卡片、审批卡片、会话栏新建/切换/删除）与无 DOM 视图模型 `src/ui/chat-model.js`（事件归约、HTML 转义、轻量代码块/行内代码格式化、标题提取、风险标签）；新增 `src/dsh/approval.js` 工具审批服务（allowed-once/allowed-always/rejected/cancelled/unavailable，接入 `tools/pre-execute`，低危自动放行、无 UI 安全兜底、alwaysAllow 记忆）；新增 `src/dsh/persistence.js` 会话持久化（localStorage/内存后端、防抖落盘、索引、`Session.fromStored` 恢复、删除/清空）；`Session` 增加 `fromStored`，`events.js` 增加 approval 事件域，设置新增 `autoApproveLow/persistSessions` 开关；移动端对话消息流独立滚动、输入区固定底部、审批/发送触摸目标 ≥42px。新增 27 个测试（累计 69 个），扩展加载冒烟测试实际 open 面板挂载 chat 视图。
 - **v0.3.3**：修复移动端竖屏打不开——ST 移动端在 `<html>` 上挂 `transform/perspective` 且 `body` 固定定位导致 html 高度塌缩为 0，`position:fixed` 的 FAB/面板/遮罩以 html 为包含块被推到视口外；≤1000px 改为 `position:absolute`（相对固定的 body，视觉等同 fixed）。浮层 z-index 提升至接近 int32 上限以压过写卡器等第三方常驻浮动球；竖屏 FAB 移至左下角并重置 right，横屏同步移至左侧；补 `touch-action` 对抗 ST body 的 `touch-action:none`；新增 4 个移动端防回归测试（累计 42 个）。
 - **v0.3.2**：移动端竖屏 bottom-sheet 面板、遮罩点击关闭与背景滚动锁、安全区适配、≥40px 触摸目标、输入框 16px 防 iOS 缩放、横屏右侧抽屉、超窄屏兜底与对话框 ARIA；新增 3 个静态适配测试。
 - **v0.3.1**：修复扩展入口 ESM 相对路径在酒馆扩展加载器下解析失败导致「装了打不开」的致命问题；新增真实 ESM 加载冒烟测试。
@@ -127,7 +155,7 @@ npm test
 
 ## 安全说明
 
-内置 `echo` 工具只做本地文本回显，不触碰酒馆数据、不发起网络请求；真实规划仅调用酒馆自身的生成接口。Tools 管线已预留 `pre-execute` 审批与 guard 机制，后续接入 STscript、文件系统或 Shell 后，相关工具会被标记为高危并进入审批流程；不要在不受信任的 Agent 任务中批准代码执行或文件写入。
+内置 `echo` 工具只做本地文本回显，不触碰酒馆数据、不发起网络请求；真实规划仅调用酒馆自身的生成接口。Tools 管线已接入 `pre-execute` 审批：中高危工具默认弹出审批卡片，低危工具可在设置中自动放行，无审批界面时中高危安全拒绝；后续接入 STscript、文件系统或 Shell 后，相关工具会被标记为高危并进入审批流程；不要在不受信任的 Agent 任务中批准代码执行或文件写入。会话历史仅保存在浏览器 localStorage（`st-dsh:` 前缀），可在会话栏删除或清空。
 
 ## 许可证
 

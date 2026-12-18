@@ -87,6 +87,21 @@ export class Session {
     toJSON() {
         return { id: this.id, meta: this.meta, events: this.events };
     }
+
+    /**
+     * 从持久化 JSON 重建 Session（不重新 append，避免重复广播/seq 错乱）。
+     * @param {{id:string, meta?:object, events?:Array}} data
+     * @param {object} [ctx]
+     * @returns {Session}
+     */
+    static fromStored(data, ctx = null) {
+        if (!data || typeof data !== 'object') throw new Error('Session.fromStored: 数据必须是对象');
+        const session = new Session(data.id, { ctx, meta: data.meta || {} });
+        session.events = Array.isArray(data.events) ? data.events.map(e => ({ ...e })) : [];
+        session.seq = session.events.reduce((max, e) => Math.max(max, Number(e?.seq) || 0), 0);
+        session.closed = false;
+        return session;
+    }
 }
 
 /** 内存会话仓库，注册为 ctx.sessions（对应 dsh-session-store 的无后端形态）。 */

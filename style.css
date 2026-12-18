@@ -537,3 +537,383 @@ body.stdsh-lock {
         display: none;
     }
 }
+
+/* ============================== v0.4.0 对话工作台 ============================== */
+
+/* Tabs */
+.stdsh-tabs {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 4px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
+    background: rgba(0, 0, 0, 0.12);
+}
+.stdsh-tab {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: inherit;
+    opacity: 0.62;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 9px 14px;
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    touch-action: manipulation;
+}
+.stdsh-tab.active {
+    opacity: 1;
+    color: #8fd0ff;
+    border-bottom-color: #5ab8ff;
+}
+
+/* Tab panes：面板 body 内只显示当前 tab，对话 pane 自身撑满 */
+.stdsh-panel-body {
+    gap: 0;
+    padding: 0;
+    overflow: hidden;
+}
+.stdsh-tab-pane {
+    display: none;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1;
+    height: 100%;
+}
+.stdsh-tab-pane.active {
+    display: flex;
+}
+#stdsh-tab-log {
+    padding: 12px 14px 14px;
+    gap: 10px;
+}
+#stdsh-tab-log .stdsh-log {
+    flex: 1;
+    min-height: 180px;
+    max-height: 46vh;
+}
+
+/* 对话根容器 */
+.stdsh-chat {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.1);
+}
+
+/* 会话栏 */
+.stdsh-session-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.08));
+    background: rgba(255, 255, 255, 0.03);
+}
+.stdsh-session-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    appearance: none;
+    background: rgba(0, 0, 0, 0.3);
+    color: inherit;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+    border-radius: 8px;
+    padding: 7px 8px;
+    font-size: 12.5px;
+    max-width: 100%;
+}
+.stdsh-session-title {
+    flex: 0 0 auto;
+    max-width: 34%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    opacity: 0.55;
+}
+.stdsh-session-bar .stdsh-icon-btn {
+    flex: 0 0 auto;
+}
+
+/* 消息流 */
+.stdsh-chat-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 12px 12px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
+}
+.stdsh-chat-empty {
+    margin: auto;
+    text-align: center;
+    font-size: 12.5px;
+    line-height: 1.7;
+    opacity: 0.5;
+    padding: 24px 16px;
+}
+.stdsh-msg {
+    display: flex;
+    width: 100%;
+}
+.stdsh-msg-user { justify-content: flex-end; }
+.stdsh-msg-assistant { justify-content: flex-start; }
+.stdsh-msg-system { justify-content: center; }
+.stdsh-bubble {
+    max-width: 86%;
+    padding: 9px 12px;
+    border-radius: 14px;
+    font-size: 13.5px;
+    line-height: 1.65;
+    white-space: normal;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+.stdsh-msg-user .stdsh-bubble {
+    background: linear-gradient(135deg, #4a7dff, #6a5cff);
+    color: #fff;
+    border-bottom-right-radius: 4px;
+}
+.stdsh-msg-assistant .stdsh-bubble {
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.08));
+    border-bottom-left-radius: 4px;
+}
+.stdsh-msg-system {
+    font-size: 12px;
+    opacity: 0.85;
+}
+.stdsh-msg-system::before {
+    content: "";
+}
+.stdsh-tone-warn { color: #ffd479; }
+.stdsh-tone-error { color: #ff9b9b; }
+.stdsh-tone-info { opacity: 0.7; }
+
+.stdsh-bubble .stdsh-codeblock {
+    margin: 6px 0 2px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.45);
+    overflow-x: auto;
+    font-size: 12px;
+}
+.stdsh-bubble .stdsh-codeblock code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre;
+}
+.stdsh-inline-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    background: rgba(0, 0, 0, 0.35);
+    padding: 1px 5px;
+    border-radius: 5px;
+}
+
+/* 工具调用卡片 */
+.stdsh-tool-card {
+    align-self: stretch;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.22);
+    overflow: hidden;
+}
+.stdsh-tool-card.stdsh-tool-done { border-color: rgba(120, 220, 150, 0.3); }
+.stdsh-tool-card.stdsh-tool-error { border-color: rgba(255, 120, 120, 0.4); }
+.stdsh-tool-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: inherit;
+    padding: 8px 10px;
+    cursor: pointer;
+    text-align: left;
+    font-size: 12.5px;
+    touch-action: manipulation;
+}
+.stdsh-tool-icon { flex: 0 0 auto; }
+.stdsh-tool-name {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-weight: 600;
+    color: #7cc4ff;
+}
+.stdsh-tool-status { margin-left: auto; font-size: 11px; opacity: 0.7; }
+.stdsh-tool-chevron { opacity: 0.5; transition: transform 0.15s ease; }
+.stdsh-tool-head[aria-expanded="true"] .stdsh-tool-chevron { transform: rotate(90deg); }
+.stdsh-tool-body {
+    padding: 4px 10px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.stdsh-tool-args {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    opacity: 0.72;
+    word-break: break-all;
+}
+.stdsh-tool-result {
+    margin: 0;
+    padding: 8px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.35);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+/* 审批卡片 */
+.stdsh-approval {
+    align-self: stretch;
+    border: 1px solid rgba(255, 190, 90, 0.45);
+    border-radius: 12px;
+    background: linear-gradient(180deg, rgba(255, 180, 60, 0.12), rgba(255, 180, 60, 0.05));
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.stdsh-approval-resolved { opacity: 0.72; }
+.stdsh-approval-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.stdsh-approval-title { font-size: 13px; font-weight: 700; color: #ffd479; }
+.stdsh-approval-risk {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 9px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+.stdsh-risk-low { background: rgba(120, 220, 150, 0.18); color: #9be7a8; }
+.stdsh-risk-medium { background: rgba(255, 200, 80, 0.2); color: #ffd479; }
+.stdsh-risk-high { background: rgba(255, 100, 100, 0.22); color: #ff9b9b; }
+.stdsh-approval-tool {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #ffe3b0;
+}
+.stdsh-approval-args {
+    margin: 0;
+    padding: 8px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.32);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 140px;
+    overflow-y: auto;
+}
+.stdsh-approval-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.stdsh-approval-actions .stdsh-btn { flex: 1 1 auto; min-width: 0; }
+.stdsh-btn-danger {
+    background: rgba(220, 70, 70, 0.22) !important;
+    border-color: rgba(255, 120, 120, 0.4) !important;
+    color: #ffb0b0 !important;
+}
+.stdsh-approval-done { font-size: 12.5px; font-weight: 600; opacity: 0.85; }
+
+/* 输入区 */
+.stdsh-composer {
+    flex: 0 0 auto;
+    padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
+    background: rgba(0, 0, 0, 0.18);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.stdsh-chat-input {
+    width: 100%;
+    resize: none;
+    max-height: 120px;
+    min-height: 40px;
+    box-sizing: border-box;
+    border-radius: 10px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    background: rgba(0, 0, 0, 0.3);
+    color: inherit;
+    padding: 9px 11px;
+    font-size: 14px;
+    line-height: 1.5;
+    font-family: inherit;
+    outline: none;
+}
+.stdsh-chat-input:focus { border-color: rgba(90, 184, 255, 0.6); }
+.stdsh-composer-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+}
+.stdsh-composer-actions .stdsh-btn { min-width: 76px; }
+
+/* 对话区触摸滚动 */
+.stdsh-chat-scroll,
+.stdsh-chat-input,
+.stdsh-session-select,
+.stdsh-approval-args,
+.stdsh-tool-result {
+    touch-action: pan-y;
+}
+
+/* ---------------- 对话工作台：移动端竖屏 ---------------- */
+@media (max-width: 600px) and (orientation: portrait) {
+    .stdsh-tabs { padding: 0 8px; }
+    .stdsh-tab { flex: 1 1 0; text-align: center; padding: 10px 8px; font-size: 13.5px; }
+
+    .stdsh-chat-scroll { flex: 1 1 auto; min-height: 0; padding: 10px 10px 6px; gap: 9px; }
+    .stdsh-bubble { max-width: 92%; font-size: 14px; }
+
+    .stdsh-session-bar { padding: 7px 8px; gap: 5px; }
+    .stdsh-session-select { font-size: 13px; min-height: 38px; }
+    .stdsh-session-title { display: none; }
+    .stdsh-session-bar .stdsh-icon-btn { width: 38px; height: 38px; }
+
+    .stdsh-composer { padding: 8px 8px calc(10px + env(safe-area-inset-bottom)); gap: 7px; }
+    .stdsh-chat-input { font-size: 16px; min-height: 42px; }
+    .stdsh-composer-actions .stdsh-btn { flex: 1 1 0; min-height: 42px; }
+
+    .stdsh-approval-actions .stdsh-btn { min-height: 42px; font-size: 13px; }
+    .stdsh-tool-head { min-height: 40px; }
+
+    #stdsh-tab-log { padding: 10px 12px calc(14px + env(safe-area-inset-bottom)); }
+}
+
+/* ---------------- 对话工作台：移动端横屏（小高度） ---------------- */
+@media (max-height: 500px) and (orientation: landscape) {
+    .stdsh-chat-scroll { padding: 8px 10px; }
+    .stdsh-composer { padding: 6px 10px calc(6px + env(safe-area-inset-bottom)); }
+    .stdsh-chat-input { min-height: 36px; max-height: 80px; }
+    .stdsh-composer-actions .stdsh-btn { min-height: 36px; }
+    .stdsh-session-bar { padding: 5px 8px; }
+}
+
+/* ---------------- 对话工作台：超窄屏 ---------------- */
+@media (max-width: 360px) {
+    .stdsh-bubble { max-width: 95%; font-size: 13.5px; }
+    .stdsh-approval-actions .stdsh-btn { font-size: 12px; padding: 9px 6px; }
+}

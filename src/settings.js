@@ -17,6 +17,8 @@ export const DEFAULT_SETTINGS = {
     maxTokens: 4096,       // 真实规划单次生成上限
     maxSteps: 8,            // AgentLoop 最大步数
     autoBoot: false,        // 预留：酒馆启动后自动运行任务
+    autoApproveLow: true,   // 低危工具（risk=low，如 echo）自动放行；中高危弹审批卡片
+    persistSessions: true,  // 会话持久化到 localStorage（刷新后可在会话列表恢复）
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

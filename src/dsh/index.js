@@ -10,6 +10,8 @@ import { SystemPromptService } from './system-prompt.js';
 import { LlmService } from './llm.js';
 import { AgentRegistry } from './agents.js';
 import { AgentLoopService } from './agent-loop.js';
+import { ApprovalService } from './approval.js';
+import { PersistenceService } from './persistence.js';
 import { registerEchoTool } from '../tools/echo.js';
 
 export { createContext } from './context.js';
@@ -21,6 +23,8 @@ export { SystemPromptService } from './system-prompt.js';
 export { LlmService } from './llm.js';
 export { AgentRegistry, AgentHandle } from './agents.js';
 export { AgentLoopService } from './agent-loop.js';
+export { ApprovalService, APPROVAL_DECISIONS, approvalPlugin } from './approval.js';
+export { PersistenceService, MemoryStorage, LocalStorageBackend, summarizeTitle, persistencePlugin } from './persistence.js';
 
 /**
  * 挂载 dsh 内核到给定 Context（缺省新建根 Context）。
@@ -28,6 +32,8 @@ export { AgentLoopService } from './agent-loop.js';
  * @param {object} [options]
  * @param {object} [options.loop] AgentLoopService 配置 { maxSteps, maxParallelToolCalls }
  * @param {boolean} [options.echo=true] 是否注册内置 echo 工具
+ * @param {object} [options.approval] ApprovalService 配置 { autoApproveLow, defaultDenyHigh }
+ * @param {object} [options.persistence] PersistenceService 配置 { enabled, backend, debounceMs }
  * @returns {import('./context.js').Context}
  */
 export function mountDsh(ctx, options = {}) {
@@ -39,6 +45,10 @@ export function mountDsh(ctx, options = {}) {
     root.plugin(LlmService);
     root.plugin(AgentRegistry);
     root.plugin(AgentLoopService, options.loop || {});
+    // 审批在工具管线之后挂载（pre-execute 监听器按注册顺序执行，approval 需在 execute 前决策）
+    root.plugin(ApprovalService, options.approval || {});
+    // 持久化订阅 session/event，放在最后挂载以覆盖全部会话事件
+    root.plugin(PersistenceService, options.persistence || {});
 
     if (options.echo !== false) {
         registerEchoTool(root);

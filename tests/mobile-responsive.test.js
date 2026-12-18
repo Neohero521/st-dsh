@@ -80,3 +80,88 @@ test('触摸区显式声明 touch-action，避免被 ST body none 继承影响�
     assert.ok(/\.stdsh-log\s*\{[^}]*touch-action:\s*pan-y/.test(css), '日志区应允许纵向触摸滚动');
     assert.ok(/\.stdsh-fab\s*,\s*\.stdsh-btn/.test(css), '按钮应声明 touch-action:manipulation');
 });
+
+// v0.4.0 对话工作台：消息流/输入框/审批卡/会话栏的移动端防回归
+test('对话工作台 CSS 包含消息流、输入区、工具卡、审批卡、会话栏关键类', () => {
+    const required = [
+        '.stdsh-chat',
+        '.stdsh-chat-scroll',
+        '.stdsh-composer',
+        '.stdsh-chat-input',
+        '.stdsh-session-bar',
+        '.stdsh-msg-user',
+        '.stdsh-msg-assistant',
+        '.stdsh-tool-card',
+        '.stdsh-approval',
+        '.stdsh-approval-actions',
+        '.stdsh-tab',
+    ];
+    const missing = required.filter((token) => !css.includes(token));
+    assert.deepEqual(missing, [], `style.css 缺少对话工作台类：${missing.join(', ')}`);
+});
+
+// 取某媒体查询的「最后一个」块（v0.4.0 对话样式追加在文件末尾，与旧块同名）。
+function lastMediaBlock(mediaHeader) {
+    const marker = `@media ${mediaHeader}`;
+    const idx = css.lastIndexOf(marker);
+    if (idx < 0) return '';
+    const rest = css.slice(idx);
+    const open = rest.indexOf('{');
+    let depth = 0;
+    for (let i = open; i < rest.length; i += 1) {
+        if (rest[i] === '{') depth += 1;
+        else if (rest[i] === '}') { depth -= 1; if (depth === 0) return rest.slice(0, i + 1); }
+    }
+    return rest;
+}
+
+test('对话工作台竖屏：消息流可滚动、输入框 16px、发送/中止触摸目标 ≥42px', () => {
+    const portraitBlock = lastMediaBlock('(max-width: 600px) and (orientation: portrait)');
+    assert.ok(/\.stdsh-chat-scroll\s*\{[^}]*flex:\s*1/.test(portraitBlock), '消息流应 flex:1 占满剩余高度');
+    assert.ok(/\.stdsh-chat-input\s*\{[^}]*font-size:\s*16px/.test(portraitBlock), '输入框字号 ≥16px 防 iOS 缩放');
+    assert.ok(/\.stdsh-composer-actions\s+\.stdsh-btn\s*\{[^}]*min-height:\s*42px/.test(portraitBlock), '发送/中止按钮触摸目标 ≥42px');
+    assert.ok(portraitBlock.includes('safe-area-inset-bottom'), '输入区应适配底部安全区');
+    assert.ok(/\.stdsh-approval-actions\s+\.stdsh-btn\s*\{[^}]*min-height:\s*42px/.test(portraitBlock), '审批按钮触摸目标 ≥42px');
+});
+
+test('对话工作台横屏小高度：压缩输入区高度避免挤占消息流', () => {
+    const landBlock = lastMediaBlock('(max-height: 500px) and (orientation: landscape)');
+    assert.ok(landBlock.includes('.stdsh-composer'), '横屏应覆盖 composer');
+    assert.ok(/\.stdsh-chat-input\s*\{[^}]*max-height:\s*80px/.test(landBlock), '横屏输入框应限高');
+});
+
+test('chat.js 实现发送/中止/审批 resolve/会话切换与持久化恢复', () => {
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    const required = [
+        'approval',
+        '.resolve(',
+        'agents.create',
+        'agent.run',
+        'currentAgent.abort',
+        'persistence.loadSession',
+        'persistence.listStored',
+        'persistence.deleteSession',
+        'APPROVAL_EVENTS.APPROVAL_REQUEST',
+        'SESSION_EVENTS.SESSION_EVENT',
+        'Enter',
+        'isComposing',
+    ];
+    const missing = required.filter((token) => !chat.includes(token));
+    assert.deepEqual(missing, [], `chat.js 缺少工作台交互标记：${missing.join(', ')}`);
+});
+
+test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有导出', () => {
+    const required = [
+        'stdsh-tab-chat',
+        'stdsh-tab-log',
+        'createChatView',
+        'export function buildSettingsCard',
+        'export function buildFab',
+        'export function togglePanel',
+        'export async function runSelfTest',
+        'export function initUI',
+        "VERSION = '0.4.0'",
+    ];
+    const missing = required.filter((token) => !ui.includes(token));
+    assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
+});

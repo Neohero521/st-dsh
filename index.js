@@ -1,4 +1,4 @@
-// index.js — st-dsh 入口（v0.3.3：修复移动端竖屏浮层定位被 html transform 劫持导致打不开）
+// index.js — st-dsh 入口（v0.4.0：对话工作台 + 工具审批 + 会话持久化）
 // SillyTavern 第三方扩展（纯前端 ESM，零服务端改动）。
 // 启动方式对齐 st-agent：原生 DOM ready + 酒馆上下文就绪重试，不依赖全局 jQuery。
 try { document.documentElement.dataset.stdshMod = String(Date.now()); } catch (e) { /* 标记失败不影响启动 */ }
@@ -9,7 +9,7 @@ import { createContext, mountDsh } from './src/dsh/index.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.3.3';
+const VERSION = '0.4.0';
 
 function initialize() {
     loadSettings();
@@ -19,6 +19,8 @@ function initialize() {
     const dshCtx = createContext({ name: 'st-dsh' });
     mountDsh(dshCtx, {
         loop: { maxSteps: Number(settings.maxSteps) || 8 },
+        approval: { autoApproveLow: settings.autoApproveLow !== false },
+        persistence: { enabled: settings.persistSessions !== false },
     });
 
     // 2) 注册模型适配器：酒馆 generateRaw（真实）+ 离线 Demo（自检）

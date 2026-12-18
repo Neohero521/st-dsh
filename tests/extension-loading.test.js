@@ -115,24 +115,40 @@ test('复刻 ST 目录布局后入口可被真实 ESM 加载并完成初始化�
         `export function getContext() { return globalThis.__stdshTestCtx; }\n`,
     );
 
-    // ---- 浏览器全局桩（仅够入口 initialize 同步跑完）----
+    // ---- 浏览器全局桩（够入口 initialize + open 面板/挂载 chat 视图同步跑完）----
     function makeEl(tag) {
-        return {
+        const node = {
             tagName: tag,
             className: '',
             innerHTML: '',
             textContent: '',
+            value: '',
+            disabled: false,
+            checked: false,
             style: {},
             dataset: {},
             children: [],
             appendChild(c) { this.children.push(c); return c; },
+            append(...cs) { cs.forEach((c) => this.children.push(c)); },
+            removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); return c; },
             addEventListener() {},
+            removeEventListener() {},
             querySelectorAll() { return []; },
             querySelector() { return makeEl('q'); },
-            classList: { add() {}, toggle() {} },
+            classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
             scrollTop: 0,
             scrollHeight: 0,
+            scrollTo() {},
+            focus() {},
+            blur() {},
+            remove() { if (this.parentNode) this.parentNode.removeChild(this); },
+            setAttribute() {},
+            removeAttribute() {},
+            hasAttribute() { return false; },
+            getAttribute() { return null; },
+            parentNode: null,
         };
+        return node;
     }
     globalThis.__stdshTestCtx = {
         extensionSettings: {},
@@ -147,7 +163,11 @@ test('复刻 ST 目录布局后入口可被真实 ESM 加载并完成初始化�
         createElement: (tag) => makeEl(tag),
         getElementById: (id) => (id === 'extensions_settings' ? makeEl('host') : null),
     };
-    globalThis.window = { addEventListener() {} };
+    globalThis.window = {
+        addEventListener() {},
+        matchMedia: () => ({ matches: false, addEventListener() {} }),
+        confirm: () => true,
+    };
 
     const entryUrl = pathToFileURL(path.join(extDir, 'index.js')).href;
     const mod = await import(entryUrl);
@@ -158,6 +178,13 @@ test('复刻 ST 目录布局后入口可被真实 ESM 加载并完成初始化�
     assert.ok(globalThis.window.STDSH, 'window.STDSH 调试出口应在初始化后挂载');
     assert.equal(globalThis.window.STDSH.version, expectedVersion);
     assert.equal(globalThis.window.__stdshBooted, true);
+
+    // v0.4.0：open() 会 buildPanel 并挂载 chat 工作台（chatView.mount → 会话列表/新建会话），
+    // 桩 DOM 下不应抛错；approval/persistence 服务应已装配。
+    assert.ok(globalThis.window.STDSH.ctx.approval, 'approval 服务应已挂载');
+    assert.ok(globalThis.window.STDSH.ctx.persistence, 'persistence 服务应已挂载');
+    assert.doesNotThrow(() => globalThis.window.STDSH.open(), 'open() 构建面板与 chat 视图不应抛错');
+    assert.doesNotThrow(() => globalThis.window.STDSH.close(), 'close() 关闭面板不应抛错');
 
     fs.rmSync(tmp, { recursive: true, force: true });
 });
