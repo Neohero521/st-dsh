@@ -28,7 +28,7 @@ import {
     normalizeCharacterWriteArgs, buildCharUpdateCommand,
     normalizeWorldEntryWriteArgs, normalizeMessageEditArgs,
     normalizeChatRenameArgs, normalizeApiSourceSwitchArgs,
-    isWorldBookKnown, extractCreatedEntryUid,
+    isWorldBookKnown, extractCreatedEntryUid, worldBookNameMatches, pickWorldBookList,
 } from '../dsh/st-host-read.js';
 
 function hostUnavailable() {
@@ -36,22 +36,87 @@ function hostUnavailable() {
 }
 
 /**
- * 校验世界书存在：优先官方 getWorldInfoNames() 清单（真机对不存在书可能返回 200 空 entries）；
- * 宿主未暴露清单时返回 null，由调用方用 loadWorldInfo 兜底。
- * 返回 { ok:true } 或 { ok:false, error, message }。
+ * 磁盘实时清单源是否可用：
+ *  - 宿主显式注入 host.fetchWorldBooks（单测/定制桥接）；或
+ *  - 真机 getContext() 暴露 getRequestHeaders（带 CSRF）且页面有全局 fetch。
+ * Node 单测 mock 通常两者皆无，此时不发起相对 URL fetch（Node 无 baseURL 会抛错）。
  */
-function checkWorldBookExists(host, book) {
+function diskSourceAvailable(host) {
+    if (typeof host.fetchWorldBooks === 'function') return true;
+    return typeof host.getRequestHeaders === 'function' && typeof fetch === 'function';
+}
+
+/**
+ * 抓取磁盘世界书清单（/api/worldinfo/list 直接 readdir worlds 目录，实时权威）。
+ * 优先 host.fetchWorldBooks 注入；否则用官方 getRequestHeaders 带 CSRF 发 POST。
+ * 失败/不可用返回 null（调用方降级，不硬拦截）。
+ */
+async function fetchWorldBookList(host) {
+    if (typeof host.fetchWorldBooks === 'function') {
+        const r = await host.fetchWorldBooks();
+        return pickWorldBookList(r);
+    }
+    if (typeof host.getRequestHeaders !== 'function' || typeof fetch !== 'function') return null;
+    let headers = { 'Content-Type': 'application/json' };
+    try {
+        const h = host.getRequestHeaders();
+        if (h && typeof h === 'object') headers = h;
+    } catch { /* 用默认头 */ }
+    const resp = await fetch('/api/worldinfo/list', {
+        method: 'POST',
+        headers,
+        body: '{}',
+        cache: 'no-cache',
+    });
+    if (!resp || !resp.ok) return null;
+    const data = await resp.json();
+    return pickWorldBookList(data);
+}
+
+/**
+ * 校验世界书存在（异步，双源）：
+ *  ① 官方 getWorldInfoNames()（world_names 副本，快路径，覆盖绝大多数已注册书）；
+ *  ② /api/worldinfo/list 磁盘实时清单（覆盖「saveWorldInfo 立即落盘但 world_names/settings 尚未刷新」
+ *     的同会话新建书——ST 1.19 的 saveWorldInfo 只写 cache+文件，不更新模块级 world_names）。
+ * 判定：
+ *  - 任一权威源命中 → { ok:true, exists:true, source }；
+ *  - 权威源明确不含 → { ok:false, exists:false, error:'ST_WORLD_BOOK_NOT_FOUND' }；
+ *  - 无任何可用源且 names 为空 → { ok:true, exists:null, uncertain:true }，交 loadWorldInfo 兜底。
+ */
+async function checkWorldBookExists(host, book) {
+    const wanted = String(book ?? '').trim();
     let names = null;
     try {
         if (typeof host.getWorldInfoNames === 'function') names = host.getWorldInfoNames();
         else if (Array.isArray(host.world_names)) names = host.world_names;
     } catch { names = null; }
-    const known = isWorldBookKnown(names, book);
-    if (known === false) {
-        const list = Array.isArray(names) ? names.map((n) => String(n)).join('、') : '';
-        return { ok: false, error: 'ST_WORLD_BOOK_NOT_FOUND', message: `未找到世界书「${book}」。${list ? `已注册：${list}` : ''}` };
+    const hasNames = Array.isArray(names) && names.length > 0;
+
+    if (hasNames && worldBookNameMatches(names, wanted)) {
+        return { ok: true, exists: true, source: 'world_names' };
     }
-    return { ok: true };
+
+    let disk = null;
+    if (diskSourceAvailable(host)) {
+        try { disk = await fetchWorldBookList(host); } catch { disk = null; }
+    }
+    if (Array.isArray(disk)) {
+        if (worldBookNameMatches(disk, wanted)) {
+            return { ok: true, exists: true, source: 'disk_list' };
+        }
+        const registered = hasNames ? names.map((n) => String(n)) : disk.map((n) => String(n));
+        return {
+            ok: false, exists: false, error: 'ST_WORLD_BOOK_NOT_FOUND',
+            message: `未找到世界书「${wanted}」。${registered.length ? `已注册：${registered.join('、')}` : ''}`,
+        };
+    }
+
+    // 磁盘源不可用：names 非空时沿用 v0.15.1 严格判定（官方清单可信）；names 为空则降级放行。
+    if (hasNames) {
+        const list = names.map((n) => String(n)).join('、');
+        return { ok: false, exists: false, error: 'ST_WORLD_BOOK_NOT_FOUND', message: `未找到世界书「${wanted}」。已注册：${list}` };
+    }
+    return { ok: true, exists: null, uncertain: true };
 }
 
 /** 从 loadWorldInfo 结果取 entries 对象（兼容数组/对象/空）。 */
@@ -760,12 +825,12 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             if (typeof host.loadWorldInfo !== 'function') {
                 return { ok: false, error: 'ST_WORLDINFO_UNAVAILABLE', message: '宿主未暴露 loadWorldInfo。' };
             }
-            const exists = checkWorldBookExists(host, book);
+            const exists = await checkWorldBookExists(host, book);
             if (!exists.ok) return exists;
             try {
                 const data = await host.loadWorldInfo(book);
                 if (!data || typeof data !== 'object' || !data.entries) {
-                    // 宿主未提供 world_names 清单时的兜底：loadWorldInfo 对不存在书返回 null
+                    // 数据源全不可用（uncertain）时的兜底：loadWorldInfo 对不存在书可能返回 null
                     return { ok: false, error: 'ST_WORLD_BOOK_NOT_FOUND', message: `未找到世界书「${book}」或其结构缺少 entries。` };
                 }
                 return { ok: true, book, ...projectWorldEntryList(data, { limit: args.limit }) };
@@ -976,8 +1041,10 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 return { ok: true };
             };
             try {
-                // 所有动作先校验书存在（真机空 entries 也可能是不存在的书）
-                const bookCheck = checkWorldBookExists(host, norm.book);
+                // 所有动作先校验书存在（异步双源：world_names + /api/worldinfo/list 磁盘实时清单）。
+                // 明确不存在时 create/update/delete 统一拒绝（v0.15.1 语义）；同会话刚落盘但 world_names
+                // 滞后的书由磁盘清单源识别，不会被误拒。
+                const bookCheck = await checkWorldBookExists(host, norm.book);
                 if (!bookCheck.ok) return bookCheck;
 
                 if (norm.action === 'create') {

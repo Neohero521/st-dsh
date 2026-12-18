@@ -404,6 +404,149 @@ export function isWorldBookKnown(names, book) {
     return names.map((n) => String(n)).includes(String(book));
 }
 
+/**
+ * 书名匹配：trim + 大小写不敏感（Windows 文件系统不区分大小写，ST 重命名也做忽略大小写/重音比较）。
+ * 空书名或非数组清单返回 false。
+ */
+export function worldBookNameMatches(names, book) {
+    const wanted = String(book ?? '').trim().toLowerCase();
+    if (!wanted || !Array.isArray(names)) return false;
+    return names.some((n) => String(n ?? '').trim().toLowerCase() === wanted);
+}
+
+/**
+ * 从 /api/worldinfo/list 响应提取世界书名称数组。
+ * 服务端返回 [{ file_id, name, extensions }]（name 缺省时回退 file_id=文件名去扩展名）；
+ * 兼容 { worldBooks: [] } / { data: [] } 包裹与纯字符串数组。无法识别返回 null。
+ */
+export function pickWorldBookList(data) {
+    let arr = null;
+    if (Array.isArray(data)) arr = data;
+    else if (data && Array.isArray(data.worldBooks)) arr = data.worldBooks;
+    else if (data && Array.isArray(data.data)) arr = data.data;
+    if (!arr) return null;
+    const names = [];
+    for (const item of arr) {
+        if (typeof item === 'string' && item.trim()) {
+            names.push(item.trim());
+        } else if (item && typeof item === 'object') {
+            const n = item.name ?? item.file_id ?? item.fileId;
+            if (typeof n === 'string' && n.trim()) names.push(n.trim());
+        }
+    }
+    return names;
+}
+
+/** 去掉键/值首尾成对引号并反转义（key=value 解析用）。 */
+function stripQuotedToken(raw) {
+    let v = String(raw ?? '').trim();
+    if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
+        const quote = v[0];
+        const inner = v.slice(1, -1);
+        if (quote === '"') {
+            try { return JSON.parse(v); } catch { /* 手动反转义 */ }
+        }
+        return inner.replace(/\\'/g, "'").replace(/\\\\/g, '\\');
+    }
+    return v;
+}
+
+/** key=value 分词：尊重双/单引号内空格，支持反斜杠转义；引号本身保留在 token 内。 */
+function tokenizeArgString(text) {
+    const tokens = [];
+    let cur = '';
+    let quote = null;
+    let escaped = false;
+    for (let i = 0; i < text.length; i += 1) {
+        const ch = text[i];
+        if (escaped) { cur += ch; escaped = false; continue; }
+        if (ch === '\\' && quote) { cur += ch; escaped = true; continue; }
+        if (quote) {
+            if (ch === quote) quote = null;
+            cur += ch;
+            continue;
+        }
+        if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+        if (/\s/.test(ch)) {
+            if (cur.trim()) tokens.push(cur);
+            cur = '';
+            continue;
+        }
+        cur += ch;
+    }
+    if (cur.trim()) tokens.push(cur);
+    return tokens;
+}
+
+/** key=value 的值类型推断：引号字符串 / true|false|null / 数字 / JSON 数组·对象 / 裸字符串。 */
+function inferArgValue(raw) {
+    const v = String(raw ?? '').trim();
+    if (v === '') return '';
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+        return stripQuotedToken(v);
+    }
+    const low = v.toLowerCase();
+    if (low === 'true') return true;
+    if (low === 'false') return false;
+    if (low === 'null') return null;
+    if (/^-?\d+(\.\d+)?$/.test(v)) {
+        const n = Number(v);
+        if (Number.isFinite(n)) return n;
+    }
+    if ((v.startsWith('[') && v.endsWith(']')) || (v.startsWith('{') && v.endsWith('}'))) {
+        try { return JSON.parse(v); } catch { /* 退化为字符串 */ }
+    }
+    return v;
+}
+
+/**
+ * 解析 `/st call <tool> ` 之后的参数串，兼容两种真实手敲形态：
+ *  ① JSON 对象：`{"limit":10}`、`{"book":"x"}`（标准 JSON，键可带引号）；
+ *  ② STscript 风格 key=value（空格分隔，值可引号/数字/布尔/JSON 数组）：`book=xxx limit=10 tags=a,b`；
+ *  ③ 空串 → {}。
+ * 返回 { ok:true, args } 或 { ok:false, error }。
+ */
+export function parseStCallArgs(raw) {
+    const text = String(raw ?? '').trim();
+    if (!text) return { ok: true, args: {} };
+
+    // ① JSON 对象/数组
+    if (text.startsWith('{') || text.startsWith('[')) {
+        try {
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return { ok: true, args: parsed };
+            }
+            return { ok: false, error: '工具参数必须是 JSON 对象（{...}），不能是数组或标量。' };
+        } catch {
+            // 落到 key=value 宽松解析（例如 {book:x} 无引号键）
+        }
+    }
+
+    // ② key=value
+    const tokens = tokenizeArgString(text);
+    const args = {};
+    let sawEquals = false;
+    for (const tok of tokens) {
+        const eq = tok.indexOf('=');
+        if (eq <= 0) {
+            return { ok: false, error: `无法解析参数「${tok}」：请使用 JSON 对象（{"k":"v"}）或 key=value（k=v）形式。` };
+        }
+        sawEquals = true;
+        const key = String(stripQuotedToken(tok.slice(0, eq))).trim();
+        if (!key) return { ok: false, error: `参数「${tok}」缺少键名。` };
+        args[key] = inferArgValue(tok.slice(eq + 1));
+    }
+    if (!sawEquals) {
+        try {
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { ok: true, args: parsed };
+        } catch { /* 落到报错 */ }
+        return { ok: false, error: '参数需为 JSON 对象（{"k":"v"}）或 key=value（k=v）形式。' };
+    }
+    return { ok: true, args };
+}
+
 /** 把 entries（uid 键对象或数组）归一为 [{uid, entry}]，uid 统一字符串。 */
 function entriesToPairs(entries) {
     if (!entries || typeof entries !== 'object') return [];

@@ -5,6 +5,8 @@
 // 由 chat.js 在发送前拦截以「/」开头的输入并执行，不进入 LLM。
 // 命令支持中英文别名（对齐官方 builtinCommandTokens 的 zh/en 双语拼写）。
 
+import { parseStCallArgs } from '../dsh/st-host-read.js';
+
 /**
  * 解析一行输入为命令。
  * @param {string} input
@@ -427,7 +429,7 @@ export function createCommandRegistry(deps) {
                     settings: '脱敏查看生成设置',
                     slash: '执行酒馆斜杠命令（高危·确认）',
                     send: '向酒馆主聊天追加消息（高危·确认）',
-                    call: '通用调用任意 st_* 工具（call <工具名> [JSON参数]，高危·确认）',
+                    call: '通用调用任意 st_* 工具（call <工具名> [JSON 或 key=value 参数]，高危·确认）',
                 },
                 description: '酒馆桥接子命令',
             }],
@@ -586,13 +588,17 @@ export function createCommandRegistry(deps) {
                             const toolName = (rest[0] || '').replace(/^st_/, '');
                             const fullName = toolName ? `st_${toolName}` : '';
                             if (!fullName || !ctx.tools?.get?.(fullName)) {
-                                appendSystem('用法：/st call <st_工具名> [JSON参数]，例如 /st call st_chat_list {"limit":10}', 'warn');
+                                appendSystem('用法：/st call <st_工具名> [参数]，支持 JSON 对象（/st call st_chat_list {"limit":10}）或 key=value（/st call st_world_entry_list book=书名 limit=20）', 'warn');
                                 return;
                             }
                             let args = {};
                             if (rest[1]) {
-                                try { args = JSON.parse(rest.slice(1).join(' ')); }
-                                catch (e) { appendSystem(`参数 JSON 解析失败：${e.message}`, 'warn'); return; }
+                                const parsed = parseStCallArgs(rest.slice(1).join(' '));
+                                if (!parsed.ok) {
+                                    appendSystem(`参数解析失败：${parsed.error} 支持 JSON 对象（{"k":"v"}）或 key=value（k=v）。`, 'warn');
+                                    return;
+                                }
+                                args = parsed.args;
                             }
                             const tool = ctx.tools.get(fullName);
                             if (tool.risk === 'high') {
@@ -603,7 +609,7 @@ export function createCommandRegistry(deps) {
                             }
                             const r = await chatView.callStTool?.(fullName, args);
                             if (r?.ok) appendSystem(`工具 ${fullName} 返回：\n${JSON.stringify(r, null, 2).slice(0, 2000)}`, 'info');
-                            else appendSystem(`工具 ${fullName} 失败：${r?.message || r?.error || '未知'}`, 'error');
+                            else appendSystem(`工具 ${fullName} 失败 [${r?.error || 'ERROR'}]：${r?.message || r?.error || '未知'}`, 'error');
                             return;
                         }
                         appendSystem(`未知 /st 子命令「${sub}」。可用：status context export macro tools chat chars groups regex vars gen models settings slash send call。深度写工具（st_message_edit/st_chat_rename/st_character_write/st_api_source_switch/st_world_entry_list/st_world_info_entry_write）请用 /st call <工具名> [JSON] 调用。`, 'warn');

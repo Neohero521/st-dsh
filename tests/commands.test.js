@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseCommand, matchCommands, matchCommandParams, commandArgHint, createCommandRegistry } from '../src/ui/commands.js';
+import { parseStCallArgs } from '../src/dsh/st-host-read.js';
 
 test('parseCommand：名称/参数/别名', () => {
     assert.deepEqual(parseCommand('/help'), { name: 'help', rawName: 'help', args: '', argList: [] });
@@ -329,4 +330,78 @@ test('v0.12.0 /st status 在 chatView.stStatus 缺失时明确提示接口未就
     reg.execute('/st status');
     await tick();
     assert.match(deps.systems.at(-1).text, /接口未就绪/);
+});
+
+/* ---------------- v0.15.2 /st call 参数解析（JSON + key=value） ---------------- */
+
+test('parseStCallArgs：空参 / JSON 对象 / key=value 类型推断 / 非法形态', () => {
+    assert.deepEqual(parseStCallArgs(''), { ok: true, args: {} });
+    assert.deepEqual(parseStCallArgs('{"limit":10}').args, { limit: 10 });
+    assert.deepEqual(parseStCallArgs('{"book":"x"}').args, { book: 'x' });
+
+    const kv = parseStCallArgs('book=__cdp_no_such_book__ limit=5 flag=true');
+    assert.equal(kv.ok, true);
+    assert.deepEqual(kv.args, { book: '__cdp_no_such_book__', limit: 5, flag: true });
+
+    const quoted = parseStCallArgs('key="剑,武器" disabled=false');
+    assert.equal(quoted.ok, true);
+    assert.deepEqual(quoted.args, { key: '剑,武器', disabled: false });
+
+    const arr = parseStCallArgs('[1,2]');
+    assert.equal(arr.ok, false);
+    const bad = parseStCallArgs('bogus-token');
+    assert.equal(bad.ok, false);
+});
+
+test('v0.15.2 /st call 同时支持 JSON 与 key=value，失败回写带错误码（N5b 回归）', async () => {
+    const deps = makeDeps();
+    const calls = [];
+    deps.chatView.callStTool = async (name, args) => {
+        calls.push([name, args]);
+        if (name === 'st_world_entry_list') {
+            return { ok: false, error: 'ST_WORLD_BOOK_NOT_FOUND', message: '未找到世界书「__cdp_no_such_book__」' };
+        }
+        return { ok: true, result: 'ok' };
+    };
+    deps.ctx.tools = {
+        get: (n) => ({ name: n, risk: 'low' }),
+        getAll: () => [{ name: 'st_world_entry_list', risk: 'low' }],
+    };
+    const reg = createCommandRegistry(deps);
+
+    reg.execute('/st call st_chat_list {"limit":10}');
+    await tick();
+    assert.deepEqual(calls[0], ['st_chat_list', { limit: 10 }]);
+
+    reg.execute('/st call st_world_entry_list book=__cdp_no_such_book__ limit=5');
+    await tick();
+    assert.deepEqual(calls[1], ['st_world_entry_list', { book: '__cdp_no_such_book__', limit: 5 }]);
+    assert.match(deps.systems.at(-1).text, /ST_WORLD_BOOK_NOT_FOUND/);
+
+    // 非法参数不调用工具
+    const before = calls.length;
+    reg.execute('/st call st_chat_list bogus');
+    await tick();
+    assert.equal(calls.length, before);
+    assert.match(deps.systems.at(-1).text, /参数解析失败/);
+});
+
+test('v0.15.2 /st call high 工具在 confirm 取消时不执行', async () => {
+    const deps = makeDeps();
+    const calls = [];
+    deps.chatView.callStTool = async (n, a) => { calls.push([n, a]); return { ok: true }; };
+    deps.ctx.tools = { get: () => ({ name: 'st_slash', risk: 'high' }), getAll: () => [] };
+
+    const originalConfirm = globalThis.window?.confirm;
+    if (typeof globalThis !== 'undefined') {
+        globalThis.window = globalThis.window || {};
+        globalThis.window.confirm = () => false;
+    }
+    const reg = createCommandRegistry(deps);
+    reg.execute('/st call st_slash command=echo');
+    await tick();
+    assert.equal(calls.length, 0);
+    assert.match(deps.systems.at(-1).text, /已取消/);
+
+    if (originalConfirm === undefined && globalThis.window) delete globalThis.window.confirm;
 });

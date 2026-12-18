@@ -339,6 +339,55 @@ test('st_world_info_entry_write：书不在清单时 create/update/delete 均 ST
     assert.equal(host._calls.saveWI.length, 0);
 });
 
+test('v0.15.2 磁盘实时清单救回 world_names 滞后的同会话新建书（N6c 真机回归）', async () => {
+    // 真机：N6a 用 saveWorldInfo(immediately) 落盘，但客户端 world_names 尚未刷新；
+    // /api/worldinfo/list 直接 readdir 磁盘，应判定存在并正常 list。
+    const host = makeWriteHost({
+        getWorldInfoNames: () => ['书A'],
+        fetchWorldBooks: async () => [{ file_id: '__cdp_v0152_tmp', name: '__cdp_v0152_tmp' }],
+        loadWorldInfo: async () => ({ entries: { 0: { uid: 0, key: ['CDP探针'], content: 'x' } } }),
+    });
+    const { registry } = setup(host);
+    const r = await registry.get('st_world_entry_list').execute({ book: '__cdp_v0152_tmp' });
+    assert.equal(r.ok, true);
+    assert.equal(r.count, 1);
+});
+
+test('v0.15.2 磁盘清单明确不含时返回 ST_WORLD_BOOK_NOT_FOUND（N2k 回归）', async () => {
+    const host = makeWriteHost({
+        getWorldInfoNames: () => ['书A'],
+        fetchWorldBooks: async () => [{ file_id: '书A', name: '书A' }],
+    });
+    const { registry } = setup(host);
+    const r = await registry.get('st_world_entry_list').execute({ book: '__cdp_no_such_book__' });
+    assert.equal(r.ok, false);
+    assert.equal(r.error, 'ST_WORLD_BOOK_NOT_FOUND');
+});
+
+test('v0.15.2 真机宿主走 getRequestHeaders+fetch 磁盘源（无注入 fetchWorldBooks 时）', async () => {
+    const host = makeWriteHost({
+        getWorldInfoNames: () => ['书A'],
+        getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 't' }),
+    });
+    // Node 22 全局 fetch 存在但相对 URL 会抛错；这里用全局 fetch 桩验证调用路径与 header 透传
+    const originalFetch = globalThis.fetch;
+    let captured = null;
+    globalThis.fetch = async (url, opts) => {
+        captured = { url, opts };
+        return { ok: true, json: async () => [{ file_id: '磁盘书', name: '磁盘书' }] };
+    };
+    try {
+        const { registry } = setup(host);
+        const r = await registry.get('st_world_entry_list').execute({ book: '磁盘书' });
+        assert.equal(r.ok, true);
+        assert.equal(captured.url, '/api/worldinfo/list');
+        assert.equal(captured.opts.method, 'POST');
+        assert.equal(captured.opts.headers['X-CSRF-Token'], 't');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
 test('v0.15.0 新工具宿主缺失统一 ST_HOST_UNAVAILABLE', async () => {
     const registry = new ToolRegistry();
     registerStHostTools({ tools: registry }, { getHost: () => null });
