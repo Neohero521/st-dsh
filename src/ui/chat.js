@@ -156,10 +156,13 @@ export function createChatView(ctx, { onBusyChange } = {}) {
         node.querySelectorAll('button[data-decision]').forEach(btn => {
             btn.addEventListener('click', () => {
                 const decision = btn.dataset.decision;
+                // 先打本地标记：resolve 会同步广播 APPROVAL_RESOLVED，
+                // 事件处理器据此保留卡片（显示决策结果），而不是立即移除。
+                node.dataset.localResolved = '1';
                 ctx.approval?.resolve(req.requestId, decision);
                 node.classList.add('stdsh-approval-resolved');
                 node.querySelectorAll('button').forEach(b => { b.disabled = true; });
-                const label = decision === 'rejected' ? '已拒绝' : decision === 'allowed-always' ? '已始终允许' : '已允许';
+                const label = decision === 'rejected' ? '已拒绝' : decision === 'allowed-always' ? '已始终允许' : '已允许一次';
                 const actions = node.querySelector('.stdsh-approval-actions');
                 if (actions) actions.innerHTML = `<span class="stdsh-approval-done">${label}</span>`;
             });
@@ -352,7 +355,13 @@ export function createChatView(ctx, { onBusyChange } = {}) {
             }
         };
         const onApprovalRequest = (req) => renderApprovalCard(req);
-        const onApprovalResolved = ({ requestId }) => removeApprovalCard(requestId);
+        const onApprovalResolved = ({ requestId }) => {
+            const node = approvalCardEls.get(requestId);
+            // 用户在卡片上点击决策时，点击回调已把卡片更新为「已允许/已拒绝」并保留；
+            // 仅外部取消（如 turn 中止 cancelAll）才移除卡片。
+            if (node && node.dataset.localResolved === '1') return;
+            removeApprovalCard(requestId);
+        };
 
         ctx.on(SESSION_EVENTS.SESSION_EVENT, onSessionEvent);
         ctx.on(APPROVAL_EVENTS.APPROVAL_REQUEST, onApprovalRequest);

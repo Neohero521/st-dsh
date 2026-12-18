@@ -32,6 +32,21 @@ test('完整 turn：demo 先调 echo，第二步产出最终回复，日志闭�
     assert.match(String(toolResult.data.content), /自检/);
 });
 
+test('同一工具调用在 assistant/message、tool/call、tool/result 间共用同一 callId（UI 去重前提）', async () => {
+    const ctx = setup();
+    const agent = await ctx.agents.create({ agentOptions: { provider: 'demo' } });
+    await agent.run('自检');
+    const events = agent.session.events;
+    const assistant = events.find(e => e.type === 'assistant/message' && Array.isArray(e.data.toolCalls) && e.data.toolCalls.length);
+    const toolCall = events.find(e => e.type === 'tool/call');
+    const toolResult = events.find(e => e.type === 'tool/result');
+    assert.ok(assistant, '应有带 toolCalls 的 assistant/message');
+    const assistantCallId = assistant.data.toolCalls[0].callId;
+    assert.ok(assistantCallId, 'assistant/message 的 toolCall 应有 callId');
+    assert.equal(toolCall.data.callId, assistantCallId, 'tool/call callId 应与 assistant/message 一致');
+    assert.equal(toolResult.data.callId, assistantCallId, 'tool/result callId 应与 assistant/message 一致');
+});
+
 test('abort 后 turn 以 aborted 闭合', async () => {
     const ctx = setup();
     const agent = await ctx.agents.create({ agentOptions: { provider: 'demo' } });

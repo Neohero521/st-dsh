@@ -85,22 +85,20 @@ export class AgentLoopService {
                 const toolCalls = Array.isArray(response.toolCalls) ? response.toolCalls : [];
                 const content = String(response.content || '');
 
+                // 先统一规范化 callId：ASSISTANT_MESSAGE / TOOL_CALL / tools.execute /
+                // TOOL_RESULT 必须共用同一个 ID，否则 UI 会把同一次调用渲染成两张卡、首张残留执行中。
+                const normalizedCalls = toolCalls.map(call => ({
+                    callId: call.callId || `call_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+                    name: call.name,
+                    arguments: call.arguments || {},
+                }));
+
                 session.append(SESSION_EVENTS.ASSISTANT_MESSAGE, {
                     content,
-                    toolCalls: toolCalls.map(call => ({
-                        callId: call.callId || `call_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-                        name: call.name,
-                        arguments: call.arguments || {},
-                    })),
+                    toolCalls: normalizedCalls,
                 });
 
-                if (toolCalls.length > 0) {
-                    const normalizedCalls = toolCalls.map(call => ({
-                        callId: call.callId || `call_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-                        name: call.name,
-                        arguments: call.arguments || {},
-                    }));
-
+                if (normalizedCalls.length > 0) {
                     for (const call of normalizedCalls) {
                         session.append(SESSION_EVENTS.TOOL_CALL, { callId: call.callId, name: call.name, arguments: call.arguments });
                     }
