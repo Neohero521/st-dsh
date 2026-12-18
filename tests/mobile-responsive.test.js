@@ -170,7 +170,7 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.7.1'",
+        "VERSION = '0.8.0'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
@@ -231,4 +231,29 @@ test('v0.7.1 composer 初始高度自适应、移动端短 placeholder 与竖屏
     assert.ok(/\.stdsh-composer-card\s*\{[^}]*display:\s*flex/.test(css), 'composer 卡片应为 flex 列布局');
     const portraitBlock = lastMediaBlock('(max-width: 600px) and (orientation: portrait)');
     assert.ok(/\.stdsh-panel\s*\{[^}]*height:\s*96dvh/.test(portraitBlock), '竖屏面板应接近全屏 96dvh');
+});
+
+test('v0.8.0 多会话抽屉/重命名模态前后端防回归', () => {
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    for (const token of [
+        'openSessionDrawer', 'renderSessionDrawer', 'closeSessionDrawer',
+        'openRenameModal', 'confirmRename', 'renameCurrent', 'setPinCurrent',
+        'setArchiveCurrent', 'forkCurrent', 'exportCurrent', 'searchSessions',
+        'stdsh-session-drawer', 'stdsh-session-row', 'stdsh-modal-mask',
+        'stdsh-session-search', 'exportSessionText',
+    ]) {
+        assert.ok(chat.includes(token), `chat.js 缺少多会话标记：${token}`);
+    }
+    const persistence = fs.readFileSync(path.join(repoRoot, 'src', 'dsh', 'persistence.js'), 'utf8');
+    for (const token of ['renameSession', 'setPinned', 'setArchived', 'forkSession', 'searchStored', 'latestStored', 'extractPreview']) {
+        assert.ok(persistence.includes(token), `persistence.js 缺少会话管理方法：${token}`);
+    }
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    assert.ok(css.includes('.stdsh-session-drawer'), 'CSS 应包含会话抽屉');
+    assert.ok(css.includes('.stdsh-session-row-actions'), 'CSS 应包含行操作区');
+    assert.ok(css.includes('.stdsh-modal'), 'CSS 应包含重命名模态');
+    const portraitBlock = lastMediaBlock('(max-width: 600px) and (orientation: portrait)');
+    assert.ok(/\.stdsh-session-drawer\s*\{[^}]*width:\s*100%/.test(portraitBlock), '竖屏抽屉应全屏宽');
+    assert.ok(/\.stdsh-modal\s*\{[^}]*border-radius:\s*18px\s*18px\s*0\s*0/.test(portraitBlock), '竖屏模态应为底部 sheet');
+    assert.ok(/\.stdsh-session-action\s*\{[^}]*width:\s*38px/.test(portraitBlock), '竖屏行操作触控目标应≥38px');
 });

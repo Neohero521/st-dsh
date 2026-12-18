@@ -66,6 +66,21 @@ export function commandCatalog(registry) {
 export function createCommandRegistry(deps) {
     const { ctx, chatView, getSettings, saveSettings, appendSystem, refreshTodo } = deps;
 
+    /** 调用 chatView 可选方法并统一反馈；方法缺失（旧测试 mock）时静默不报错。 */
+    function callView(method, ...args) {
+        try {
+            const result = chatView?.[method]?.(...args);
+            if (result && typeof result === 'object' && result.message) {
+                appendSystem(result.message, result.ok === false ? 'warn' : 'info');
+            } else if (result === false) {
+                appendSystem('操作未完成：可能没有当前会话或会话尚未保存。', 'warn');
+            }
+        } catch (err) {
+            appendSystem(`操作失败：${String(err?.message || err)}`, 'error');
+        }
+        return { handled: true };
+    }
+
     const commands = [
         {
             name: 'help',
@@ -194,6 +209,73 @@ export function createCommandRegistry(deps) {
                 appendSystem(`当前会话共 ${count} 条事件。会话压缩（长上下文摘要/fork）将在后续版本提供。`, 'info');
                 return { handled: true };
             },
+        },
+        {
+            name: 'sessions',
+            aliases: ['会话列表', '历史会话', '会话'],
+            description: '打开会话管理抽屉（搜索/切换/重命名/置顶/归档/分叉/导出）',
+            usage: '/sessions',
+            run: () => callView('openSessions'),
+        },
+        {
+            name: 'search',
+            aliases: ['搜索会话', '查找会话'],
+            description: '按标题或内容搜索历史会话',
+            usage: '/search <关键词>',
+            run: (args) => callView('searchSessions', args.join(' ')),
+        },
+        {
+            name: 'rename',
+            aliases: ['重命名'],
+            description: '重命名当前会话；不带标题时打开重命名对话框',
+            usage: '/rename <新标题>',
+            run: (args) => {
+                const title = args.join(' ').trim();
+                if (!title) return callView('openRenameModal');
+                return callView('renameCurrent', title);
+            },
+        },
+        {
+            name: 'pin',
+            aliases: ['置顶'],
+            description: '置顶当前会话（列表中排在最前）',
+            usage: '/pin',
+            run: () => callView('setPinCurrent', true),
+        },
+        {
+            name: 'unpin',
+            aliases: ['取消置顶'],
+            description: '取消置顶当前会话',
+            usage: '/unpin',
+            run: () => callView('setPinCurrent', false),
+        },
+        {
+            name: 'archive',
+            aliases: ['归档'],
+            description: '归档当前会话（从默认列表隐藏，可在抽屉中查看）',
+            usage: '/archive',
+            run: () => callView('setArchiveCurrent', true),
+        },
+        {
+            name: 'unarchive',
+            aliases: ['取消归档'],
+            description: '取消归档当前会话',
+            usage: '/unarchive',
+            run: () => callView('setArchiveCurrent', false),
+        },
+        {
+            name: 'fork',
+            aliases: ['分叉', '复制会话', '另存副本'],
+            description: '把当前会话复制为一个新会话（分叉，保留全部历史事件）',
+            usage: '/fork [新标题]',
+            run: (args) => callView('forkCurrent', args.join(' ')),
+        },
+        {
+            name: 'export',
+            aliases: ['导出'],
+            description: '导出当前会话为 Markdown（默认）或 JSON 文件',
+            usage: '/export [md|json]',
+            run: (args) => callView('exportCurrent', (args[0] || 'md').toLowerCase()),
         },
     ];
 

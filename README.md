@@ -1,6 +1,6 @@
 # ST DSH · 酒馆内的 dsh
 
-SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.7.1**：在既有内核（Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝、工具审批、会话持久化）之上，持续打磨**酒馆内 dsh 风格对话工作台**——v0.7.0 前端高保真复刻官方 dsh web 观感：deepseek 蓝 + neutral-bluish 深色设计令牌、助手全宽安全 Markdown 排版（代码块/标题/列表/引用/链接）与一键复制、dsh 风格 Hero 空状态（示例快捷指令）、卡片式 Composer（自适应输入 + 圆形发送/停止键 + 快捷工具钮）、菜单表面化的工具卡/Todo/命令浮层，并强化移动端竖屏（贴底、安全区、16px 输入防缩放、42px 触控目标）；v0.7.1 修复真机复验发现的 Composer 初始 placeholder 换行裁切（挂载即自适应高度 + 移动端短文案）、竖屏面板提升至 96dvh、桌面面板固定舒适高度、工具钮换线性 SVG；此前已具备消息流 / 输入发送 / 中止 / 工具调用卡片 / 审批卡片 / 会话列表与 localStorage 持久化恢复、**dsh 风格 Todo 任务清单**（`todo_write` 整体快照 + 实时面板 + 勾选/进度）、**斜杠命令系统**（`/help /new /clear /todo /tools /approve /model /abort /compact`，中英文别名 + 输入补全）、**开箱内置工具**（`calculator` 安全求值、`datetime`）与**流式打字机**（`agent/assistant-stream` 瞬态帧 + 临时气泡光标，最终消息持久落盘），零服务端改动；移动端竖屏 bottom-sheet 全量适配。
+SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.8.0**：在既有内核（Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝、工具审批、会话持久化）之上，持续打磨**酒馆内 dsh 风格对话工作台**——v0.8.0 补齐**多会话管理体系**：dsh 风格会话抽屉（搜索、置顶/最近/归档分组、行内重命名/置顶/归档/分叉/导出/删除）、重命名模态（IME 组合态 + Enter/Esc）、会话分叉（深拷贝事件到新会话）、Markdown/JSON 导出下载、标题/预览/事件内容深度搜索、置顶优先排序与空会话过滤，配套 `/sessions /search /rename /pin /unpin /archive /unarchive /fork /export` 命令；v0.7.0 前端高保真复刻官方 dsh web 观感：deepseek 蓝 + neutral-bluish 深色设计令牌、助手全宽安全 Markdown 排版（代码块/标题/列表/引用/链接）与一键复制、dsh 风格 Hero 空状态（示例快捷指令）、卡片式 Composer（自适应输入 + 圆形发送/停止键 + 快捷工具钮）、菜单表面化的工具卡/Todo/命令浮层，并强化移动端竖屏（贴底、安全区、16px 输入防缩放、42px 触控目标）；v0.7.1 修复 Composer 初始 placeholder 裁切、竖屏 96dvh、桌面舒适高度与线性 SVG 工具钮；此前已具备消息流 / 输入发送 / 中止 / 工具调用卡片 / 审批卡片 / localStorage 持久化恢复、**dsh 风格 Todo 任务清单**（`todo_write` 整体快照 + 实时面板 + 勾选/进度）、**斜杠命令系统**（中英文别名 + 输入补全）、**开箱内置工具**（`calculator` 安全求值、`datetime`）与**流式打字机**（`agent/assistant-stream` 瞬态帧 + 临时气泡光标，最终消息持久落盘），零服务端改动；移动端竖屏 bottom-sheet 全量适配。
 
 > 架构、命名与事件语义参考 deepseek-ai/deepseek-harness（MIT License, Copyright (c) 2026 DeepSeek）。本扩展是面向浏览器运行时的**语义级精简移植**，不是 dsh TypeScript + Cordis + Node monorepo 的逐文件复制；对应关系见 [NOTICE.md](./NOTICE.md)。
 
@@ -19,7 +19,7 @@ SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com
 - **Todo 任务清单**（`src/dsh/todo.js` + `src/tools/todo.js`）：对齐 dsh `todo/write` 语义——条目极简（`content` + `status: pending/in_progress/completed`，无 id/priority），每次 `todo_write` 传入完整列表整体替换（last-write-wins）；`todo/write` 是 log-only UI 事件，不进模型历史但随会话持久化，刷新后由最后一条快照回放。`TodoService` 提供 `write/current/setStatus/clear`，UI 面板实时渲染进度条、状态徽标与可点击勾选。
 - **斜杠命令系统**（`src/ui/commands.js`）：`parseCommand/matchCommands` 纯函数 + 可注入副作用的命令注册表；内置 `/help /new /clear /todo /tools /approve /model /abort /compact`，支持中英文别名（如 `/任务`、`/模型`、`/审批`），composer 输入 `/` 弹出补全浮层（方向键/Tab/Enter/Esc），命令在发送给 LLM 前拦截执行。
 - **开箱内置工具**（`src/tools/builtin.js`）：`calculator`（tokenizer + 递归下降安全求值，无 eval，支持四则/幂/括号/函数/常量）与 `datetime`（IANA 时区时间），均为低风险自动放行；连同 `echo`、`todo_write` 构成离线 Demo 可完整驱动的工具集。
-- **对话工作台**（`src/ui/chat.js` + `src/ui/chat-model.js` + `src/ui/markdown.js`）：面板「对话 / 事件日志」双 tab。对话页含会话栏（历史下拉 / 新建 / 删除）、消息流（用户蓝色气泡 / 助手全宽 Markdown + 复制 / 工具调用折叠卡片 / 审批卡片 / Todo 面板 / 系统提示）、dsh 风格 Hero 空状态与示例快捷指令、底部卡片式自适应输入框（Enter 发送、Shift+Enter 换行、中文输入法组合态不误发、`/` 命令补全、圆形发送/停止键）；事件日志页保留 turn/step 自检流。
+- **对话工作台**（`src/ui/chat.js` + `src/ui/chat-model.js` + `src/ui/markdown.js`）：面板「对话 / 事件日志」双 tab。对话页含会话栏（会话抽屉入口 + 当前会话标题点击重命名 + 新建）、**多会话抽屉**（搜索 / 置顶·最近·归档分组 / 行操作：重命名·置顶·归档·分叉·导出·删除 / 重命名模态）、消息流（用户蓝色气泡 / 助手全宽 Markdown + 复制 / 工具调用折叠卡片 / 审批卡片 / Todo 面板 / 系统提示）、dsh 风格 Hero 空状态与示例快捷指令、底部卡片式自适应输入框（Enter 发送、Shift+Enter 换行、中文输入法组合态不误发、`/` 命令补全、圆形发送/停止键）；事件日志页保留 turn/step 自检流。
 - **酒馆集成**：扩展设置卡片（`#extensions_settings`）、悬浮球、双 tab 面板；桌面端右下角悬浮球，移动端竖屏左下角悬浮球 + 贴底 bottom-sheet 面板、遮罩点击关闭、背景滚动锁、安全区与 ≥40px 触摸目标适配，对话消息流独立滚动、输入区固定底部。
 - **调试出口**：浏览器控制台 `window.STDSH`（`ctx` 内核、`run()` / `selfTest()` / `open()` / `close()`）。
 
@@ -113,7 +113,7 @@ st-dsh/
 │   ├── tool-protocol.js       # 工具调用协议解析 / 系统提示词生成（纯函数）
 │   ├── ui.js                  # 设置卡片、悬浮球、双 tab 面板（对话/日志）与自检
 │   ├── ui/
-│   │   ├── chat.js            # 对话工作台：消息流/Markdown/复制/Hero/卡片输入/审批/Todo/命令/会话栏
+│   │   ├── chat.js            # 对话工作台：消息流/Markdown/复制/Hero/卡片输入/审批/Todo/命令/会话抽屉
 │   │   ├── markdown.js        # 安全轻量 Markdown：转义优先 + 代码块/标题/列表/引用/安全链接
 │   │   ├── commands.js        # 斜杠命令：parse/match/注册表（中英文别名 + 副作用注入）
 │   │   └── chat-model.js      # 无 DOM 视图模型：事件归约/转义/轻量格式化/标题/Todo 回放
@@ -125,7 +125,8 @@ st-dsh/
 │   │   ├── tools.js           # defineTool / ToolRegistry / 执行管线
 │   │   ├── approval.js        # 工具审批服务（pre-execute 决策 + 审批事件）
 │   │   ├── todo.js            # TodoService：todo/write 整体快照、回放、setStatus/clear
-│   │   ├── persistence.js     # 会话持久化（localStorage/内存后端 + 索引 + 恢复）
+│   │   ├── persistence.js     # 会话持久化（localStorage/内存 + 索引/重命名/置顶/归档/分叉/搜索）
+│   │   ├── session-export.js  # 会话导出 Markdown/JSON 纯函数 + 安全文件名
 │   │   ├── system-prompt.js   # 提示段注册与 assemble
 │   │   ├── llm.js             # ctx.llm 适配器接缝
 │   │   ├── agents.js          # AgentRegistry + AgentHandle
@@ -161,7 +162,7 @@ st-dsh/
 npm test
 ```
 
-当前 **125 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、对话工作台发送/Markdown/复制/Hero/审批/Todo/命令/会话恢复、离线自检、真实生成、中止与移动端布局。
+当前 **137 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、对话工作台发送/Markdown/复制/Hero/审批/Todo/命令/会话抽屉（搜索/重命名/置顶/归档/分叉/导出）/会话恢复、离线自检、真实生成、中止与移动端布局。
 
 ## 路线图
 
@@ -184,6 +185,7 @@ npm test
 
 ## 更新日志
 
+- **v0.8.0**：多会话管理体系（前端抽屉 + 后端持久化增强 + 命令 + 导出）。①后端 `persistence.js` 索引摘要扩展 `pinned/archived/manualTitle/preview/empty`：新增 `renameSession`（手动标题优先，后续自动保存不覆盖）、`setPinned/setArchived`、`forkSession`（深拷贝事件到新 Session、`meta.forkedFrom`、副本标题保留）、`searchStored`（标题/预览 + 事件内容深度匹配）、`latestStored`（启动恢复最近活跃，不受置顶影响），`listStored({includeArchived,includeEmpty,query})` 置顶优先排序并兼容旧无参调用；`saveSession` 写入最后一条用户消息预览与空会话标记。②新增 `src/dsh/session-export.js`：`sessionToMarkdown/sessionToJson/exportSessionText/safeSessionFileName` 纯函数导出。③前端 `chat.js` 用 dsh 风格会话抽屉替换原下拉：搜索框（150ms 防抖）、置顶/最近/归档分组、行 hover 操作（置顶/归档/重命名/分叉/导出/删除，线性 SVG 图标）、重命名模态（聚焦全选、IME composition、Enter/Esc、底部 sheet 移动形态）、导出 Blob 下载、归档当前会话先中止并确认、删除二次确认、切换后自动关抽屉；会话栏改为抽屉按钮（数量徽标）+ 当前标题（点击重命名）+ 新建。④命令新增 `/sessions /search /rename /pin /unpin /archive /unarchive /fork /export`（chatView 方法可选注入，旧测试 mock 不受影响）。⑤`style.css` 追加抽屉滑入/遮罩/分组/行操作/模态动画，移动竖屏抽屉全屏、行操作常显 38px 触控、模态底部 sheet + 安全区。新增 9 个会话管理后端/导出测试与 2 个命令测试（累计 137 个），移动防回归静态测试升级到 0.8.0。
 - **v0.7.1**：v0.7.0 Windows 真机双视口（390×844 移动 + 1280×800 桌面）复验后的视觉 polish。①修复卡片式 Composer 在空会话时长 placeholder 换行被 textarea 固定高度裁切、与底部工具行拥挤的问题：抽取 `autoGrowInput()`，挂载后与每次输入都按 `scrollHeight` 自适应（上限 120px），移动端按视口改用短 placeholder「发消息… Enter 发送」，textarea 初始 min-height 提升至 40/42px 并让 composer-card 采用 flex 列布局。②移动竖屏面板由 90dvh 提升到 96dvh，更接近 dsh 移动端全屏对话；桌面面板固定 `height: min(680px, calc(100vh - 100px))`，Hero 居中、Composer 贴底。③Composer 左侧工具钮由彩色 emoji 换成与 dsh 一致的线性 SVG（扳手）。新增 1 个 composer 自适应/竖屏高度防回归测试（累计 125 个）。
 - **v0.7.0**：前端高保真复刻官方 dsh web 观感与移动端竖屏体验。①新增 `src/ui/markdown.js` 安全轻量 Markdown 渲染器（先 HTML 转义，再支持围栏代码块/行内代码/标题/粗斜体/无序有序列表/引用/分割线/段落，链接仅放行 http/https/mailto/相对路径，拒绝 `javascript:`/`data:` 协议），助手正式气泡由纯文本升级为 Markdown 排版并新增「复制」操作按钮（clipboard API + execCommand 降级）；流式期间仍用 textContent 避免半截标签闪烁，END 后正式气泡渲染完整 Markdown。②空状态升级为 dsh 风格 Hero（品牌 SVG 标识 + 渐变标题 + 副标题 + 三个可点击示例 chips，点击直接发送）。③Composer 卡片化：输入区包入 elevated 圆角卡片（focus-within 蓝色光环），底部工具行左侧 `/` 与 🧰 快捷钮、右侧 34–42px 圆形发送键（蓝色渐变箭头）/停止键（运行中替换发送），保留 `#stdsh-chat-input/#stdsh-chat-send/#stdsh-chat-abort/.stdsh-composer-actions` 既有 id 与契约。④`style.css` 追加 v0.7.0 覆盖段：dsh neutral-bluish 深色令牌 + deepseek 业务蓝、助手全宽无气泡排版 + 品牌头像块、用户蓝色右气泡、工具卡/Todo/命令浮层菜单表面（backdrop-blur + 面板阴影 + 状态胶囊）、细滚动条与焦点环；移动竖屏强化 94dvh 面板、16px 输入防 iOS 缩放、42px 圆形触控键、安全区与 Hero chips 触控目标，横屏小高度压缩 composer，超窄屏 chips 纵向铺满。新增 15 个 Markdown 安全/语法测试（累计 124 个），移动防回归静态测试同步升级到 0.7.0。
 - **v0.6.0**：对齐官方 dsh 的流式生成体感。①`src/dsh/llm.js` 新增 `ctx.llm.stream(request, {onChunk})`：优先调用适配器可选的 `completeStream`（async generator，yield `{delta,text}`），未实现时回退 `complete` 并按 24 字符切片回调；注册校验放宽为 `complete`/`completeStream` 至少其一，支持纯流式适配器。②`src/dsh/agent-loop.js` 每个 step 在模型调用前后发射 `agent/assistant-stream` 的 `start/chunk/end` 瞬态帧（带 `attemptId/step`），帧只驱动 UI、不进会话日志，最终完整响应仍照常追加 `assistant/message` 持久落盘，刷新恢复不受影响；abort 时 generator 响应 signal 并以 aborted 闭合。③`src/planner.js` 抽出纯函数 `buildDemoResponse`，Demo 适配器新增 `completeStream`（按 1~2 字符分片、可配 `streamDelay`，真机 14ms 形成打字机，测试 0 延迟）。④`src/ui/chat.js` 订阅流式帧，首个文本 chunk 才创建临时助手气泡（带闪烁光标），chunk 增量渲染，`end`/持久 `assistant/message`/`turn/end`/切换会话/中止时清理，避免重复气泡与残留；`style.css` 增加光标动画并尊重 `prefers-reduced-motion`。新增 8 个流式测试（累计 109 个）。

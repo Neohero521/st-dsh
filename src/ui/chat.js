@@ -10,6 +10,7 @@ import { createStLlmAdapter, createDemoLlmAdapter } from '../planner.js';
 import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel, reduceTodos } from './chat-model.js';
 import { renderMarkdown } from './markdown.js';
 import { createCommandRegistry, matchCommands, parseCommand } from './commands.js';
+import { exportSessionText, safeSessionFileName } from '../dsh/session-export.js';
 
 function h(tag, className, html) {
     const node = document.createElement(tag);
@@ -24,9 +25,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let inputEl = null;
     let sendBtn = null;
     let abortBtn = null;
-    let sessionSelect = null;
     let newSessionBtn = null;
-    let deleteSessionBtn = null;
     let sessionTitleEl = null;
     let emptyHint = null;
     let todoPanelEl = null;
@@ -51,6 +50,19 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let streamingEl = null;
     let streamingTextEl = null;
     let streamingAccum = '';
+    // v0.8.0 多会话管理：抽屉 / 搜索 / 重命名模态
+    let sessionDrawerEl = null;
+    let sessionListEl = null;
+    let sessionSearchEl = null;
+    let sessionShowArchivedEl = null;
+    let sessionCountEl = null;
+    let sessionDrawerBtn = null;
+    let renameModalEl = null;
+    let renameInputEl = null;
+    let renameTargetId = null;
+    let drawerQuery = '';
+    let drawerShowArchived = false;
+    let searchTimer = null;
 
     /* ------------------------------ 渲染：消息流 ------------------------------ */
 
@@ -435,29 +447,59 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
     /* ------------------------------ 会话栏 ------------------------------ */
 
-    function refreshSessionList(selectId) {
-        if (!sessionSelect || !ctx.persistence) return;
+    /* ------------------------------ 会话栏 + 多会话抽屉（v0.8.0） ------------------------------ */
+
+    const SESSION_ICONS = {
+        pin: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14l-1.5-7.5a2 2 0 0 0-2-1.5H8.5a2 2 0 0 0-2 1.5L5 17z"/></svg>',
+        pinFill: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14l-1.5-7.5a2 2 0 0 0-2-1.5H8.5a2 2 0 0 0-2 1.5L5 17z"/></svg>',
+        archive: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8"/><line x1="10" y1="12" x2="14" y2="12"/></svg>',
+        unarchive: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8"/><path d="M12 12v6"/><path d="m9 15 3-3 3 3"/></svg>',
+        edit: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>',
+        fork: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5v3a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-3"/><path d="M12 13.5v2"/></svg>',
+        download: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+        trash: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+    };
+
+    function relativeTime(ts) {
+        const diff = Date.now() - Number(ts || 0);
+        if (diff < 0) return '刚刚';
+        if (diff < 60000) return '刚刚';
+        if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`;
+        if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`;
+        if (diff < 7 * 86400000) return `${Math.floor(diff / 86400000)} 天前`;
+        try { return new Date(ts).toLocaleDateString('zh-CN'); } catch { return ''; }
+    }
+
+    function downloadTextFile(filename, text, format) {
+        try {
+            const mime = format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8';
+            const blob = new Blob([text], { type: mime });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }, 1000);
+        } catch (err) {
+            appendMessage({ kind: 'system', tone: 'error', content: `导出下载失败：${String(err?.message || err)}` });
+        }
+    }
+
+    function refreshSessionList() {
+        if (!ctx.persistence) return;
+        // 先把当前内存会话强制落盘，保证标题/预览/计数即时一致（幂等）。
+        const cur = currentSessionId ? ctx.sessions?.get?.(currentSessionId) : null;
+        if (cur) { try { ctx.persistence.saveSession(cur); } catch { /* 落盘失败不阻断 UI */ } }
         const stored = ctx.persistence.listStored();
-        const current = currentSessionId;
-        sessionSelect.innerHTML = '';
-        if (stored.length === 0) {
-            const opt = h('option', '', '（暂无历史会话）');
-            opt.value = '';
-            sessionSelect.appendChild(opt);
-        } else {
-            for (const s of stored) {
-                const opt = h('option', '', `${s.title || '新会话'} · ${new Date(s.updatedAt).toLocaleString('zh-CN', { hour12: false })}`);
-                opt.value = s.id;
-                if (s.id === (selectId || current)) opt.selected = true;
-                sessionSelect.appendChild(opt);
-            }
-        }
         if (sessionTitleEl) {
-            const cur = stored.find(s => s.id === current);
-            sessionTitleEl.textContent = cur ? cur.title : '新会话';
+            const summary = ctx.persistence.getSummary?.(currentSessionId);
+            const mem = currentSessionId ? ctx.sessions?.get?.(currentSessionId) : null;
+            sessionTitleEl.textContent = summary?.title || mem?.meta?.title || '新会话';
         }
-        if (deleteSessionBtn) deleteSessionBtn.disabled = !current;
-        // 会话列表/当前会话变化后通知外层刷新顶部统计（异步 loadSession 回填内存 store 后也会走到这里）
+        if (sessionCountEl) sessionCountEl.textContent = String(stored.length);
+        if (sessionDrawerEl && !sessionDrawerEl.hidden) renderSessionDrawer();
         try { onStatsChange?.(); } catch { /* 统计回调失败不影响对话 */ }
     }
 
@@ -471,6 +513,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         renderHistory(session);
         refreshSessionList(sessionId);
         setBusy(false);
+        closeSessionDrawer();
     }
 
     function newSession() {
@@ -489,13 +532,273 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
     async function deleteCurrentSession() {
         if (!currentSessionId) return;
-        const ok = window.confirm?.('确定删除当前会话及其本地记录吗？此操作不可恢复。');
+        await deleteSessionById(currentSessionId);
+    }
+
+    async function deleteSessionById(id) {
+        if (!id) return;
+        const summary = ctx.persistence?.getSummary?.(id);
+        const label = summary?.title || '该会话';
+        const ok = window.confirm?.(`确定删除会话「${label}」及其本地记录吗？此操作不可恢复。`);
         if (!ok) return;
-        await abortCurrentAgent();
-        if (ctx.persistence) ctx.persistence.deleteSession(currentSessionId);
-        currentSessionId = null;
-        newSession();
+        if (id === currentSessionId) await abortCurrentAgent();
+        if (ctx.persistence) ctx.persistence.deleteSession(id);
+        if (id === currentSessionId) {
+            currentSessionId = null;
+            newSession();
+        }
         refreshSessionList();
+        renderSessionDrawer();
+    }
+
+    /* ------------------------------ 会话抽屉 ------------------------------ */
+
+    function openSessionDrawer(query = '') {
+        drawerQuery = query || '';
+        if (sessionSearchEl) sessionSearchEl.value = drawerQuery;
+        renderSessionDrawer();
+        sessionDrawerEl?.removeAttribute('hidden');
+        sessionDrawerEl?.classList.add('open');
+        setTimeout(() => { try { sessionSearchEl?.focus(); } catch { /* ignore */ } }, 60);
+    }
+
+    function closeSessionDrawer() {
+        sessionDrawerEl?.setAttribute('hidden', '');
+        sessionDrawerEl?.classList.remove('open');
+    }
+
+    function sessionActionButton(action, label, icon) {
+        return `<button type="button" class="stdsh-session-action" data-action="${action}" title="${label}" aria-label="${label}">${icon}</button>`;
+    }
+
+    function sessionRowHtml(s) {
+        const active = s.id === currentSessionId;
+        const title = s.title || '新会话';
+        const meta = `${relativeTime(s.updatedAt)} · ${s.messageCount || 0} 条${s.preview ? ` · ${escapeHtml(s.preview)}` : ''}`;
+        let actions = '';
+        if (!s.transient) {
+            actions = `<span class="stdsh-session-row-actions">
+                ${sessionActionButton('pin', s.pinned ? '取消置顶' : '置顶', s.pinned ? SESSION_ICONS.pinFill : SESSION_ICONS.pin)}
+                ${sessionActionButton('archive', s.archived ? '取消归档' : '归档', s.archived ? SESSION_ICONS.unarchive : SESSION_ICONS.archive)}
+                ${sessionActionButton('rename', '重命名', SESSION_ICONS.edit)}
+                ${sessionActionButton('fork', '分叉副本', SESSION_ICONS.fork)}
+                ${sessionActionButton('export', '导出 Markdown', SESSION_ICONS.download)}
+                ${sessionActionButton('delete', '删除', SESSION_ICONS.trash)}
+            </span>`;
+        }
+        return `<div class="stdsh-session-row${active ? ' active' : ''}${s.pinned ? ' is-pinned' : ''}${s.archived ? ' is-archived' : ''}${s.transient ? ' is-transient' : ''}" data-id="${escapeHtml(s.id)}">
+            <button type="button" class="stdsh-session-row-main" data-action="switch" data-id="${escapeHtml(s.id)}">
+                <span class="stdsh-session-row-title">${s.pinned ? SESSION_ICONS.pinFill : ''}${escapeHtml(title)}</span>
+                <span class="stdsh-session-row-meta">${escapeHtml(meta)}</span>
+            </button>
+            ${actions}
+        </div>`;
+    }
+
+    function sessionGroupHtml(label, rows) {
+        if (!rows.length) return '';
+        return `<div class="stdsh-session-group"><div class="stdsh-session-group-label">${label}</div>${rows.map(sessionRowHtml).join('')}</div>`;
+    }
+
+    function renderSessionDrawer() {
+        if (!sessionListEl || !ctx.persistence) return;
+        const query = drawerQuery.trim();
+        const items = query
+            ? ctx.persistence.searchStored(query, { includeArchived: drawerShowArchived })
+            : ctx.persistence.listStored({ includeArchived: drawerShowArchived });
+        // 当前内存中尚未落盘的空白会话：置顶显示为临时行（不可管理，发送首条消息后落盘）。
+        const currentMem = currentSessionId ? ctx.sessions?.get?.(currentSessionId) : null;
+        const transient = (currentMem && !(currentMem.events || []).length && !items.some(i => i.id === currentSessionId))
+            ? [{ id: currentSessionId, title: '新会话', updatedAt: Date.now(), messageCount: 0, pinned: false, archived: false, preview: '', transient: true }]
+            : [];
+        const all = [...transient, ...items];
+        if (!all.length) {
+            sessionListEl.innerHTML = `<div class="stdsh-drawer-empty">${query ? `没有匹配「${escapeHtml(query)}」的会话` : '暂无会话，点击下方「新建会话」开始'}</div>`;
+            return;
+        }
+        const pinned = all.filter(s => s.pinned && !s.archived);
+        const recent = all.filter(s => !s.pinned && !s.archived);
+        const archived = all.filter(s => s.archived);
+        sessionListEl.innerHTML =
+            sessionGroupHtml('置顶', pinned) +
+            sessionGroupHtml('最近', recent) +
+            sessionGroupHtml('已归档', archived);
+    }
+
+    async function handleDrawerAction(action, id) {
+        if (!id) return;
+        switch (action) {
+            case 'switch':
+                await switchSession(id);
+                closeSessionDrawer();
+                break;
+            case 'pin': {
+                const summary = ctx.persistence?.getSummary?.(id);
+                ctx.persistence?.setPinned?.(id, !summary?.pinned);
+                refreshSessionList();
+                renderSessionDrawer();
+                break;
+            }
+            case 'archive':
+                await archiveSessionById(id);
+                break;
+            case 'rename':
+                openRenameModal(id);
+                break;
+            case 'fork': {
+                const fork = ctx.persistence?.forkSession?.(id);
+                if (fork) {
+                    await switchSession(fork.id);
+                    closeSessionDrawer();
+                    appendMessage({ kind: 'system', tone: 'info', content: `已分叉为新会话「${fork.meta?.title || '副本'}」。` });
+                }
+                break;
+            }
+            case 'export':
+                exportSessionById(id);
+                break;
+            case 'delete':
+                await deleteSessionById(id);
+                break;
+            default:
+                break;
+        }
+    }
+
+    async function archiveSessionById(id) {
+        const summary = ctx.persistence?.getSummary?.(id);
+        if (summary?.archived) {
+            ctx.persistence?.setArchived?.(id, false);
+            refreshSessionList();
+            renderSessionDrawer();
+            return;
+        }
+        if (id === currentSessionId) {
+            await setArchiveCurrent(true);
+            return;
+        }
+        ctx.persistence?.setArchived?.(id, true);
+        refreshSessionList();
+        renderSessionDrawer();
+    }
+
+    function exportSessionById(id) {
+        const session = ctx.sessions?.get?.(id) || ctx.persistence?.loadSession?.(id);
+        if (!session) {
+            appendMessage({ kind: 'system', tone: 'error', content: '导出失败：找不到会话数据。' });
+            return;
+        }
+        const text = exportSessionText(session, 'md');
+        downloadTextFile(safeSessionFileName(session.meta?.title, session.id, 'md'), text, 'md');
+        appendMessage({ kind: 'system', tone: 'info', content: `已导出会话「${session.meta?.title || id}」为 Markdown 文件。` });
+    }
+
+    /* ------------------------------ 重命名模态 ------------------------------ */
+
+    function openRenameModal(sessionId) {
+        const id = sessionId || currentSessionId;
+        if (!id) {
+            appendMessage({ kind: 'system', tone: 'warn', content: '当前没有可重命名的会话。' });
+            return;
+        }
+        let title = ctx.persistence?.getSummary?.(id)?.title || '';
+        if (!title) title = ctx.sessions?.get?.(id)?.meta?.title || '';
+        renameTargetId = id;
+        if (renameInputEl) renameInputEl.value = title;
+        renameModalEl?.removeAttribute('hidden');
+        setTimeout(() => { try { renameInputEl?.focus(); renameInputEl?.select(); } catch { /* ignore */ } }, 40);
+    }
+
+    function closeRenameModal() {
+        renameModalEl?.setAttribute('hidden', '');
+        renameTargetId = null;
+    }
+
+    function confirmRename() {
+        const title = String(renameInputEl?.value || '').trim();
+        if (!title) { try { renameInputEl?.focus(); } catch { /* ignore */ } return; }
+        const id = renameTargetId;
+        if (!id) { closeRenameModal(); return; }
+        const updated = ctx.persistence?.renameSession?.(id, title);
+        if (updated) {
+            if (id === currentSessionId && sessionTitleEl) sessionTitleEl.textContent = title;
+            refreshSessionList();
+            renderSessionDrawer();
+            appendMessage({ kind: 'system', tone: 'info', content: `已重命名为「${title}」。` });
+        }
+        closeRenameModal();
+    }
+
+    /* ------------------------------ 命令注入的会话操作 ------------------------------ */
+
+    function renameCurrent(title) {
+        if (!currentSessionId) return { ok: false, message: '当前没有会话。' };
+        const next = String(title || '').trim();
+        if (!next) return { ok: false, message: '标题不能为空。' };
+        const updated = ctx.persistence?.renameSession?.(currentSessionId, next);
+        if (!updated) return { ok: false, message: '重命名失败：会话尚未保存。' };
+        if (sessionTitleEl) sessionTitleEl.textContent = next;
+        refreshSessionList();
+        renderSessionDrawer();
+        return { ok: true, message: `已重命名为「${next}」。` };
+    }
+
+    function setPinCurrent(pinned) {
+        if (!currentSessionId) return { ok: false, message: '当前没有会话。' };
+        const cur = ctx.sessions?.get?.(currentSessionId);
+        if (cur && ctx.persistence) { try { ctx.persistence.saveSession(cur); } catch { /* ignore */ } }
+        const ok = ctx.persistence?.setPinned?.(currentSessionId, pinned);
+        if (!ok) return { ok: false, message: '会话尚未保存，无法置顶。' };
+        refreshSessionList();
+        renderSessionDrawer();
+        return { ok: true, message: pinned ? '已置顶当前会话。' : '已取消置顶。' };
+    }
+
+    async function setArchiveCurrent(archived) {
+        if (!currentSessionId) return { ok: false, message: '当前没有会话。' };
+        const cur = ctx.sessions?.get?.(currentSessionId);
+        if (cur && ctx.persistence) { try { ctx.persistence.saveSession(cur); } catch { /* ignore */ } }
+        if (archived) {
+            const ok = window.confirm?.('归档当前会话？运行中的任务会被中止，会话将从默认列表隐藏（可在「显示归档」中找回）。');
+            if (!ok) return { ok: false, message: '已取消归档。' };
+            await abortCurrentAgent();
+        }
+        ctx.persistence?.setArchived?.(currentSessionId, archived);
+        if (archived) {
+            const next = ctx.persistence?.latestStored?.();
+            if (next) await switchSession(next.id);
+            else { currentSessionId = null; newSession(); }
+        }
+        refreshSessionList();
+        renderSessionDrawer();
+        return { ok: true, message: archived ? '已归档当前会话。' : '已取消归档。' };
+    }
+
+    async function forkCurrent(title = '') {
+        if (!currentSessionId) return { ok: false, message: '当前没有会话。' };
+        const cur = ctx.sessions?.get?.(currentSessionId);
+        if (cur && ctx.persistence) { try { ctx.persistence.saveSession(cur); } catch { /* ignore */ } }
+        const fork = ctx.persistence?.forkSession?.(currentSessionId, title);
+        if (!fork) return { ok: false, message: '分叉失败：找不到源会话。' };
+        await switchSession(fork.id);
+        closeSessionDrawer();
+        return { ok: true, message: `已分叉为新会话「${fork.meta?.title || '副本'}」。` };
+    }
+
+    function exportCurrent(format = 'md') {
+        if (!currentSessionId) return { ok: false, message: '当前没有会话。' };
+        const session = ctx.sessions?.get?.(currentSessionId) || ctx.persistence?.loadSession?.(currentSessionId);
+        if (!session) return { ok: false, message: '找不到会话数据。' };
+        const fmt = String(format).toLowerCase() === 'json' ? 'json' : 'md';
+        const text = exportSessionText(session, fmt);
+        const filename = safeSessionFileName(session.meta?.title, session.id, fmt);
+        downloadTextFile(filename, text, fmt);
+        return { ok: true, message: `已导出 ${fmt.toUpperCase()} 文件：${filename}` };
+    }
+
+    function searchSessions(query) {
+        openSessionDrawer(query || '');
+        return { ok: true };
     }
 
     /** 清空当前会话事件（保留会话 id 与持久化索引），供 /clear 命令调用。 */
@@ -678,12 +981,45 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         root = h('div', 'stdsh-chat');
         root.innerHTML = `
             <div class="stdsh-session-bar">
-                <select class="stdsh-session-select" id="stdsh-session-select" aria-label="历史会话"></select>
-                <button type="button" class="stdsh-icon-btn" id="stdsh-new-session" title="新建会话">＋</button>
-                <button type="button" class="stdsh-icon-btn" id="stdsh-delete-session" title="删除当前会话">🗑</button>
-                <span class="stdsh-session-title" id="stdsh-session-title"></span>
+                <button type="button" class="stdsh-icon-btn stdsh-session-drawer-btn" id="stdsh-session-drawer-btn" title="会话列表" aria-label="打开会话列表">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+                    <span class="stdsh-session-count" id="stdsh-session-count">0</span>
+                </button>
+                <button type="button" class="stdsh-session-current" id="stdsh-session-current" title="点击重命名当前会话">
+                    <span class="stdsh-session-title" id="stdsh-session-title">新会话</span>
+                    <svg class="stdsh-session-title-edit" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                </button>
+                <button type="button" class="stdsh-icon-btn" id="stdsh-new-session" title="新建会话" aria-label="新建会话">＋</button>
             </div>
             <div class="stdsh-chat-scroll" id="stdsh-chat-scroll" aria-live="polite"></div>
+            <div class="stdsh-session-drawer-mask" id="stdsh-session-drawer-mask" hidden></div>
+            <aside class="stdsh-session-drawer" id="stdsh-session-drawer" role="dialog" aria-label="会话管理" hidden>
+                <div class="stdsh-drawer-head">
+                    <span class="stdsh-drawer-title">会话</span>
+                    <button type="button" class="stdsh-icon-btn" id="stdsh-drawer-close" title="关闭" aria-label="关闭会话列表">✕</button>
+                </div>
+                <div class="stdsh-drawer-search">
+                    <svg class="stdsh-drawer-search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <input type="search" class="stdsh-drawer-search-input" id="stdsh-session-search" placeholder="搜索标题或内容…" aria-label="搜索会话">
+                    <label class="stdsh-drawer-archived-toggle">
+                        <input type="checkbox" id="stdsh-session-show-archived"> 归档
+                    </label>
+                </div>
+                <div class="stdsh-drawer-new">
+                    <button type="button" class="stdsh-btn primary stdsh-drawer-new-btn" id="stdsh-drawer-new">＋ 新建会话</button>
+                </div>
+                <div class="stdsh-session-list" id="stdsh-session-list"></div>
+            </aside>
+            <div class="stdsh-modal-mask" id="stdsh-rename-modal" hidden>
+                <div class="stdsh-modal" role="dialog" aria-modal="true" aria-label="重命名会话">
+                    <div class="stdsh-modal-title">重命名会话</div>
+                    <input type="text" class="stdsh-modal-input" id="stdsh-rename-input" maxlength="80" placeholder="输入新标题" aria-label="会话新标题">
+                    <div class="stdsh-modal-actions">
+                        <button type="button" class="stdsh-btn" id="stdsh-rename-cancel">取消</button>
+                        <button type="button" class="stdsh-btn primary" id="stdsh-rename-confirm">保存</button>
+                    </div>
+                </div>
+            </div>
             <div class="stdsh-todo-panel" id="stdsh-todo-panel" hidden>
                 <div class="stdsh-todo-head">
                     <span class="stdsh-todo-title">📋 任务清单</span>
@@ -720,10 +1056,16 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         inputEl = root.querySelector('#stdsh-chat-input');
         sendBtn = root.querySelector('#stdsh-chat-send');
         abortBtn = root.querySelector('#stdsh-chat-abort');
-        sessionSelect = root.querySelector('#stdsh-session-select');
         newSessionBtn = root.querySelector('#stdsh-new-session');
-        deleteSessionBtn = root.querySelector('#stdsh-delete-session');
         sessionTitleEl = root.querySelector('#stdsh-session-title');
+        sessionDrawerEl = root.querySelector('#stdsh-session-drawer');
+        sessionListEl = root.querySelector('#stdsh-session-list');
+        sessionSearchEl = root.querySelector('#stdsh-session-search');
+        sessionShowArchivedEl = root.querySelector('#stdsh-session-show-archived');
+        sessionCountEl = root.querySelector('#stdsh-session-count');
+        sessionDrawerBtn = root.querySelector('#stdsh-session-drawer-btn');
+        renameModalEl = root.querySelector('#stdsh-rename-modal');
+        renameInputEl = root.querySelector('#stdsh-rename-input');
         todoPanelEl = root.querySelector('#stdsh-todo-panel');
         todoListEl = root.querySelector('#stdsh-todo-list');
         todoProgressEl = root.querySelector('#stdsh-todo-progress');
@@ -756,6 +1098,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 newSession,
                 abortCurrentAgent,
                 clearCurrentSession,
+                openSessions: () => openSessionDrawer(),
+                searchSessions,
+                openRenameModal: () => openRenameModal(currentSessionId),
+                renameCurrent,
+                setPinCurrent,
+                setArchiveCurrent,
+                forkCurrent,
+                exportCurrent,
             },
             getSettings,
             saveSettings,
@@ -771,8 +1121,42 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         sendBtn.addEventListener('click', send);
         abortBtn.addEventListener('click', abortCurrentAgent);
         newSessionBtn.addEventListener('click', newSession);
-        deleteSessionBtn.addEventListener('click', deleteCurrentSession);
-        sessionSelect.addEventListener('change', () => switchSession(sessionSelect.value));
+
+        // v0.8.0 会话抽屉
+        sessionDrawerBtn?.addEventListener('click', () => openSessionDrawer());
+        root.querySelector('#stdsh-drawer-close')?.addEventListener('click', closeSessionDrawer);
+        root.querySelector('#stdsh-session-drawer-mask')?.addEventListener('click', closeSessionDrawer);
+        root.querySelector('#stdsh-drawer-new')?.addEventListener('click', () => { newSession(); closeSessionDrawer(); });
+        root.querySelector('#stdsh-session-current')?.addEventListener('click', () => openRenameModal(currentSessionId));
+        sessionSearchEl?.addEventListener('input', () => {
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(() => { drawerQuery = sessionSearchEl.value; renderSessionDrawer(); }, 150);
+        });
+        sessionShowArchivedEl?.addEventListener('change', () => {
+            drawerShowArchived = !!sessionShowArchivedEl.checked;
+            renderSessionDrawer();
+        });
+        sessionListEl?.addEventListener('click', (e) => {
+            const btn = e.target.closest('button[data-action]');
+            if (!btn) return;
+            const row = btn.closest('.stdsh-session-row');
+            const id = row?.dataset.id || btn.dataset.id;
+            handleDrawerAction(btn.dataset.action, id);
+        });
+
+        // 重命名模态
+        const renameCancelBtn = root.querySelector('#stdsh-rename-cancel');
+        const renameConfirmBtn = root.querySelector('#stdsh-rename-confirm');
+        renameCancelBtn?.addEventListener('click', closeRenameModal);
+        renameConfirmBtn?.addEventListener('click', confirmRename);
+        renameModalEl?.addEventListener('click', (e) => { if (e.target === renameModalEl) closeRenameModal(); });
+        let renameComposing = false;
+        renameInputEl?.addEventListener('compositionstart', () => { renameComposing = true; });
+        renameInputEl?.addEventListener('compositionend', () => { renameComposing = false; });
+        renameInputEl?.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !renameComposing && !e.isComposing) { e.preventDefault(); confirmRename(); }
+            else if (e.key === 'Escape') { e.preventDefault(); closeRenameModal(); }
+        });
         inputEl.addEventListener('keydown', (e) => {
             // 命令补全浮层导航优先
             const popupVisible = cmdPopupEl && !cmdPopupEl.hidden && cmdItems.length > 0;
@@ -827,10 +1211,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         bindEvents();
         refreshSessionList();
 
-        // 首次打开：优先恢复最近会话，否则新建空白会话
-        const stored = ctx.persistence?.listStored?.() || [];
-        if (stored.length > 0) {
-            switchSession(stored[0].id);
+        // 首次打开：优先恢复最近活跃会话（不受置顶影响），否则新建空白会话
+        const latest = ctx.persistence?.latestStored?.() || (ctx.persistence?.listStored?.() || [])[0];
+        if (latest) {
+            switchSession(latest.id);
         } else {
             newSession();
         }
@@ -853,6 +1237,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         switchSession,
         clearCurrentSession,
         abortCurrentAgent,
+        openSessionDrawer,
+        closeSessionDrawer,
+        renameCurrent,
+        setPinCurrent,
+        setArchiveCurrent,
+        forkCurrent,
+        exportCurrent,
+        searchSessions,
         get currentSessionId() { return currentSessionId; },
         get busy() { return busy; },
     };

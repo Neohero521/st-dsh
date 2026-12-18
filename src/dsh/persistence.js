@@ -9,7 +9,7 @@
 // 纯浏览器 ESM：Node 下无 localStorage 时自动降级到内存后端，不抛异常。
 
 import { SESSION_EVENTS } from './events.js';
-import { Session } from './session.js';
+import { Session, createSessionId } from './session.js';
 
 export const STORAGE_PREFIX = 'st-dsh:';
 const INDEX_KEY = `${STORAGE_PREFIX}index`;
@@ -79,6 +79,30 @@ export function summarizeTitle(session, fallback = '新会话') {
     return session?.meta?.title || fallback;
 }
 
+/** 提取列表副标题预览：最后一条用户消息前 80 字（无则空串）。 */
+export function extractPreview(session) {
+    let last = '';
+    for (const e of session?.events || []) {
+        if (e.type === SESSION_EVENTS.USER_MESSAGE) {
+            const text = String(e.data?.content ?? '').replace(/\s+/g, ' ').trim();
+            if (text) last = text;
+        }
+    }
+    return last.length > 80 ? `${last.slice(0, 80)}…` : last;
+}
+
+/** 索引摘要的默认字段（旧索引缺字段时补齐，避免 UI 读到 undefined）。 */
+function normalizeSummary(item) {
+    return {
+        pinned: false,
+        archived: false,
+        manualTitle: false,
+        preview: '',
+        empty: false,
+        ...item,
+    };
+}
+
 /**
  * 持久化服务。
  * 配置：
@@ -123,9 +147,149 @@ export class PersistenceService {
         try { this.backend.set(INDEX_KEY, JSON.stringify(this._index)); } catch { /* 容量/序列化失败不阻断 */ }
     }
 
-    /** 列出已持久化会话摘要（按更新时间倒序）。 */
-    listStored() {
-        return [...this._index].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    /**
+     * 列出已持久化会话摘要。
+     * @param {object} [options]
+     * @param {boolean} [options.includeArchived=false] 是否包含已归档会话（默认排除）
+     * @param {boolean} [options.includeEmpty=false] 是否包含尚无消息的空会话（默认排除）
+     * @param {string} [options.query] 标题/预览关键字（不做事件深度搜索，深度搜索用 searchStored）
+     * @returns {Array} 置顶优先，组内按更新时间倒序
+     */
+    listStored(options = {}) {
+        const { includeArchived = false, includeEmpty = false, query = null } = options;
+        let arr = this._index.map(normalizeSummary);
+        if (!includeArchived) arr = arr.filter(item => !item.archived);
+        if (!includeEmpty) arr = arr.filter(item => !item.empty);
+        if (query) {
+            const q = String(query).trim().toLowerCase();
+            if (q) {
+                arr = arr.filter(item =>
+                    String(item.title || '').toLowerCase().includes(q) ||
+                    String(item.preview || '').toLowerCase().includes(q));
+            }
+        }
+        return arr.sort((a, b) => {
+            if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+            return (b.updatedAt || 0) - (a.updatedAt || 0);
+        });
+    }
+
+    /** 启动恢复用：最近活跃的非归档非空会话（不受置顶影响）。 */
+    latestStored() {
+        const candidates = this._index
+            .map(normalizeSummary)
+            .filter(item => !item.archived && !item.empty);
+        candidates.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        return candidates[0] || null;
+    }
+
+    /** 取单条会话索引摘要。 */
+    getSummary(id) {
+        const item = this._index.find(x => x.id === id);
+        return item ? normalizeSummary(item) : null;
+    }
+
+    /**
+     * 搜索会话：先匹配索引 title/preview，未命中再加载会话 JSON 做事件内容深度匹配。
+     * @param {string} query
+     * @param {object} [options] 透传 listStored 的过滤项
+     */
+    searchStored(query, options = {}) {
+        const q = String(query || '').trim().toLowerCase();
+        if (!q) return this.listStored(options);
+        const base = this.listStored({ ...options, query: null });
+        const hit = new Set();
+        for (const item of base) {
+            if (String(item.title || '').toLowerCase().includes(q) ||
+                String(item.preview || '').toLowerCase().includes(q)) {
+                hit.add(item.id);
+            }
+        }
+        for (const item of base) {
+            if (hit.has(item.id)) continue;
+            const session = this.loadSession(item.id);
+            if (!session) continue;
+            const blob = (session.events || [])
+                .map(e => {
+                    const d = e.data || {};
+                    return [d.content, d.name, JSON.stringify(d.arguments || {}), JSON.stringify(d.result ?? '')]
+                        .join(' ');
+                })
+                .join('\n')
+                .toLowerCase();
+            if (blob.includes(q)) hit.add(item.id);
+        }
+        return base.filter(item => hit.has(item.id));
+    }
+
+    /** 重命名会话：写索引 + 同步会话 JSON 的 meta.title，标记 manualTitle 防止被首条消息派生覆盖。 */
+    renameSession(id, title) {
+        const next = String(title ?? '').trim();
+        if (!id || !next) return null;
+        const summary = this._index.find(item => item.id === id);
+        if (!summary) return null;
+        summary.title = next;
+        summary.manualTitle = true;
+        summary.updatedAt = Date.now();
+        this._writeIndex();
+        const session = this.ctx.getService?.('sessions')?.get?.(id) || this.loadSession(id);
+        if (session) {
+            session.meta = { ...(session.meta || {}), title: next, manualTitle: true };
+            this.saveSession(session);
+        }
+        return normalizeSummary(summary);
+    }
+
+    /** 置顶/取消置顶（索引层状态，不改动会话事件）。 */
+    setPinned(id, pinned) {
+        const summary = this._index.find(item => item.id === id);
+        if (!summary) return false;
+        summary.pinned = !!pinned;
+        summary.updatedAt = Date.now();
+        this._writeIndex();
+        return true;
+    }
+
+    /** 归档/取消归档（归档默认从列表隐藏；运行中的 turn 由 UI 层先中止）。 */
+    setArchived(id, archived) {
+        const summary = this._index.find(item => item.id === id);
+        if (!summary) return false;
+        summary.archived = !!archived;
+        summary.updatedAt = Date.now();
+        this._writeIndex();
+        return true;
+    }
+
+    /**
+     * 分叉会话：深拷贝原会话事件到一个新 Session（新 id、meta.forkedFrom），
+     * 不复制运行态 agent；返回新会话实例。
+     */
+    forkSession(id, title = '') {
+        const source = this.ctx.getService?.('sessions')?.get?.(id) || this.loadSession(id);
+        if (!source) return null;
+        const newId = createSessionId();
+        const clonedEvents = (source.events || []).map(e => ({
+            ...e,
+            data: e.data ? JSON.parse(JSON.stringify(e.data)) : {},
+        }));
+        const explicitTitle = !!String(title || '').trim();
+        const fork = new Session(newId, {
+            ctx: this.ctx,
+            meta: {
+                ...(source.meta || {}),
+                // fork 生成的标题（含「副本」后缀）视为显式标题，避免被首条消息派生覆盖。
+                title: explicitTitle ? String(title).trim() : `${source.meta?.title || '新会话'} 副本`,
+                manualTitle: true,
+                forkedFrom: id,
+                createdAt: Date.now(),
+            },
+        });
+        fork.events = clonedEvents;
+        fork.seq = clonedEvents.reduce((max, e) => Math.max(max, Number(e?.seq) || 0), 0);
+        this.ctx.getService?.('sessions')?.sessions?.set?.(newId, fork);
+        this.ctx.emit?.(SESSION_EVENTS.SESSION_CREATED, fork);
+        this.saveSession(fork);
+        return fork;
     }
 
     /** 立即保存一个会话（写会话 JSON + 更新索引）。 */
@@ -134,15 +298,25 @@ export class PersistenceService {
         try {
             const data = session.toJSON ? session.toJSON() : { id: session.id, meta: session.meta || {}, events: session.events || [] };
             this.backend.set(SESSION_KEY(session.id), JSON.stringify(data));
-            const title = summarizeTitle(session);
             const now = Date.now();
             const existing = this._index.find(item => item.id === session.id);
+            // 手动重命名标题优先；否则从首条用户消息派生。
+            const manualTitle = !!(session.meta?.manualTitle || existing?.manualTitle);
+            const title = manualTitle
+                ? (session.meta?.title || existing?.title || summarizeTitle(session))
+                : summarizeTitle(session);
+            if (session.meta) session.meta.title = title;
             const summary = {
                 id: session.id,
                 title,
                 createdAt: session.meta?.createdAt || existing?.createdAt || now,
                 updatedAt: now,
                 messageCount: (session.events || []).length,
+                pinned: !!(existing?.pinned || session.meta?.pinned),
+                archived: !!(existing?.archived || session.meta?.archived),
+                manualTitle,
+                preview: extractPreview(session),
+                empty: (session.events || []).length === 0,
             };
             if (existing) Object.assign(existing, summary);
             else this._index.push(summary);

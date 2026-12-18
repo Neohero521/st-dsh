@@ -34,9 +34,25 @@ function makeDeps(overrides = {}) {
         newSessionCalls: 0,
         abortCalls: 0,
         clearCalls: 0,
+        openSessionsCalls: 0,
+        renameModalCalls: 0,
+        searchCalls: [],
+        renameCalls: [],
+        pinCalls: [],
+        archiveCalls: [],
+        forkCalls: [],
+        exportCalls: [],
         newSession() { this.newSessionCalls += 1; },
         abortCurrentAgent() { this.abortCalls += 1; },
         clearCurrentSession() { this.clearCalls += 1; },
+        openSessions() { this.openSessionsCalls += 1; },
+        openRenameModal() { this.renameModalCalls += 1; },
+        searchSessions(q) { this.searchCalls.push(q); },
+        renameCurrent(t) { this.renameCalls.push(t); return { ok: true, message: 'ok' }; },
+        setPinCurrent(v) { this.pinCalls.push(v); return { ok: true }; },
+        setArchiveCurrent(v) { this.archiveCalls.push(v); return { ok: true }; },
+        forkCurrent(t) { this.forkCalls.push(t); return { ok: true }; },
+        exportCurrent(f) { this.exportCalls.push(f); return { ok: true }; },
     };
     const ctx = {
         sessions: { get: () => ({ id: 's1', events: [{ type: 'x' }] }) },
@@ -115,4 +131,41 @@ test('clear 命令在确认取消时不清空', () => {
     reg.execute('/clear');
     assert.equal(deps.chatView.clearCalls, 0);
     if (originalConfirm === undefined && globalThis.window) delete globalThis.window.confirm;
+});
+
+test('v0.8.0 会话管理命令调用 chatView 对应方法', () => {
+    const deps = makeDeps();
+    const reg = createCommandRegistry(deps);
+    reg.execute('/sessions');
+    assert.equal(deps.chatView.openSessionsCalls, 1);
+    reg.execute('/search 计算器');
+    assert.deepEqual(deps.chatView.searchCalls, ['计算器']);
+    reg.execute('/rename 新标题');
+    assert.deepEqual(deps.chatView.renameCalls, ['新标题']);
+    reg.execute('/rename'); // 无参 → 打开重命名模态
+    assert.equal(deps.chatView.renameModalCalls, 1);
+    reg.execute('/pin');
+    assert.deepEqual(deps.chatView.pinCalls, [true]);
+    reg.execute('/unpin');
+    assert.deepEqual(deps.chatView.pinCalls, [true, false]);
+    reg.execute('/archive');
+    assert.deepEqual(deps.chatView.archiveCalls, [true]);
+    reg.execute('/unarchive');
+    assert.deepEqual(deps.chatView.archiveCalls, [true, false]);
+    reg.execute('/fork 副本');
+    assert.deepEqual(deps.chatView.forkCalls, ['副本']);
+    reg.execute('/export json');
+    assert.deepEqual(deps.chatView.exportCalls, ['json']);
+    reg.execute('/export'); // 默认 md
+    assert.deepEqual(deps.chatView.exportCalls, ['json', 'md']);
+});
+
+test('v0.8.0 help 列出会话管理命令', () => {
+    const deps = makeDeps();
+    const reg = createCommandRegistry(deps);
+    reg.execute('/help');
+    const text = deps.systems[0].text;
+    for (const name of ['/sessions', '/rename', '/pin', '/archive', '/fork', '/export', '/search']) {
+        assert.match(text, new RegExp(name.replace('/', '\\/')));
+    }
 });
