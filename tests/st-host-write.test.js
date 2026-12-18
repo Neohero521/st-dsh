@@ -151,6 +151,7 @@ function makeWriteHost(overrides = {}) {
         ],
         chatId: 'old-chat.json',
         CONNECT_API_MAP: { openai: { selected: 'openai' }, claude: { selected: 'openai' } },
+        getWorldInfoNames: () => ['书A'],
         executeSlashCommandsWithOptions: async (cmd) => { calls.slash.push(cmd); return 'ok'; },
         updateMessageBlock: (id, msg, opts) => { calls.updateBlock.push({ id, mes: msg.mes, rerender: opts.rerenderMessage }); },
         saveChat: async () => { calls.saveChat.push(1); },
@@ -186,6 +187,23 @@ test('st_world_entry_list 只读：真实 loadWorldInfo 并投影', async () => 
     const missing = await registry.get('st_world_entry_list').execute({});
     assert.equal(missing.ok, false);
     assert.equal(missing.error, 'INVALID_ARGS');
+});
+
+test('st_world_entry_list：书不在官方 world_names 清单时返回 ST_WORLD_BOOK_NOT_FOUND（即使 load 返回空 entries）', async () => {
+    const host = makeWriteHost({
+        getWorldInfoNames: () => ['书A'],
+        loadWorldInfo: async () => ({ entries: {} }), // 真机对不存在书可能 200 + 空 entries
+    });
+    const { registry } = setup(host);
+    const r = await registry.get('st_world_entry_list').execute({ book: '不存在的书' });
+    assert.equal(r.ok, false);
+    assert.equal(r.error, 'ST_WORLD_BOOK_NOT_FOUND');
+    // 清单为空（宿主未提供）时不拦截，交给 loadWorldInfo 兜底
+    const host2 = makeWriteHost({ getWorldInfoNames: () => [], loadWorldInfo: async () => ({ entries: {} }) });
+    const { registry: reg2 } = setup(host2);
+    const r2 = await reg2.get('st_world_entry_list').execute({ book: '书A' });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.count, 0);
 });
 
 test('st_message_edit 高危：改数组+重渲染+saveChat，缺 id/不存在报错', async () => {
@@ -269,6 +287,56 @@ test('st_world_info_entry_write：create/update 走斜杠，delete 走 load→�
     const missing = await registry.get('st_world_info_entry_write').execute({ book: '书A', action: 'delete', uid: '999' });
     assert.equal(missing.ok, false);
     assert.equal(missing.error, 'ST_WORLD_ENTRY_NOT_FOUND');
+});
+
+test('st_world_info_entry_write create：slash 返回对象时回读提取真实 uid（不把对象 String 成 [object Object]）', async () => {
+    // 模拟真机：executeSlashCommandsWithOptions 返回对象；loadWorldInfo 首次（create 前）空 entries，之后含新条目 uid=0
+    const slashCmds = [];
+    let loadCalls = 0;
+    const host = makeWriteHost({
+        getWorldInfoNames: () => ['书A'],
+        executeSlashCommandsWithOptions: async (cmd) => { slashCmds.push(cmd); return { ok: true, result: '0' }; },
+        loadWorldInfo: async () => {
+            loadCalls += 1;
+            if (loadCalls === 1) return { entries: {} };
+            return { entries: { 0: { uid: 0, key: ['CDP探针'], content: 'v0150-create' } } };
+        },
+    });
+    const { registry } = setup(host);
+    const r = await registry.get('st_world_info_entry_write').execute({ book: '书A', action: 'create', key: 'CDP探针', content: 'v0150-create' });
+    assert.equal(r.ok, true);
+    assert.equal(r.uid, '0');
+    assert.equal(r.uidResolved, true);
+    assert.notEqual(r.uid, '[object Object]');
+    assert.match(slashCmds[0], /^\/createentry file="书A" key="CDP探针" "v0150-create"$/);
+});
+
+test('st_world_info_entry_write update：uid 不存在时返回 ST_WORLD_ENTRY_NOT_FOUND 且不执行 slash', async () => {
+    const host = makeWriteHost({
+        getWorldInfoNames: () => ['书A'],
+        loadWorldInfo: async () => ({ entries: { 7: { uid: 7, key: ['剑'], content: '旧' } } }),
+    });
+    const { registry } = setup(host);
+    const r = await registry.get('st_world_info_entry_write').execute({ book: '书A', action: 'update', uid: '999', field: 'content', value: 'x' });
+    assert.equal(r.ok, false);
+    assert.equal(r.error, 'ST_WORLD_ENTRY_NOT_FOUND');
+    assert.equal(host._calls.slash.length, 0);
+});
+
+test('st_world_info_entry_write：书不在清单时 create/update/delete 均 ST_WORLD_BOOK_NOT_FOUND', async () => {
+    const host = makeWriteHost({ getWorldInfoNames: () => ['书A'] });
+    const { registry } = setup(host);
+    for (const args of [
+        { book: '幽灵书', action: 'create', key: 'k', content: 'c' },
+        { book: '幽灵书', action: 'update', uid: '1', field: 'content', value: 'v' },
+        { book: '幽灵书', action: 'delete', uid: '1' },
+    ]) {
+        const r = await registry.get('st_world_info_entry_write').execute(args);
+        assert.equal(r.ok, false);
+        assert.equal(r.error, 'ST_WORLD_BOOK_NOT_FOUND');
+    }
+    assert.equal(host._calls.slash.length, 0);
+    assert.equal(host._calls.saveWI.length, 0);
 });
 
 test('v0.15.0 新工具宿主缺失统一 ST_HOST_UNAVAILABLE', async () => {

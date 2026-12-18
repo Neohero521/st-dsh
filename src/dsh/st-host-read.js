@@ -393,6 +393,65 @@ export function projectWorldEntryList(bookData, { limit = 200 } = {}) {
     return { count: out.length, entries: out.slice(0, n) };
 }
 
+/**
+ * 依据宿主 getWorldInfoNames() 判定世界书是否存在。
+ * 返回 true=确定存在；false=确定不存在；null=宿主未提供清单（无法判定，交给 loadWorldInfo 兜底）。
+ * 真机 ST 1.19 对不存在的书，/api/worldinfo/get 可能返回 200 + 空 entries，
+ * 仅靠 loadWorldInfo 的 entries 无法区分「空书」与「不存在的书」，故必须用官方 world_names 清单。
+ */
+export function isWorldBookKnown(names, book) {
+    if (!Array.isArray(names) || names.length === 0) return null;
+    return names.map((n) => String(n)).includes(String(book));
+}
+
+/** 把 entries（uid 键对象或数组）归一为 [{uid, entry}]，uid 统一字符串。 */
+function entriesToPairs(entries) {
+    if (!entries || typeof entries !== 'object') return [];
+    if (Array.isArray(entries)) {
+        return entries
+            .filter((e) => e && typeof e === 'object')
+            .map((e, i) => ({ uid: String(e.uid ?? i), entry: e }));
+    }
+    return Object.entries(entries)
+        .filter(([, e]) => e && typeof e === 'object')
+        .map(([uid, entry]) => ({ uid: String(uid), entry }));
+}
+
+function entryKeyText(entry) {
+    if (Array.isArray(entry.key)) return entry.key.map((k) => String(k)).join(',');
+    return String(entry.key ?? entry.keys ?? '');
+}
+
+function uidNumeric(uid) {
+    const n = Number(uid);
+    return Number.isFinite(n) ? n : -Infinity;
+}
+
+/**
+ * create 后从回读的世界书数据中提取新建条目的真实 uid。
+ * 背景：ST /createentry 经 executeSlashCommandsWithOptions 返回的可能是对象而非裸 uid 字符串，
+ * 不能 String(result) 当 uid；改为 create 前快照 uid 集合，create 后回读比对。
+ * 优先级：① 新增 uid 中 key 匹配者；② 新增 uid 中数值最大者；③ 全量中 key 匹配且 uid 最大者；④ null。
+ */
+export function extractCreatedEntryUid(beforeEntries, afterEntries, { key = '' } = {}) {
+    const before = new Set(entriesToPairs(beforeEntries).map((p) => p.uid));
+    const after = entriesToPairs(afterEntries);
+    const wanted = String(key ?? '').trim().toLowerCase();
+    const keyMatches = (p) => {
+        if (!wanted) return false;
+        const k = entryKeyText(p.entry).toLowerCase();
+        return k.split(/[,，]/).map((s) => s.trim()).some((s) => s && (s === wanted || s.includes(wanted) || wanted.includes(s)));
+    };
+    const added = after.filter((p) => !before.has(p.uid));
+    const addedKey = added.filter(keyMatches).sort((a, b) => uidNumeric(b.uid) - uidNumeric(a.uid));
+    if (addedKey.length) return addedKey[0].uid;
+    const addedMax = [...added].sort((a, b) => uidNumeric(b.uid) - uidNumeric(a.uid));
+    if (addedMax.length) return addedMax[0].uid;
+    const allKey = after.filter(keyMatches).sort((a, b) => uidNumeric(b.uid) - uidNumeric(a.uid));
+    if (allKey.length) return allKey[0].uid;
+    return null;
+}
+
 /** 校验聊天消息编辑入参（id 非负整数、text 非空、可选 swipe）。 */
 export function normalizeMessageEditArgs(args = {}) {
     const id = Number(args.id);

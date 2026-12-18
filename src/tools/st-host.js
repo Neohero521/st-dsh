@@ -28,11 +28,39 @@ import {
     normalizeCharacterWriteArgs, buildCharUpdateCommand,
     normalizeWorldEntryWriteArgs, normalizeMessageEditArgs,
     normalizeChatRenameArgs, normalizeApiSourceSwitchArgs,
+    isWorldBookKnown, extractCreatedEntryUid,
 } from '../dsh/st-host-read.js';
 
 function hostUnavailable() {
     return { ok: false, error: 'ST_HOST_UNAVAILABLE', message: '当前不在 SillyTavern 宿主内或 getContext 不可用，无法操作酒馆。' };
 }
+
+/**
+ * 校验世界书存在：优先官方 getWorldInfoNames() 清单（真机对不存在书可能返回 200 空 entries）；
+ * 宿主未暴露清单时返回 null，由调用方用 loadWorldInfo 兜底。
+ * 返回 { ok:true } 或 { ok:false, error, message }。
+ */
+function checkWorldBookExists(host, book) {
+    let names = null;
+    try {
+        if (typeof host.getWorldInfoNames === 'function') names = host.getWorldInfoNames();
+        else if (Array.isArray(host.world_names)) names = host.world_names;
+    } catch { names = null; }
+    const known = isWorldBookKnown(names, book);
+    if (known === false) {
+        const list = Array.isArray(names) ? names.map((n) => String(n)).join('、') : '';
+        return { ok: false, error: 'ST_WORLD_BOOK_NOT_FOUND', message: `未找到世界书「${book}」。${list ? `已注册：${list}` : ''}` };
+    }
+    return { ok: true };
+}
+
+/** 从 loadWorldInfo 结果取 entries 对象（兼容数组/对象/空）。 */
+function pickWorldEntries(data) {
+    if (!data || typeof data !== 'object' || !data.entries) return null;
+    return data.entries;
+}
+
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function requireString(value, field, max = 4000) {
     const s = String(value ?? '').trim();
@@ -732,9 +760,12 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             if (typeof host.loadWorldInfo !== 'function') {
                 return { ok: false, error: 'ST_WORLDINFO_UNAVAILABLE', message: '宿主未暴露 loadWorldInfo。' };
             }
+            const exists = checkWorldBookExists(host, book);
+            if (!exists.ok) return exists;
             try {
                 const data = await host.loadWorldInfo(book);
                 if (!data || typeof data !== 'object' || !data.entries) {
+                    // 宿主未提供 world_names 清单时的兜底：loadWorldInfo 对不存在书返回 null
                     return { ok: false, error: 'ST_WORLD_BOOK_NOT_FOUND', message: `未找到世界书「${book}」或其结构缺少 entries。` };
                 }
                 return { ok: true, book, ...projectWorldEntryList(data, { limit: args.limit }) };
@@ -938,32 +969,79 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 ? host.executeSlashCommandsWithOptions.bind(host)
                 : null;
             const quote = (v) => `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+            const requireWI = () => {
+                if (typeof host.loadWorldInfo !== 'function' || typeof host.saveWorldInfo !== 'function') {
+                    return { ok: false, error: 'ST_WORLDINFO_UNAVAILABLE', message: '宿主未暴露 loadWorldInfo/saveWorldInfo。' };
+                }
+                return { ok: true };
+            };
             try {
+                // 所有动作先校验书存在（真机空 entries 也可能是不存在的书）
+                const bookCheck = checkWorldBookExists(host, norm.book);
+                if (!bookCheck.ok) return bookCheck;
+
                 if (norm.action === 'create') {
                     if (!runner) return { ok: false, error: 'ST_SLASH_UNAVAILABLE', message: '宿主未暴露 executeSlashCommandsWithOptions。' };
+                    const wi = requireWI();
+                    if (!wi.ok) return wi;
+                    // create 前快照已有 uid，用于 create 后回读比对（不依赖 slash 返回值形态）
+                    let beforeEntries = null;
+                    try {
+                        const beforeData = await host.loadWorldInfo(norm.book);
+                        beforeEntries = pickWorldEntries(beforeData);
+                    } catch { beforeEntries = null; }
                     const cmd = `/createentry file=${quote(norm.book)}${norm.key ? ` key=${quote(norm.key)}` : ''}${norm.content ? ` ${quote(norm.content)}` : ''}`;
                     const result = await runner(cmd, { handleParserErrors: true, handleExecutionErrors: false });
-                    return { ok: true, action: 'create', book: norm.book, command: cmd, uid: result === undefined ? null : String(result), result: result === undefined ? null : String(result) };
+                    // /createentry 经 executeSlashCommandsWithOptions 可能返回对象而非裸 uid，故回读提取真实 uid
+                    let uid = null;
+                    for (let i = 0; i < 6 && uid === null; i++) {
+                        await sleepMs(250);
+                        try {
+                            const afterData = await host.loadWorldInfo(norm.book);
+                            const afterEntries = pickWorldEntries(afterData);
+                            if (afterEntries) {
+                                uid = extractCreatedEntryUid(beforeEntries, afterEntries, { key: norm.key });
+                            }
+                        } catch { /* 重试 */ }
+                    }
+                    return {
+                        ok: true, action: 'create', book: norm.book, command: cmd,
+                        uid,
+                        uidResolved: uid !== null,
+                        slashResult: result === undefined ? null : String(result),
+                        message: uid === null ? '条目已创建，但未能回读 uid；请用 st_world_entry_list 查询后再 update/delete。' : undefined,
+                    };
                 }
+
                 if (norm.action === 'update') {
                     if (!runner) return { ok: false, error: 'ST_SLASH_UNAVAILABLE', message: '宿主未暴露 executeSlashCommandsWithOptions。' };
+                    const wi = requireWI();
+                    if (!wi.ok) return wi;
+                    // 执行前校验 uid 真实存在，避免 /setentryfield 对无效 uid 静默失败
+                    const data = await host.loadWorldInfo(norm.book);
+                    const entries = pickWorldEntries(data);
+                    if (!entries) return { ok: false, error: 'ST_WORLD_BOOK_NOT_FOUND', message: `未找到世界书「${norm.book}」。` };
+                    if (!Object.prototype.hasOwnProperty.call(entries, norm.uid)) {
+                        return { ok: false, error: 'ST_WORLD_ENTRY_NOT_FOUND', message: `世界书「${norm.book}」中不存在 uid=${norm.uid} 的条目。` };
+                    }
                     const rawValue = Array.isArray(norm.value) ? norm.value.join(',') : String(norm.value);
                     const cmd = `/setentryfield file=${quote(norm.book)} uid=${quote(norm.uid)} field=${quote(norm.field)} ${quote(rawValue)}`;
                     const result = await runner(cmd, { handleParserErrors: true, handleExecutionErrors: false });
                     return { ok: true, action: 'update', book: norm.book, uid: norm.uid, field: norm.field, command: cmd, result: result === undefined ? null : String(result) };
                 }
+
                 // delete：官方无斜杠命令，直接 load→删→save（审批内核已把关，不弹 ST 原生确认）
-                if (typeof host.loadWorldInfo !== 'function' || typeof host.saveWorldInfo !== 'function') {
-                    return { ok: false, error: 'ST_WORLDINFO_UNAVAILABLE', message: '宿主未暴露 loadWorldInfo/saveWorldInfo。' };
-                }
+                const wi = requireWI();
+                if (!wi.ok) return wi;
                 const data = await host.loadWorldInfo(norm.book);
-                if (!data || typeof data !== 'object' || !data.entries) {
+                const entries = pickWorldEntries(data);
+                if (!entries) {
                     return { ok: false, error: 'ST_WORLD_BOOK_NOT_FOUND', message: `未找到世界书「${norm.book}」。` };
                 }
-                if (!Object.prototype.hasOwnProperty.call(data.entries, norm.uid)) {
+                if (!Object.prototype.hasOwnProperty.call(entries, norm.uid)) {
                     return { ok: false, error: 'ST_WORLD_ENTRY_NOT_FOUND', message: `世界书「${norm.book}」中不存在 uid=${norm.uid} 的条目。` };
                 }
-                delete data.entries[norm.uid];
+                delete entries[norm.uid];
                 await host.saveWorldInfo(norm.book, data, true);
                 if (typeof host.reloadWorldInfoEditor === 'function') {
                     try { host.reloadWorldInfoEditor(norm.book); } catch { /* 编辑器刷新失败不影响落盘 */ }
