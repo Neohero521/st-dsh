@@ -1559,12 +1559,25 @@ body.stdsh-lock {
 }
 .stdsh-composer-send:hover { filter: brightness(1.1); }
 .stdsh-composer-send:disabled { opacity: 0.4; cursor: not-allowed; }
+/* 生成中：发送键变为「加入队列」次级态（与红色停止键并存，对齐 dsh QueueDock） */
+.stdsh-composer-send.is-queue {
+    background: rgba(245, 158, 11, 0.16) !important;
+    border: 1px solid rgba(245, 158, 11, 0.55) !important;
+    color: #fbbf24 !important;
+    box-shadow: none !important;
+}
+.stdsh-composer-send.is-queue:hover { background: rgba(245, 158, 11, 0.26) !important; filter: none; }
 .stdsh-composer-stop {
     background: rgba(239, 68, 68, 0.16) !important;
     border: 1px solid rgba(239, 68, 68, 0.5) !important;
     color: #ff8a8a !important;
 }
 .stdsh-composer-stop:hover { background: rgba(239, 68, 68, 0.26) !important; }
+/* 生成中发送+停止两键并排，保证不被压缩、触摸目标不小于 40px */
+.stdsh-composer-actions:has(.stdsh-composer-send.is-queue) { gap: 8px; }
+@media (max-width: 600px) and (orientation: portrait) {
+    .stdsh-composer .stdsh-composer-actions .stdsh-btn { width: 42px; height: 42px; min-width: 42px; min-height: 42px; flex: 0 0 auto; }
+}
 
 /* ---------- Hero 空状态 ---------- */
 .stdsh-hero {

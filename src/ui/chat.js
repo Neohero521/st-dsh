@@ -1220,10 +1220,16 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
     function setBusy(value) {
         busy = value;
-        // 空闲：显示圆形发送键；运行中：隐藏发送、显示圆形停止键（对齐 dsh composer 尾区）
+        // 发送键在生成中也保持可见可点：点击走 send() 的 busy 分支加入发送队列（对齐 dsh QueueDock），
+        // 仅切换为「排队」视觉与提示；停止键并存，便于中断当前生成。
+        // 注意：不能在 busy 时把 sendBtn 设为 disabled/hidden——disabled 按钮的 .click() 不派发事件，
+        // 真实移动端用户将无法点按钮入队（v0.11.0 真机 CDP 回归抓到）。
         if (sendBtn) {
-            sendBtn.disabled = value;
-            sendBtn.hidden = value;
+            sendBtn.disabled = false;
+            sendBtn.hidden = false;
+            sendBtn.classList.toggle('is-queue', value);
+            sendBtn.title = value ? '加入发送队列（当前生成结束后自动发送）' : '发送';
+            sendBtn.setAttribute('aria-label', value ? '加入发送队列' : '发送');
         }
         if (abortBtn) {
             abortBtn.disabled = !value;

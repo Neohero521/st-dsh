@@ -418,11 +418,18 @@ test('v0.11.0 发送队列/反馈/草稿：模块、chat.js 接线与移动竖�
     assert.ok(busyIdx !== -1 && lockIdx !== -1 && busyIdx < lockIdx, 'send() 中 busy 队列分支必须先于 sendLock 检查');
     // turn 结束应触发队列续跑
     assert.ok(/scheduleQueueDrain\(\)/.test(chat), 'runUserTurn finally 应触发队列 drain');
+    // 回归真机 bug：busy 时发送键不得 disabled/hidden（否则 .click() 不派发，移动端无法点按入队），
+    // 应保持可点并切换 is-queue 排队态，与停止键并存。
+    const setBusyFn = chat.slice(chat.indexOf('function setBusy('), chat.indexOf('async function abortCurrentAgent'));
+    assert.ok(/sendBtn\.disabled = false/.test(setBusyFn), 'setBusy 中发送键应保持 enabled');
+    assert.ok(/sendBtn\.hidden = false/.test(setBusyFn), 'setBusy 中发送键应保持可见');
+    assert.ok(/classList\.toggle\('is-queue', value\)/.test(setBusyFn), 'setBusy 应切换 is-queue 排队态');
 
     const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
     for (const token of ['.stdsh-queue-dock', '.stdsh-queue-item', '.stdsh-feedback-sheet', '.stdsh-feedback-cat', '.stdsh-feedback-detail']) {
         assert.ok(css.includes(token), `style.css 缺少 ${token}`);
     }
+    assert.ok(css.includes('.stdsh-composer-send.is-queue'), 'CSS 应定义发送键排队态样式');
     const portraitBlock = lastMediaBlock('(max-width: 600px) and (orientation: portrait)');
     assert.ok(/\.stdsh-queue-btn\s*\{[^}]*width:\s*40px/.test(portraitBlock), '竖屏队列操作钮触控≥40px');
     assert.ok(/\.stdsh-feedback-cat\s*\{[^}]*min-height:\s*40px/.test(portraitBlock), '竖屏反馈分类触控≥40px');
