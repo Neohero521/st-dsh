@@ -1,8 +1,10 @@
 // src/tools/st-host.js
-// 酒馆宿主动作工具集（v0.19.0 为 34 个工具 = 16 low + 18 high；v0.18.x/v0.17.0 为 32 = 15+17）。
+// 酒馆宿主动作工具集（v0.20.0 为 41 个工具 = 18 low + 23 high；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
 // 让 dsh agent 在审批管线保护下操控 SillyTavern 四大面：
 //   ① 聊天消息：st_chat_list / st_chat_search / st_chat_export / st_message_delete /
-//               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate
+//               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate /
+//               st_swipe_list / st_swipe_goto / st_swipe_delete / st_system_message /
+//               st_chat_files / st_chat_open / st_chat_delete
 //   ② 角色卡/群/世界书/正则：st_character_list / st_character_read / st_character_select /
 //               st_character_write / st_character_create / st_group_list / st_group_select / st_world_info /
 //               st_world_entry_list / st_world_info_entry_write / st_world_book_create / st_regex_list
@@ -33,6 +35,9 @@ import {
     buildCharacterMergeBody, buildCharacterComplexData,
     normalizeSettingsWriteArgs, applySettingsWritePlan, resolveSettingsTarget,
     SETTINGS_WRITE_NAMESPACES, projectSlashCommands,
+    projectSwipeList, normalizeSwipeTarget, projectChatFiles,
+    normalizeChatOpenArgs, normalizeChatDeleteArgs, normalizeSystemMessageArgs,
+    isSameChatFile,
 } from '../dsh/st-host-read.js';
 
 function hostUnavailable() {
@@ -1595,6 +1600,298 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 return { ok: true, action: 'create_book', book: norm.book, created: true };
             } catch (err) {
                 return { ok: false, error: 'ST_WORLD_BOOK_CREATE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // ============ v0.20.0 聊天操控补全：swipe 档位 / 会话文件 / 系统旁白 ============
+
+    /** 取当前会话标识（优先 getCurrentChatId，回退 context.chatId），用于禁止删除当前文件。 */
+    const resolveCurrentChatId = async (host) => {
+        try {
+            if (typeof host.getCurrentChatId === 'function') {
+                const id = await host.getCurrentChatId();
+                if (id) return String(id);
+            }
+        } catch { /* 回退 */ }
+        return host.chatId != null && host.chatId !== '' ? String(host.chatId) : '';
+    };
+
+    // 35) swipe 档位列表（只读）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_swipe_list',
+        description: '列出 SillyTavern 当前聊天里的多回复档位（swipe）。不传 messageId 时只返回拥有多个候选回复的消息；传 messageId 返回指定消息（含当前档位与档位数）。includePreviews=true 时附带每一档的文本短预览。只读，不切换、不生成。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                messageId: { type: 'number', description: '可选，指定消息下标；缺省列出所有多档位消息' },
+                includePreviews: { type: 'boolean', description: '是否返回每档文本预览，默认 false（仅当前正文预览）' },
+                previewChars: { type: 'number', description: '单条/单档预览截断字符数，默认 200，上限 1000' },
+                limit: { type: 'number', description: '列出消息条数上限，默认 100，最大 200' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            try {
+                const result = projectSwipeList(host.chat, args);
+                if (result.error) return { ok: false, ...result };
+                return { ok: true, ...result };
+            } catch (err) {
+                return { ok: false, error: 'ST_SWIPE_LIST_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 36) 切换到指定 swipe 档位（高危，审批；只在已有档位内切换，不触发新生成）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_swipe_goto',
+        description: '把指定消息切换到已有的第 swipe 个回复档位（调用官方 swipe，source=swipe_picker）。只能在 0 到 swipeCount-1 的已有档位间切换，越界会被拒绝且不会触发重新生成；目标即当前档时为空操作。会改变酒馆当前显示与 swipe_id 并防抖保存，高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'number', description: '消息下标（必填，来自 st_swipe_list）' },
+                swipe: { type: 'number', description: '目标档位下标（必填，0 起，必须是已存在档位）' },
+            },
+            required: ['id', 'swipe'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const norm = normalizeSwipeTarget(args, host.chat);
+            if (!norm.ok) return norm;
+            if (norm.noop) {
+                return { ok: true, changed: false, id: norm.id, currentSwipe: norm.current, swipeCount: norm.count, message: '目标档位就是当前档位，未做改动。' };
+            }
+            if (!host.swipe || typeof host.swipe.to !== 'function') {
+                return { ok: false, error: 'ST_SWIPE_UNAVAILABLE', message: '宿主未暴露 swipe.to，无法切换档位。' };
+            }
+            try {
+                await host.swipe.to(null, norm.direction, {
+                    source: 'swipe_picker',
+                    forceMesId: norm.id,
+                    forceSwipeId: norm.index,
+                });
+                return {
+                    ok: true, changed: true, id: norm.id,
+                    fromSwipe: norm.current, toSwipe: norm.index, swipeCount: norm.count,
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_SWIPE_GOTO_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 37) 删除指定 swipe 档位（高危，审批；保留至少最后一档，删整楼用 st_message_delete）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_swipe_delete',
+        description: '删除指定消息的第 swipe 个回复档位（调用官方 deleteMessage(id, swipeIndex)，不弹 ST 原生确认）。该消息必须仍有至少 2 档，最后一档请改用 st_message_delete 删除整条消息。若删除的是当前显示档，酒馆会自动切到相邻档。不可恢复，高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'number', description: '消息下标（必填）' },
+                swipe: { type: 'number', description: '要删除的档位下标（必填）' },
+            },
+            required: ['id', 'swipe'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const norm = normalizeSwipeTarget(args, host.chat, { requireMultiple: true });
+            if (!norm.ok) return norm;
+            if (typeof host.deleteMessage !== 'function') {
+                return { ok: false, error: 'ST_DELETE_UNAVAILABLE', message: '宿主未暴露 deleteMessage。' };
+            }
+            try {
+                // askConfirmation=false：审批由本扩展审批卡把关；deleteToolCalls=true 保持与删楼一致的工具消息清理。
+                await host.deleteMessage(norm.id, norm.index, false, true);
+                return {
+                    ok: true, id: norm.id, deletedSwipe: norm.index,
+                    remainingSwipes: norm.count - 1, wasCurrent: norm.wasCurrent,
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_SWIPE_DELETE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 38) 历史会话文件列表（只读；POST /api/characters/chats simple）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_chat_files',
+        description: '列出某角色在酒馆磁盘上的历史聊天会话文件（file_name 带 .jsonl，file_id 为不带扩展名的会话名，current 标记当前打开的会话）。char 传角色名或 avatar，缺省当前角色。只读，不切换、不修改。',
+        risk: 'low',
+        timeoutMs: 20000,
+        parameters: {
+            type: 'object',
+            properties: {
+                char: { type: 'string', description: '目标角色名或 avatar 文件名；缺省当前激活角色' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const avatarRes = resolveCharacterAvatar(host, args.char);
+            if (!avatarRes.avatar) {
+                return { ok: false, error: 'ST_CHARACTER_NOT_FOUND', message: '未能确定目标角色头像（avatar_url），请显式传 char 或先在酒馆选择角色。' };
+            }
+            try {
+                const resp = await postJson(host, '/api/characters/chats', { avatar_url: avatarRes.avatar, simple: true });
+                if (!resp || resp.status === 0) {
+                    return { ok: false, error: 'ST_HTTP_UNAVAILABLE', message: '无法请求 /api/characters/chats（fetch 或 CSRF 头不可用）。' };
+                }
+                if (!resp.ok) {
+                    return { ok: false, error: 'ST_CHAT_FILES_HTTP_ERROR', message: `读取会话文件列表失败：HTTP ${resp.status}。` };
+                }
+                const data = await resp.json().catch(() => null);
+                if (data && data.error) {
+                    return { ok: false, error: 'ST_CHAT_FILES_ERROR', message: '酒馆返回会话目录读取错误（角色可能还没有聊天目录）。' };
+                }
+                const currentChatId = await resolveCurrentChatId(host);
+                const files = projectChatFiles(data, currentChatId);
+                return {
+                    ok: true,
+                    char: avatarRes.character?.name ?? args.char ?? null,
+                    avatar: avatarRes.avatar,
+                    currentChatId: currentChatId || null,
+                    count: files.length,
+                    files,
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_CHAT_FILES_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 39) 打开指定历史会话（高危，审批；openCharacterChat 会清空并重载聊天视图）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_chat_open',
+        description: '切换并打开当前角色的指定历史会话文件（调用官方 openCharacterChat，等价于在聊天列表里点选该会话）。file 可传 file_id（不带 .jsonl）或 file_name。会清空当前聊天视图并加载目标会话，未保存的当前内容由酒馆防抖保存；群聊会话暂不支持按文件打开。高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 45000,
+        parameters: {
+            type: 'object',
+            properties: {
+                file: { type: 'string', description: '目标会话 file_id（推荐，不带扩展名）或 file_name（来自 st_chat_files）' },
+            },
+            required: ['file'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            if (host.groupId != null && host.groupId !== '') {
+                return { ok: false, error: 'ST_GROUP_CHAT_UNSUPPORTED', message: '当前是群聊；按文件打开群会话暂未接入，请先切换到角色单聊或使用酒馆界面。' };
+            }
+            const norm = normalizeChatOpenArgs(args);
+            if (!norm.ok) return norm;
+            if (typeof host.openCharacterChat !== 'function') {
+                return { ok: false, error: 'ST_CHAT_OPEN_UNAVAILABLE', message: '宿主未暴露 openCharacterChat。' };
+            }
+            try {
+                await host.openCharacterChat(norm.stem);
+                return { ok: true, opened: norm.stem, fileName: norm.file };
+            } catch (err) {
+                return { ok: false, error: 'ST_CHAT_OPEN_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 40) 删除非当前历史会话文件（高危，审批；禁止删除当前打开会话）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_chat_delete',
+        description: '删除指定角色的一个历史会话文件（POST /api/chats/delete，不可恢复）。file 可传 file_name 或 file_id；不允许删除当前正在打开的会话（请先 st_chat_open 切到别的会话）。char 缺省当前角色。高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                file: { type: 'string', description: '要删除的会话 file_name 或 file_id（来自 st_chat_files）' },
+                char: { type: 'string', description: '角色名或 avatar；缺省当前角色' },
+            },
+            required: ['file'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const norm = normalizeChatDeleteArgs(args);
+            if (!norm.ok) return norm;
+
+            const currentChatId = await resolveCurrentChatId(host);
+            if (currentChatId && isSameChatFile(norm.stem, currentChatId)) {
+                return {
+                    ok: false,
+                    error: 'ST_CHAT_DELETE_CURRENT_FORBIDDEN',
+                    message: '不能删除当前正在打开的会话；请先用 st_chat_open 切换到其他会话后再删除。',
+                };
+            }
+
+            const avatarRes = resolveCharacterAvatar(host, args.char);
+            if (!avatarRes.avatar) {
+                return { ok: false, error: 'ST_CHARACTER_NOT_FOUND', message: '未能确定目标角色头像（avatar_url），请显式传 char。' };
+            }
+            try {
+                const resp = await postJson(host, '/api/chats/delete', {
+                    avatar_url: avatarRes.avatar,
+                    chatfile: norm.chatfile,
+                });
+                if (!resp || resp.status === 0) {
+                    return { ok: false, error: 'ST_HTTP_UNAVAILABLE', message: '无法请求 /api/chats/delete。' };
+                }
+                if (resp.status === 400) {
+                    return { ok: false, error: 'ST_CHAT_DELETE_BAD_REQUEST', message: '删除被酒馆拒绝：文件名非法、路径越界或文件不存在。' };
+                }
+                if (!resp.ok) {
+                    return { ok: false, error: 'ST_CHAT_DELETE_HTTP_ERROR', message: `删除会话失败：HTTP ${resp.status}。` };
+                }
+                const data = await resp.json().catch(() => null);
+                if (data && data.ok === false) {
+                    return { ok: false, error: 'ST_CHAT_DELETE_FAILED', message: '酒馆未能删除该会话文件（可能不存在或被占用）。' };
+                }
+                return { ok: true, deleted: norm.chatfile, avatar: avatarRes.avatar };
+            } catch (err) {
+                return { ok: false, error: 'ST_CHAT_DELETE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 41) 插入系统旁白/注释消息（高危，审批；写入聊天并持久化）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_system_message',
+        description: '在当前聊天末尾插入一条系统消息：type=narrator（默认，旁白/叙事，会作为剧情上下文）、comment（注释）或 generic（通用系统提示）。调用官方 sendSystemMessage 渲染并尝试 saveChat 持久化。注意这会真实进入聊天记录与后续上下文，高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                text: { type: 'string', description: '旁白/系统消息正文（必填，最长 20000 字符）' },
+                type: { type: 'string', enum: ['narrator', 'comment', 'generic'], description: '消息类型，默认 narrator' },
+            },
+            required: ['text'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const norm = normalizeSystemMessageArgs(args);
+            if (!norm.ok) return norm;
+            if (typeof host.sendSystemMessage !== 'function') {
+                return { ok: false, error: 'ST_SYSTEM_MESSAGE_UNAVAILABLE', message: '宿主未暴露 sendSystemMessage。' };
+            }
+            const index = Array.isArray(host.chat) ? host.chat.length : null;
+            try {
+                host.sendSystemMessage(norm.type, norm.text);
+                let saved = false;
+                if (typeof host.saveChat === 'function') {
+                    try { await host.saveChat(); saved = true; } catch { saved = false; }
+                }
+                return { ok: true, index, type: norm.type, length: norm.text.length, saved };
+            } catch (err) {
+                return { ok: false, error: 'ST_SYSTEM_MESSAGE_ERROR', message: String(err?.message || err) };
             }
         },
     })));

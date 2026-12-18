@@ -1581,3 +1581,235 @@ export function projectSlashCommands(parser, opts = {}) {
         commands,
     };
 }
+
+// ============ v0.20.0 聊天操控补全：swipe 档位 / 会话文件 / 系统旁白 ============
+
+const SWIPE_PREVIEW_CHARS = 200;
+const CHAT_FILE_NAME_MAX = 200;
+
+function messageText(m) {
+    return String(m?.mes ?? m?.message ?? '');
+}
+
+function baseNamePosix(name) {
+    // 会话文件名不允许携带目录；这里仅用于比较时取最后一段，兼容 / 与 \。
+    return String(name ?? '').split(/[\\/]/).pop();
+}
+
+/** 去掉末尾 .jsonl 扩展名（大小写不敏感）并 trim，得到会话 stem。 */
+export function chatFileStem(name) {
+    return baseNamePosix(name).trim().replace(/\.jsonl$/i, '');
+}
+
+/** 两个会话标识（file_name 或 file_id/stem）是否指向同一聊天文件。 */
+export function isSameChatFile(a, b) {
+    const sa = chatFileStem(a).toLowerCase();
+    const sb = chatFileStem(b).toLowerCase();
+    return !!sa && !!sb && sa === sb;
+}
+
+/**
+ * 校验并归一会话文件名参数。拒绝路径分隔符 / NUL / 父目录段，防止越权读写聊天目录；
+ * 后端 sanitize-filename 与 isPathUnderParent 还会再兜底一次。
+ * 返回 { ok, file, stem }：file 为去目录后的原始文件名，stem 为去扩展名形式。
+ */
+export function normalizeChatFileName(name) {
+    const raw = String(name ?? '').trim();
+    if (!raw) {
+        return { ok: false, error: 'INVALID_ARGS', message: '会话文件名（file 或 fileName）必填。' };
+    }
+    if (raw.length > CHAT_FILE_NAME_MAX) {
+        return { ok: false, error: 'INVALID_ARGS', message: `会话文件名过长（上限 ${CHAT_FILE_NAME_MAX} 字符）。` };
+    }
+    if (raw.includes('/') || raw.includes('\\') || raw.includes('\0')) {
+        return { ok: false, error: 'INVALID_CHAT_FILE_NAME', message: '会话文件名不能包含路径分隔符或目录，只允许单个聊天文件名。' };
+    }
+    if (raw === '..' || raw === '.') {
+        return { ok: false, error: 'INVALID_CHAT_FILE_NAME', message: '非法会话文件名。' };
+    }
+    const stem = chatFileStem(raw);
+    if (!stem) {
+        return { ok: false, error: 'INVALID_CHAT_FILE_NAME', message: '会话文件名去掉 .jsonl 后不能为空。' };
+    }
+    return { ok: true, file: raw, stem };
+}
+
+/**
+ * 投影 swipe（多回复档位）信息。
+ *  - 不传 messageId：列出所有拥有多个档位的消息（默认跳过系统消息）；
+ *  - 传 messageId：只投影该消息（即使只有 1 档），用于切换/删除前核对。
+ * includePreviews=true 时回传每一档的短预览（默认仅当前正文预览，避免大 payload）。
+ */
+export function projectSwipeList(chat, args = {}) {
+    const arr = Array.isArray(chat) ? chat : [];
+    const includeSystem = args.includeSystem === true;
+    const includePreviews = args.includePreviews === true;
+    const previewChars = Math.min(1000, Math.max(40, Number(args.previewChars) || SWIPE_PREVIEW_CHARS));
+
+    const summarize = (m, i) => {
+        const swipes = Array.isArray(m.swipes) ? m.swipes : null;
+        const count = swipes ? swipes.length : 1;
+        const rawCurrent = Number(m.swipe_id);
+        const current = swipes
+            ? (Number.isInteger(rawCurrent) ? Math.min(Math.max(rawCurrent, 0), count - 1) : 0)
+            : 0;
+        const item = {
+            id: i,
+            name: typeof m?.name === 'string' && m.name ? m.name : (m?.is_user === true ? '用户' : '助手'),
+            isUser: m?.is_user === true,
+            isSystem: m?.is_system === true || m?.isSystem === true,
+            swipeCount: count,
+            currentSwipe: current,
+            preview: truncateChars(messageText(m), previewChars),
+        };
+        if (includePreviews && swipes) {
+            item.swipes = swipes.map((text, index) => ({
+                index,
+                current: index === current,
+                preview: truncateChars(String(text ?? ''), previewChars),
+            }));
+        }
+        return item;
+    };
+
+    if (args.messageId !== undefined && args.messageId !== null && args.messageId !== '') {
+        const id = Number(args.messageId);
+        if (!Number.isInteger(id) || id < 0) {
+            return { error: 'INVALID_ARGS', message: 'messageId 必须是非负整数（消息下标，来自 st_chat_list/st_swipe_list）。' };
+        }
+        const m = arr[id];
+        if (!m || typeof m !== 'object') {
+            return { error: 'ST_MESSAGE_NOT_FOUND', message: `消息 id ${id} 不存在。` };
+        }
+        return { count: 1, messages: [summarize(m, id)] };
+    }
+
+    const out = [];
+    arr.forEach((m, i) => {
+        if (!m || typeof m !== 'object') return;
+        if (!includeSystem && (m.is_system === true || m.isSystem === true)) return;
+        // 仅列出真正存在多档位的消息，单档消息没有 swipe 操作意义。
+        if (Array.isArray(m.swipes) && m.swipes.length > 1) out.push(summarize(m, i));
+    });
+    const limit = Math.min(200, Math.max(1, Number(args.limit) || 100));
+    return { count: Math.min(out.length, limit), total: out.length, messages: out.slice(-limit) };
+}
+
+/**
+ * 校验 swipe 切换/删除目标。
+ * @param {object} args {id, swipe|index}
+ * @param {Array} chat 当前聊天数组
+ * @param {{requireMultiple?:boolean}} opts requireMultiple=true（删除）时拒绝只剩一档的消息。
+ * @returns 成功 {ok:true,id,index,current,count,wasCurrent,direction,noop}；失败 {ok:false,error,message}
+ */
+export function normalizeSwipeTarget(args = {}, chat, opts = {}) {
+    const arr = Array.isArray(chat) ? chat : null;
+    if (!arr) return { ok: false, error: 'ST_CHAT_UNAVAILABLE', message: '当前没有可操作的聊天数据。' };
+
+    const id = Number(args.id ?? args.messageId);
+    if (!Number.isInteger(id) || id < 0) {
+        return { ok: false, error: 'INVALID_ARGS', message: '参数 id 必须是非负整数（消息下标）。' };
+    }
+    const message = arr[id];
+    if (!message || typeof message !== 'object') {
+        return { ok: false, error: 'ST_MESSAGE_NOT_FOUND', message: `消息 id ${id} 不存在。` };
+    }
+    const swipes = Array.isArray(message.swipes) ? message.swipes : null;
+    if (!swipes || swipes.length === 0) {
+        return { ok: false, error: 'ST_SWIPE_NOT_AVAILABLE', message: `消息 #${id} 没有可切换/删除的回复档位（swipes）。` };
+    }
+
+    const index = Number(args.swipe ?? args.index ?? args.swipeId);
+    if (!Number.isInteger(index) || index < 0) {
+        return { ok: false, error: 'INVALID_ARGS', message: '参数 swipe（目标档位下标）必须是非负整数。' };
+    }
+    if (index >= swipes.length) {
+        return {
+            ok: false,
+            error: 'ST_SWIPE_INDEX_OUT_OF_RANGE',
+            message: `消息 #${id} 只有 ${swipes.length} 档（下标 0–${swipes.length - 1}），请求的档位 ${index} 越界。`,
+        };
+    }
+
+    const rawCurrent = Number(message.swipe_id);
+    const current = Number.isInteger(rawCurrent)
+        ? Math.min(Math.max(rawCurrent, 0), swipes.length - 1)
+        : 0;
+
+    if (opts.requireMultiple && swipes.length <= 1) {
+        return {
+            ok: false,
+            error: 'ST_SWIPE_LAST_FORBIDDEN',
+            message: `消息 #${id} 只剩最后一档，不能单独删除档位；若要删除整条消息请改用 st_message_delete。`,
+        };
+    }
+
+    return {
+        ok: true,
+        id,
+        index,
+        current,
+        count: swipes.length,
+        wasCurrent: index === current,
+        noop: index === current,
+        // ST swipe() 的方向仅决定切换动画；forceSwipeId 存在时不会按方向增减，也不会越界触发生成。
+        direction: index < current ? 'left' : 'right',
+    };
+}
+
+/**
+ * 把 /api/characters/chats 的返回归一为会话文件摘要。
+ * simple 模式：[{file_name,file_id}]；完整模式可能额外带 message_count 等，存在才透传。
+ */
+export function projectChatFiles(files, currentChatId = null) {
+    const arr = Array.isArray(files) ? files : [];
+    const currentStem = currentChatId ? chatFileStem(currentChatId).toLowerCase() : null;
+    return arr
+        .filter((f) => f && typeof f === 'object' && f.file_name)
+        .map((f) => {
+            const fileName = String(f.file_name);
+            const fileId = String(f.file_id ?? chatFileStem(fileName));
+            const item = {
+                fileName,
+                fileId,
+                current: currentStem ? fileId.toLowerCase() === currentStem : false,
+            };
+            if (Number.isFinite(Number(f.message_count))) item.messageCount = Number(f.message_count);
+            if (typeof f.last_mes === 'string' && f.last_mes) item.lastMessagePreview = truncateChars(f.last_mes, 160);
+            return item;
+        });
+}
+
+/** 校验打开会话入参（openCharacterChat 需要不带扩展名的 stem）。 */
+export function normalizeChatOpenArgs(args = {}) {
+    const norm = normalizeChatFileName(args.file ?? args.fileName ?? args.name ?? args.chat);
+    if (!norm.ok) return norm;
+    return { ok: true, stem: norm.stem, fileName: norm.file };
+}
+
+/** 校验删除会话入参（/api/chats/delete 接受带或不带 .jsonl 的 chatfile）。 */
+export function normalizeChatDeleteArgs(args = {}) {
+    const norm = normalizeChatFileName(args.file ?? args.fileName ?? args.name ?? args.chat);
+    if (!norm.ok) return norm;
+    // 优先传磁盘真实文件名（带 .jsonl）；若调用方只给 stem，则交由后端自动补扩展名。
+    const chatfile = /\.jsonl$/i.test(norm.file) ? norm.file : norm.stem;
+    return { ok: true, chatfile, stem: norm.stem, fileName: norm.file };
+}
+
+/** 校验插入系统旁白入参；type 限定为会落盘且语义明确的系统消息模板。 */
+export function normalizeSystemMessageArgs(args = {}) {
+    const text = String(args.text ?? args.content ?? args.message ?? '').trim();
+    if (!text) {
+        return { ok: false, error: 'INVALID_ARGS', message: '参数 text（旁白内容）必填且为非空字符串。' };
+    }
+    const allowed = ['narrator', 'comment', 'generic'];
+    const type = String(args.type ?? args.kind ?? 'narrator').trim().toLowerCase();
+    if (!allowed.includes(type)) {
+        return {
+            ok: false,
+            error: 'INVALID_SYSTEM_MESSAGE_TYPE',
+            message: `type 只支持 ${allowed.join(' / ')}（narrator=旁白叙事，comment=注释，generic=通用系统消息）。`,
+        };
+    }
+    return { ok: true, type, text: truncateChars(text, 20000) };
+}
