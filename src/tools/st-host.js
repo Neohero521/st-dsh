@@ -1419,7 +1419,10 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                     supplementalError = complex.message || '复杂字段校验失败';
                 } else if (complex && complex.data && avatar) {
                     try {
-                        const mResp = await postJson(host, '/api/characters/merge-attributes', { avatar, ...complex.data });
+                        // complex 形如 { data: { alternate_greetings, extensions } }；
+                        // merge-attributes 按 V2 卡结构深合并，必须保留 data 包裹层，
+                        // 不能展开 complex.data（否则写到卡根的无效 V1 键，HTTP 200 但 V2 读不回）。
+                        const mResp = await postJson(host, '/api/characters/merge-attributes', { avatar, data: complex.data });
                         if (!mResp.ok) {
                             supplementalError = `HTTP ${mResp.status} ${(await mResp.text().catch(() => '')).slice(0, 200)}`;
                         } else {

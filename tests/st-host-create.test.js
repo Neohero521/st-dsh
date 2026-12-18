@@ -134,6 +134,35 @@ test('st_character_create: 成功走 multipart /create，字段与 omitContentTy
     assert.equal(host._calls.getCharacters, 1);
 });
 
+test('st_character_create: 备用开场白/depthPrompt 建后 merge 必须包在 V2 data 内（v0.18.1 真机回归）', async () => {
+    const host = makeCharacterHost();
+    const { registry } = setup(host);
+    const r = await registry.get('st_character_create').execute({
+        name: '复杂卡',
+        description: 'd',
+        alternateGreetings: ['备用一', '备用二'],
+        depthPrompt: { prompt: '深度提示', depth: 3, role: 'system' },
+    });
+    assert.equal(r.ok, true);
+    assert.equal(r.avatar, '新卡.png');
+    assert.deepEqual(r.supplementalMerged, ['alternate_greetings', 'extensions']);
+    assert.equal(r.warning, undefined);
+    // 第一次 multipart create，第二次 merge-attributes 补复杂字段
+    assert.equal(host._calls.fetch.length, 2);
+    const mergeCall = host._calls.fetch.find((c) => c.url === '/api/characters/merge-attributes');
+    assert.ok(mergeCall, '应调用 merge-attributes');
+    const body = JSON.parse(mergeCall.opts.body);
+    assert.equal(body.avatar, '新卡.png');
+    assert.ok(body.data, 'merge body 必须保留 V2 data 包裹层');
+    assert.deepEqual(body.data.alternate_greetings, ['备用一', '备用二']);
+    assert.equal(body.data.extensions.depth_prompt.prompt, '深度提示');
+    assert.equal(body.data.extensions.depth_prompt.depth, 3);
+    assert.equal(body.data.extensions.depth_prompt.role, 'system');
+    // 不得展开写到卡根 V1 无效键（HTTP 200 但 V2 读不回的静默失败）
+    assert.equal(body.alternate_greetings, undefined);
+    assert.equal(body.extensions, undefined);
+});
+
 test('st_character_create: 同名拒绝且不发请求（不覆盖）', async () => {
     const host = makeCharacterHost();
     const { registry } = setup(host);

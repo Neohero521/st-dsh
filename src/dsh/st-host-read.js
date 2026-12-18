@@ -663,6 +663,25 @@ const NULL_TOKENS = new Set(['', 'null', 'default', 'global', 'inherit', 'unset'
 /** 世界书条目允许结构化写的字段名（由权威类型表生成）。 */
 export const WORLD_ENTRY_FIELDS = Object.keys(WORLD_ENTRY_SPEC);
 
+/**
+ * 对外友好别名 → ST 原生字段名。
+ * 读投影（projectWorldEntryList）输出 keys/secondaryKeys，写入对称兼容这些驼峰名，
+ * 避免调用方按读回字段名回写时被静默忽略或判为非法字段。
+ */
+const WORLD_FIELD_ALIASES = {
+    keys: 'key',
+    primaryKeys: 'key',
+    primaryKeywords: 'key',
+    secondaryKeys: 'keysecondary',
+    secondaryKey: 'keysecondary',
+    secondaryKeywords: 'keysecondary',
+};
+
+export function canonicalWorldField(field) {
+    const f = String(field ?? '').trim();
+    return Object.prototype.hasOwnProperty.call(WORLD_FIELD_ALIASES, f) ? WORLD_FIELD_ALIASES[f] : f;
+}
+
 function invalidField(field, message) {
     return { ok: false, error: 'INVALID_ARGS', message: `世界书字段「${field}」${message}` };
 }
@@ -688,7 +707,8 @@ function normalizeEnumValue(field, value, map, label) {
  * nullable* 字段接受 null / "default" / "global" 等表示跟随全局。
  */
 export function normalizeWorldEntryField(field, value) {
-    const type = WORLD_ENTRY_SPEC[field];
+    const canonical = canonicalWorldField(field);
+    const type = WORLD_ENTRY_SPEC[canonical];
     if (!type) {
         return { ok: false, error: 'INVALID_ARGS', message: `不支持的世界书条目字段「${field}」。允许：${WORLD_ENTRY_FIELDS.join('、')}` };
     }
@@ -767,9 +787,10 @@ export function normalizeWorldEntrySettings(input) {
     if (!input || typeof input !== 'object') return { ok: true, settings };
     for (const [field, raw] of Object.entries(input)) {
         if (raw === undefined) continue;
-        const result = normalizeWorldEntryField(field, raw);
+        const canonical = canonicalWorldField(field);
+        const result = normalizeWorldEntryField(canonical, raw);
         if (!result.ok) return result;
-        settings[field] = result.value;
+        settings[canonical] = result.value;
     }
     return { ok: true, settings };
 }
@@ -783,7 +804,9 @@ const WI_WRITE_RESERVED = new Set([
 function collectEntryFieldInput(args = {}) {
     const merged = {};
     for (const [k, v] of Object.entries(args)) {
-        if (!WI_WRITE_RESERVED.has(k) && WORLD_ENTRY_SPEC[k] && v !== undefined) merged[k] = v;
+        if (WI_WRITE_RESERVED.has(k) || v === undefined) continue;
+        const ck = canonicalWorldField(k);
+        if (WORLD_ENTRY_SPEC[ck]) merged[ck] = v;
     }
     if (args.fields && typeof args.fields === 'object') Object.assign(merged, args.fields);
     if (args.settings && typeof args.settings === 'object') Object.assign(merged, args.settings);
@@ -831,17 +854,18 @@ export function normalizeWorldEntryWriteArgs(args = {}) {
         && args.value !== undefined;
     if (hasSingle) {
         const field = String(args.field).trim();
-        const norm = normalizeWorldEntryField(field, args.value);
+        const fieldKey = canonicalWorldField(field);
+        const norm = normalizeWorldEntryField(fieldKey, args.value);
         if (!norm.ok) return norm;
         // 若同时给了批量对象，合并（单字段先入，批量覆盖）。
-        const merged = { [field]: args.value };
+        const merged = { [fieldKey]: args.value };
         const batch = collectEntryFieldInput(args);
         Object.assign(merged, batch);
         const all = normalizeWorldEntrySettings(merged);
         if (!all.ok) return all;
         return {
             ok: true, action, book, uid,
-            field, value: all.settings[field],
+            field, value: all.settings[fieldKey],
             settings: all.settings,
         };
     }

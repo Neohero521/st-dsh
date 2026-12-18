@@ -279,3 +279,35 @@ test('buildCharacterComplexData：建卡后补充仅含备用问候/深度提示
     const bad = buildCharacterComplexData({ depthPrompt: { depth: -3 } });
     assert.equal(bad.ok, false);
 });
+
+test('WI 字段别名：secondaryKeys/keys 归一到 keysecondary/key（批量/平铺/fields/旧单字段）', () => {
+    // 批量 settings：输出键必须是 ST 原生名
+    const s = normalizeWorldEntrySettings({ secondaryKeys: ['a', 'b'], keys: '主词' });
+    assert.deepEqual(s.settings.keysecondary, ['a', 'b']);
+    assert.deepEqual(s.settings.key, ['主词']);
+    assert.equal(Object.prototype.hasOwnProperty.call(s.settings, 'secondaryKeys'), false);
+
+    // create 平铺（与读投影 secondaryKeys 对称）
+    const c = normalizeWorldEntryWriteArgs({
+        book: 'b', action: 'create', keys: '主词', secondaryKeys: ['次'], content: 'x',
+    });
+    assert.equal(c.ok, true);
+    assert.equal(c.key, '主词');
+    assert.deepEqual(c.settings.keysecondary, ['次']);
+
+    // update fields 对象传别名（此前直接报“不支持字段 secondaryKeys”）
+    const u = normalizeWorldEntryWriteArgs({
+        book: 'b', action: 'update', uid: '1', fields: { secondaryKeys: [] },
+    });
+    assert.equal(u.ok, true);
+    assert.deepEqual(u.settings.keysecondary, []);
+
+    // 旧 field+value 通道传别名，返回 value 与 settings 均落到原生键
+    const u2 = normalizeWorldEntryWriteArgs({
+        book: 'b', action: 'update', uid: '1', field: 'secondaryKeys', value: 'x,y',
+    });
+    assert.equal(u2.ok, true);
+    assert.equal(u2.field, 'secondaryKeys');
+    assert.deepEqual(u2.value, ['x', 'y']);
+    assert.deepEqual(u2.settings.keysecondary, ['x', 'y']);
+});
