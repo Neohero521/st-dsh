@@ -69,3 +69,20 @@ test('demo 兜底 echo 保持自检闭环', async () => {
     assert.match(result.final, /echo/);
     assert.match(result.session.events.find(e => e.type === 'tool/result').data.content, /自检/);
 });
+
+test('跨 turn 复用 session：calculator 后再发 todo，新 turn 仍能发起 todo_write', async () => {
+    const ctx = setup();
+    const agent = await ctx.agents.create({ agentOptions: { provider: 'demo' } });
+    // 第一个 turn：calculator
+    const r1 = await agent.run('帮我计算 6*7');
+    assert.equal(r1.ok, true);
+    assert.equal(r1.session.events.filter(e => e.type === 'tool/call').at(-1).data.name, 'calculator');
+    // 第二个 turn：同一 agent/session，历史里已有 calculator 的 tool 消息
+    const r2 = await agent.run('帮我列个任务清单');
+    assert.equal(r2.ok, true);
+    const todoCalls = r2.session.events.filter(e => e.type === 'tool/call' && e.data.name === 'todo_write');
+    assert.ok(todoCalls.length >= 1, '第二个 turn 必须发起 todo_write，而不是被历史 tool 结果短路');
+    const todoWrites = r2.session.events.filter(e => e.type === 'todo/write');
+    assert.equal(todoWrites.length, 2); // 本 turn 初始 + 完成快照
+    assert.ok(todoWrites.at(-1).data.todos.every(t => t.status === 'completed'));
+});

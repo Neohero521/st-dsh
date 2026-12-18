@@ -193,8 +193,12 @@ function demoTodoSnapshot(allDone = false) {
     return items;
 }
 
-function countTodoCalls(messages) {
-    return messages
+function countTodoCallsThisTurn(messages) {
+    // 只统计最后一条 user 消息（当前 turn）之后的 todo_write 调用，
+    // 避免跨 turn 复用 session 时把上一轮的工具调用误算进来。
+    let lastUserIdx = -1;
+    messages.forEach((m, i) => { if (m.role === 'user') lastUserIdx = i; });
+    return messages.slice(lastUserIdx + 1)
         .filter(m => m.role === 'assistant' && Array.isArray(m.tool_calls))
         .reduce((n, m) => n + m.tool_calls.filter(c => c.name === 'todo_write').length, 0);
 }
@@ -211,11 +215,16 @@ export function createDemoLlmAdapter() {
         async complete({ messages = [], tools = [] } = {}) {
             const lastUser = [...messages].reverse().find(m => m.role === 'user');
             const userText = lastUser?.content ? String(lastUser.content) : '';
-            const lastTool = [...messages].reverse().find(m => m.role === 'tool');
+            // 关键：用【最后一条消息的角色】判断当前 turn 阶段。
+            // 跨 turn 复用同一 session 时，历史里的 tool 消息仍在，不能用 find(last role=tool)，
+            // 否则新 turn 第一步会被误判成「工具结果后的第二步」而不再发起工具调用。
+            const lastMsg = messages[messages.length - 1];
 
-            // 已有工具结果：todo 演示在第二次 step 补一份「全部完成」快照，随后给最终回复
-            if (lastTool) {
-                if (lastTool.name === 'todo_write' && countTodoCalls(messages) === 1) {
+            // 当前 turn 内刚执行完工具（最后一条是 tool 观察消息）：处理结果并产出下一步/最终回复
+            if (lastMsg?.role === 'tool') {
+                const lastTool = lastMsg;
+                // todo 演示在第一次 todo_write 结果后补一份「全部完成」快照，随后给最终回复
+                if (lastTool.name === 'todo_write' && countTodoCallsThisTurn(messages) === 1) {
                     return { toolCalls: [{ name: 'todo_write', arguments: { todos: demoTodoSnapshot(true) } }] };
                 }
                 const toolText = String(lastTool.content || '');
@@ -230,6 +239,7 @@ export function createDemoLlmAdapter() {
                 };
             }
 
+            // 新 turn 第一步（最后一条是 user）：按意图选择工具
             const toolName = pickDemoTool(userText, tools);
             if (toolName === 'calculator') {
                 const expression = extractMathExpression(userText) || '1+1';

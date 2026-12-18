@@ -234,7 +234,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     /* ------------------------------ 斜杠命令补全 ------------------------------ */
 
     function hideCommandPopup() {
-        if (cmdPopupEl) cmdPopupEl.style.display = 'none';
+        if (cmdPopupEl) { cmdPopupEl.hidden = true; cmdPopupEl.style.display = 'none'; }
         cmdItems = [];
         cmdActiveIndex = 0;
     }
@@ -246,6 +246,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         cmdItems = matches;
         cmdActiveIndex = 0;
         if (matches.length === 0) { hideCommandPopup(); return; }
+        // 必须移除 hidden 属性：模板自带 hidden，仅清内联 display 无法覆盖 UA 的 [hidden]{display:none}
+        cmdPopupEl.hidden = false;
         cmdPopupEl.style.display = '';
         cmdPopupEl.innerHTML = '';
         matches.forEach((cmd, i) => {
@@ -601,7 +603,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         sessionSelect.addEventListener('change', () => switchSession(sessionSelect.value));
         inputEl.addEventListener('keydown', (e) => {
             // 命令补全浮层导航优先
-            const popupVisible = cmdPopupEl && cmdPopupEl.style.display !== 'none' && cmdItems.length > 0;
+            const popupVisible = cmdPopupEl && !cmdPopupEl.hidden && cmdItems.length > 0;
             if (popupVisible && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
                 e.preventDefault();
                 moveCommandSelection(e.key === 'ArrowDown' ? 1 : -1);
