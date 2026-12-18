@@ -2,7 +2,11 @@
 // 扩展设置：持久化到酒馆 extension_settings['st-dsh']。
 // 与 st-agent 同一套稳妥写法：通过 getContext() 取宿主对象，不静态依赖 script.js，
 // 避免不同 SillyTavern 版本导出路径差异导致模块加载失败。
-import { getContext } from '../../../extensions.js';
+// 注意本文件位于 st-dsh/src/ 下，比扩展根目录深一级：
+//   st-dsh/src/settings.js -> 上四级才到 public/scripts/extensions.js
+// （v0.3.0 曾误写为 ../../../extensions.js，解析到不存在的
+//  public/scripts/extensions/extensions.js，导致整个 ESM 模块图 404、扩展完全不加载）。
+import { getContext } from '../../../../extensions.js';
 
 export const MODULE = 'st-dsh';
 

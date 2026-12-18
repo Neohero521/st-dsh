@@ -6,6 +6,8 @@ import { getSettings, saveSettings } from './settings.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from './planner.js';
 import { SESSION_EVENTS, AGENT_EVENTS } from './dsh/events.js';
 
+const VERSION = '0.3.1';
+
 let panelEl = null;
 let fabEl = null;
 let logEl = null;
@@ -91,9 +93,21 @@ function renderSessionEvent(session, event) {
 
 /* ------------------------------ 扩展设置卡片 ------------------------------ */
 
+let settingsCardRetries = 0;
+
 export function buildSettingsCard() {
     const host = document.getElementById('extensions_settings');
-    if (!host || document.getElementById('stdsh-settings-card')) return;
+    // 扩展设置容器可能晚于扩展脚本注入；未就绪时有限重试，避免设置卡片永久缺失。
+    if (!host) {
+        if (settingsCardRetries < 30) {
+            settingsCardRetries += 1;
+            setTimeout(buildSettingsCard, 200);
+        } else {
+            console.warn('[st-dsh] 未找到 #extensions_settings，设置卡片未挂载（悬浮球/面板仍可用）。');
+        }
+        return;
+    }
+    if (document.getElementById('stdsh-settings-card')) return;
 
     const card = el('div', 'stdsh-settings-card');
     card.id = 'stdsh-settings-card';
@@ -186,7 +200,7 @@ export function buildPanel() {
     panelEl.id = 'stdsh-panel';
     panelEl.innerHTML = `
         <div class="stdsh-panel-header">
-            <div class="stdsh-title">ST DSH <span class="stdsh-version">v0.3.0</span></div>
+            <div class="stdsh-title">ST DSH <span class="stdsh-version">v${VERSION}</span></div>
             <div class="stdsh-header-actions">
                 <span class="stdsh-stats" id="stdsh-stats"></span>
                 <span class="stdsh-status" data-kind="idle">就绪</span>

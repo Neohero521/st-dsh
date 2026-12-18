@@ -8,19 +8,52 @@ import { parseToolCalls, stripToolMarkup, buildToolSystemPrompt } from './tool-p
 
 let cachedGenerateRaw;
 
+/**
+ * 运行时获取酒馆 getContext（不静态 import 宿主模块）。
+ * 这样本模块在 Node 单测（无酒馆宿主）下也能被 import；浏览器内则优先走全局出口。
+ */
+function getHostContext() {
+    try {
+        if (typeof window !== 'undefined') {
+            if (window.SillyTavern && typeof window.SillyTavern.getContext === 'function') {
+                return window.SillyTavern.getContext();
+            }
+            if (typeof window.getContext === 'function') {
+                return window.getContext();
+            }
+        }
+        if (typeof globalThis !== 'undefined' && typeof globalThis.getContext === 'function') {
+            return globalThis.getContext();
+        }
+    } catch {
+        /* 宿主未就绪 */
+    }
+    return null;
+}
+
 /** 懒加载酒馆 generateRaw；找不到时缓存 null，避免每次循环重复 import。 */
 export async function getGenerateRaw() {
     if (cachedGenerateRaw !== undefined) return cachedGenerateRaw;
-    // 本文件位于 public/scripts/extensions/third-party/st-dsh/src/，
-    // 上四级到 public/scripts/（script.js 所在）；其余路径作为旧布局兜底。
+
+    // 1) ST 1.19+：getContext() 返回的上下文对象直接暴露 generateRaw（见 public/scripts/st-context.js）。
+    const ctx = getHostContext();
+    if (ctx && typeof ctx.generateRaw === 'function') {
+        cachedGenerateRaw = ctx.generateRaw.bind(ctx);
+        return cachedGenerateRaw;
+    }
+
+    // 2) 动态 import 宿主模块兜底。本文件位于 public/scripts/extensions/third-party/st-dsh/src/，
+    //    上四级到 public/scripts/；st-context.js / extensions.js 为新版，script.js 为旧版布局。
     const candidates = [
+        '../../../../st-context.js',
+        '../../../../extensions.js',
         '../../../../script.js',
         '../../../../../script.js',
         '../../../script.js',
     ];
-    for (const path of candidates) {
+    for (const spec of candidates) {
         try {
-            const mod = await import(path);
+            const mod = await import(spec);
             if (typeof mod.generateRaw === 'function') {
                 cachedGenerateRaw = mod.generateRaw;
                 return cachedGenerateRaw;

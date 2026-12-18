@@ -1,0 +1,162 @@
+// tests/extension-loading.test.js
+// 防回归：按 SillyTavern 真实安装布局
+//   public/scripts/extensions/third-party/st-dsh/   <- 本仓库根
+//   public/scripts/extensions.js                      <- 宿主 ESM（re-export getContext）
+//   public/scripts/st-context.js                     <- 宿主（ST 1.19 暴露 generateRaw）
+// 静态校验所有 ESM import 路径可解析，并在临时目录复刻该布局做一次真实 ESM 加载 + 初始化冒烟。
+// 背景：v0.3.0 的 src/settings.js 误用 '../../../extensions.js'（从 src/ 上三级落到
+// public/scripts/extensions/extensions.js，不存在），导致整个模块图链接失败、扩展完全不执行，
+// 表现为“插件装了但酒馆内打不开”。Node 单文件 --check 与纯内核测试都无法发现该问题。
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+
+// 虚拟 ST 布局根（仅用于路径运算，不要求物理存在）
+const VIRTUAL_ST = '/virtual-st';
+const extRoot = path.join(VIRTUAL_ST, 'public', 'scripts', 'extensions', 'third-party', 'st-dsh');
+const scriptsRoot = path.join(VIRTUAL_ST, 'public', 'scripts');
+// 宿主 public/scripts 下允许扩展引用的模块（script.js 为旧版兜底候选，ST 1.19 已移除但允许出现在动态候选里）
+const HOST_ALLOWLIST = new Set(['extensions.js', 'st-context.js', 'script.js']);
+
+function walkJs(dir, out = []) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name === '.git') continue;
+        const p = path.join(dir, entry.name);
+        if (entry.isDirectory()) walkJs(p, out);
+        else if (entry.name.endsWith('.js')) out.push(p);
+    }
+    return out;
+}
+
+function extractSpecifiers(src) {
+    const specs = new Set();
+    const reFrom = /\bfrom\s*['"]([^'"]+)['"]/g;
+    const reDynamic = /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g;
+    let m;
+    while ((m = reFrom.exec(src))) specs.add(m[1]);
+    while ((m = reDynamic.exec(src))) specs.add(m[1]);
+    return [...specs];
+}
+
+function normalize(p) {
+    return p.split(path.sep).join('/');
+}
+
+test('所有相对 import 在 ST 安装布局下可解析（宿主路径精确匹配白名单）', () => {
+    const files = walkJs(repoRoot).filter(f => !f.includes(`${path.sep}tests${path.sep}`));
+    const problems = [];
+
+    for (const file of files) {
+        const relFile = path.relative(repoRoot, file);
+        const src = fs.readFileSync(file, 'utf8');
+        // 该文件在 ST 布局中的虚拟绝对路径
+        const vFile = path.join(extRoot, relFile);
+
+        for (const spec of extractSpecifiers(src)) {
+            if (!spec.startsWith('.') && !spec.startsWith('/')) continue; // 裸包名 / 绝对 URL 跳过
+            const vTarget = path.resolve(path.dirname(vFile), spec);
+
+            if (vTarget === extRoot || vTarget.startsWith(extRoot + path.sep)) {
+                // 扩展内部模块：仓库物理文件必须存在
+                const phys = path.resolve(path.dirname(file), spec);
+                const exists =
+                    fs.existsSync(phys) ||
+                    fs.existsSync(phys + '.js') ||
+                    fs.existsSync(path.join(phys, 'index.js'));
+                if (!exists) {
+                    problems.push(`${relFile}: ${spec} → 扩展内部文件不存在`);
+                }
+            } else if (vTarget.startsWith(scriptsRoot + path.sep)) {
+                // 宿主 public/scripts 模块：相对 scripts 根必须精确命中白名单（不能落到子目录）
+                const relToScripts = normalize(path.relative(scriptsRoot, vTarget));
+                if (!HOST_ALLOWLIST.has(relToScripts)) {
+                    problems.push(`${relFile}: ${spec} → 宿主路径 public/scripts/${relToScripts} 不在白名单`);
+                }
+            } else {
+                problems.push(`${relFile}: ${spec} → 解析到扩展与 public/scripts 之外：${normalize(path.relative(VIRTUAL_ST, vTarget))}`);
+            }
+        }
+    }
+
+    assert.deepEqual(problems, [], 'import 路径问题：\n' + problems.join('\n'));
+});
+
+test('manifest 入口/样式存在且字段合法', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.name, 'st-dsh');
+    assert.equal(manifest.type, 'module');
+    assert.ok(fs.existsSync(path.join(repoRoot, manifest.js)), `manifest.js=${manifest.js} 不存在`);
+    assert.ok(fs.existsSync(path.join(repoRoot, manifest.css)), `manifest.css=${manifest.css} 不存在`);
+    assert.match(manifest.version, /^\d+\.\d+\.\d+/);
+});
+
+test('复刻 ST 目录布局后入口可被真实 ESM 加载并完成初始化冒烟', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stdsh-load-'));
+    const extDir = path.join(tmp, 'public', 'scripts', 'extensions', 'third-party', 'st-dsh');
+    fs.mkdirSync(extDir, { recursive: true });
+
+    // 复制扩展仓库（排除依赖/版本库）
+    fs.cpSync(repoRoot, extDir, {
+        recursive: true,
+        filter: (p) => !p.includes('node_modules') && !p.includes(`${path.sep}.git${path.sep}`),
+    });
+
+    // 占位宿主 public/scripts/extensions.js（ST 1.19 真实 re-export getContext）
+    fs.writeFileSync(
+        path.join(tmp, 'public', 'scripts', 'extensions.js'),
+        `export function getContext() { return globalThis.__stdshTestCtx; }\n`,
+    );
+
+    // ---- 浏览器全局桩（仅够入口 initialize 同步跑完）----
+    function makeEl(tag) {
+        return {
+            tagName: tag,
+            className: '',
+            innerHTML: '',
+            textContent: '',
+            style: {},
+            dataset: {},
+            children: [],
+            appendChild(c) { this.children.push(c); return c; },
+            addEventListener() {},
+            querySelectorAll() { return []; },
+            querySelector() { return makeEl('q'); },
+            classList: { add() {}, toggle() {} },
+            scrollTop: 0,
+            scrollHeight: 0,
+        };
+    }
+    globalThis.__stdshTestCtx = {
+        extensionSettings: {},
+        saveSettingsDebounced() {},
+        generateRaw: async () => 'ok',
+    };
+    globalThis.document = {
+        documentElement: { dataset: {} },
+        readyState: 'complete',
+        body: makeEl('body'),
+        addEventListener() {},
+        createElement: (tag) => makeEl(tag),
+        getElementById: (id) => (id === 'extensions_settings' ? makeEl('host') : null),
+    };
+    globalThis.window = { addEventListener() {} };
+
+    const entryUrl = pathToFileURL(path.join(extDir, 'index.js')).href;
+    const mod = await import(entryUrl);
+    assert.ok(mod, '入口模块应成功链接');
+
+    // readyState=complete 时 boot() 同步执行 initialize()
+    assert.ok(globalThis.window.STDSH, 'window.STDSH 调试出口应在初始化后挂载');
+    assert.equal(globalThis.window.STDSH.version, '0.3.1');
+    assert.equal(globalThis.window.__stdshBooted, true);
+
+    fs.rmSync(tmp, { recursive: true, force: true });
+});

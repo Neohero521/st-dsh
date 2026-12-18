@@ -1,4 +1,4 @@
-// index.js — st-dsh 入口（v0.3.0：dsh 内核移植版）
+// index.js — st-dsh 入口（v0.3.1：修复酒馆内加载）
 // SillyTavern 第三方扩展（纯前端 ESM，零服务端改动）。
 // 启动方式对齐 st-agent：原生 DOM ready + 酒馆上下文就绪重试，不依赖全局 jQuery。
 try { document.documentElement.dataset.stdshMod = String(Date.now()); } catch (e) { /* 标记失败不影响启动 */ }
@@ -9,7 +9,7 @@ import { createContext, mountDsh } from './src/dsh/index.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 
 function initialize() {
     loadSettings();
