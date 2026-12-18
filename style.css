@@ -1006,3 +1006,27 @@ body.stdsh-lock {
     .stdsh-cmd-alias { display: none; }
     .stdsh-todo-badge { padding: 2px 6px; }
 }
+
+/* ---------------- v0.6.0 流式打字机 ---------------- */
+.stdsh-streaming .stdsh-bubble { opacity: 0.94; }
+.stdsh-stream-text { white-space: pre-wrap; word-break: break-word; }
+.stdsh-stream-cursor {
+    display: inline-block;
+    width: 7px; height: 15px;
+    margin-left: 3px;
+    vertical-align: -2px;
+    border-radius: 2px;
+    background: currentColor;
+    opacity: 0.85;
+    animation: stdsh-stream-blink 0.9s steps(1, end) infinite;
+}
+@keyframes stdsh-stream-blink {
+    0%, 55% { opacity: 0.85; }
+    56%, 100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .stdsh-stream-cursor { animation: none; opacity: 0.7; }
+}
+@media (max-width: 600px) and (orientation: portrait) {
+    .stdsh-stream-cursor { width: 6px; height: 14px; }
+}

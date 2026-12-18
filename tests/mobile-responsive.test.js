@@ -170,7 +170,7 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.5.2'",
+        "VERSION = '0.6.0'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
@@ -210,4 +210,15 @@ test('chat.js 接入 Todo 面板、斜杠命令补全与发送前拦截', () => 
     assert.ok(/todoPanelEl\.hidden\s*=\s*false/.test(chat), 'Todo 面板显示时必须移除 hidden 属性');
     assert.ok(/todoPanelEl\.hidden\s*=\s*true/.test(chat), 'Todo 面板隐藏时必须设置 hidden 属性');
     assert.ok(/cmdPopupEl\.hidden\s*=\s*false/.test(chat), '命令浮层显示时必须移除 hidden 属性');
+});
+
+test('v0.6.0 流式打字机：chat.js 订阅 AGENT_STREAM 并维护临时气泡，CSS 有光标动画', () => {
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    for (const token of ['AGENT_EVENTS.AGENT_STREAM', 'STREAM_PHASE.START', 'STREAM_PHASE.CHUNK', 'STREAM_PHASE.END', 'ensureStreamingEl', 'finishStreaming', 'stdsh-stream-cursor']) {
+        assert.ok(chat.includes(token), `chat.js 缺少流式标记：${token}`);
+    }
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    assert.ok(css.includes('.stdsh-stream-cursor'), 'CSS 应包含流式光标');
+    assert.ok(/@keyframes\s+stdsh-stream-blink/.test(css), 'CSS 应包含光标闪烁关键帧');
+    assert.ok(css.includes('prefers-reduced-motion'), '应尊重减少动态偏好');
 });

@@ -4,7 +4,7 @@
 // 底部输入框与发送/中止、订阅内核 session/event 与 approval/request 实时渲染。
 // 所有类名 stdsh- 前缀；移动端由 style.css 的 bottom-sheet 规则适配。
 
-import { SESSION_EVENTS, APPROVAL_EVENTS, TODO_EVENTS } from '../dsh/events.js';
+import { SESSION_EVENTS, APPROVAL_EVENTS, TODO_EVENTS, AGENT_EVENTS, STREAM_PHASE } from '../dsh/events.js';
 import { getSettings, saveSettings } from '../settings.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from '../planner.js';
 import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel, reduceTodos } from './chat-model.js';
@@ -46,6 +46,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     const approvalCardEls = new Map();
     // 斜杠命令注册表（mount 时创建，依赖当前视图句柄）
     let commandRegistry = null;
+    // 流式打字机临时气泡（瞬态，END/持久 assistant/message/切换会话时清理）
+    let streamingEl = null;
+    let streamingTextEl = null;
+    let streamingAccum = '';
 
     /* ------------------------------ 渲染：消息流 ------------------------------ */
 
@@ -74,6 +78,52 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             upsertToolCard(item);
         }
         scrollToBottom();
+    }
+
+    /* ------------------------------ 流式打字机（瞬态帧） ------------------------------ */
+
+    function ensureStreamingEl() {
+        if (streamingEl || !scrollEl) return streamingEl;
+        const node = h('div', 'stdsh-msg stdsh-msg-assistant stdsh-streaming');
+        node.innerHTML = '<div class="stdsh-bubble"><span class="stdsh-stream-text"></span><span class="stdsh-stream-cursor" aria-hidden="true"></span></div>';
+        scrollEl.appendChild(node);
+        streamingEl = node;
+        streamingTextEl = node.querySelector('.stdsh-stream-text');
+        if (emptyHint) emptyHint.style.display = 'none';
+        scrollToBottom(false);
+        return node;
+    }
+
+    function finishStreaming() {
+        if (streamingEl) {
+            streamingEl.remove();
+            streamingEl = null;
+            streamingTextEl = null;
+        }
+        streamingAccum = '';
+    }
+
+    function onStreamEvent(payload = {}) {
+        // 只渲染当前会话的流
+        if (currentSessionId && payload.agent?.session?.id && payload.agent.session.id !== currentSessionId) return;
+        if (payload.phase === STREAM_PHASE.START) {
+            streamingAccum = '';
+            return;
+        }
+        if (payload.phase === STREAM_PHASE.CHUNK) {
+            streamingAccum = typeof payload.text === 'string' && payload.text
+                ? payload.text
+                : streamingAccum + (payload.delta || '');
+            if (!streamingAccum) return;
+            ensureStreamingEl();
+            if (streamingTextEl) streamingTextEl.textContent = streamingAccum;
+            scrollToBottom(false);
+            return;
+        }
+        if (payload.phase === STREAM_PHASE.END) {
+            // 持久 assistant/message 事件会紧随其后渲染正式气泡；这里先移除临时气泡避免重复
+            finishStreaming();
+        }
     }
 
     /**
@@ -291,6 +341,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         scrollEl.innerHTML = '';
         toolCardEls.clear();
         approvalCardEls.clear();
+        // 切换/重渲染会话：瞬态打字机气泡随旧 DOM 一起丢弃，重置引用
+        streamingEl = null;
+        streamingTextEl = null;
+        streamingAccum = '';
         const items = reduceSessionEvents(session.events);
         if (items.length === 0) {
             scrollEl.appendChild(emptyHint || h('div', 'stdsh-chat-empty', '开始对话吧。输入任务后，DSH 内核会规划步骤并调用工具。'));
@@ -399,6 +453,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             try { currentAgent.abort(); } catch { /* ignore */ }
             currentAgent = null;
         }
+        finishStreaming();
         setBusy(false);
     }
 
@@ -409,7 +464,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (settings.useRealGenerate) {
             ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096 }));
         } else {
-            ctx.llm.registerAdapter('demo', createDemoLlmAdapter());
+            // 真机 demo 流式分片带 14ms 间隔，形成可见打字机；单测/内核默认 0 延迟
+            ctx.llm.registerAdapter('demo', createDemoLlmAdapter({ streamDelay: 14 }));
         }
         const agent = await ctx.agents.create({
             sessionId,
@@ -477,6 +533,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                     appendMessage({ kind: 'user', id: `u_${event.seq}`, content: String(d.content ?? '') });
                     break;
                 case SESSION_EVENTS.ASSISTANT_MESSAGE: {
+                    // 持久消息到达：移除打字机临时气泡，由正式气泡接管（内容一致，无跳变）
+                    finishStreaming();
                     if (d.content && String(d.content).trim()) {
                         appendMessage({ kind: 'assistant', id: `a_${event.seq}`, content: String(d.content) });
                     }
@@ -495,6 +553,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                     renderTodoPanel(session);
                     break;
                 case SESSION_EVENTS.TURN_END:
+                    finishStreaming();
                     if (d.outcome === 'aborted') appendMessage({ kind: 'system', tone: 'warn', content: '■ 已中止' });
                     else if (d.outcome === 'error') appendMessage({ kind: 'system', tone: 'error', content: `■ turn 异常结束：${d.error || ''}` });
                     refreshSessionList(currentSessionId);
@@ -521,10 +580,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         ctx.on(APPROVAL_EVENTS.APPROVAL_REQUEST, onApprovalRequest);
         ctx.on(APPROVAL_EVENTS.APPROVAL_RESOLVED, onApprovalResolved);
         ctx.on(TODO_EVENTS.TODO_CHANGED, onTodoChanged);
+        ctx.on(AGENT_EVENTS.AGENT_STREAM, onStreamEvent);
         unsubscribers.push(() => ctx.off(SESSION_EVENTS.SESSION_EVENT, onSessionEvent));
         unsubscribers.push(() => ctx.off(APPROVAL_EVENTS.APPROVAL_REQUEST, onApprovalRequest));
         unsubscribers.push(() => ctx.off(APPROVAL_EVENTS.APPROVAL_RESOLVED, onApprovalResolved));
         unsubscribers.push(() => ctx.off(TODO_EVENTS.TODO_CHANGED, onTodoChanged));
+        unsubscribers.push(() => ctx.off(AGENT_EVENTS.AGENT_STREAM, onStreamEvent));
     }
 
     /* ------------------------------ 挂载 ------------------------------ */

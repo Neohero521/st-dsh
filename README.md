@@ -1,6 +1,6 @@
 # ST DSH · 酒馆内的 dsh
 
-SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.5.2**：在既有内核（Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝、工具审批、会话持久化）之上，新增**酒馆内 dsh 风格对话工作台**（消息流 / 输入发送 / 中止 / 工具调用卡片 / 审批卡片 / 会话列表与 localStorage 持久化恢复）、**dsh 风格 Todo 任务清单**（`todo_write` 整体快照 + 实时面板 + 勾选/进度）、**斜杠命令系统**（`/help /new /clear /todo /tools /approve /model /abort /compact`，中英文别名 + 输入补全）与**开箱内置工具**（`calculator` 安全求值、`datetime`），零服务端改动；移动端竖屏 bottom-sheet 全量适配。
+SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness)「万物皆插件」的 Agent 内核，以**纯前端 ESM** 的形式高保真移植进 SillyTavern。当前为 **v0.6.0**：在既有内核（Cordis 风格 Context/Service/Events、Session 追加式事件日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝、工具审批、会话持久化）之上，新增**酒馆内 dsh 风格对话工作台**（消息流 / 输入发送 / 中止 / 工具调用卡片 / 审批卡片 / 会话列表与 localStorage 持久化恢复）、**dsh 风格 Todo 任务清单**（`todo_write` 整体快照 + 实时面板 + 勾选/进度）、**斜杠命令系统**（`/help /new /clear /todo /tools /approve /model /abort /compact`，中英文别名 + 输入补全）与**开箱内置工具**（`calculator` 安全求值、`datetime`），以及**流式打字机**（`agent/assistant-stream` 瞬态帧 + 临时气泡光标，最终消息持久落盘），零服务端改动；移动端竖屏 bottom-sheet 全量适配。
 
 > 架构、命名与事件语义参考 deepseek-ai/deepseek-harness（MIT License, Copyright (c) 2026 DeepSeek）。本扩展是面向浏览器运行时的**语义级精简移植**，不是 dsh TypeScript + Cordis + Node monorepo 的逐文件复制；对应关系见 [NOTICE.md](./NOTICE.md)。
 
@@ -142,6 +142,7 @@ st-dsh/
     ├── dsh-persistence.test.js# 自动保存/索引/恢复/删除/防抖/fromStored
     ├── dsh-agent-loop.test.js # 完整 turn、abort 闭合、agent 事件、pre-step
     ├── dsh-demo-adapter.test.js # Demo 意图路由 + calculator/datetime/todo 闭环
+    ├── dsh-stream.test.js     # llm.stream 回退/generator、agent-loop 帧事件、abort
     ├── tools-builtin.test.js  # calculator 求值/错误、datetime、todo_write 管线
     ├── commands.test.js       # 命令解析/补全/注册表/别名/设置切换
     ├── chat-model.test.js     # 事件归约/转义/格式化/标题/风险标签/Todo 回放
@@ -158,7 +159,7 @@ st-dsh/
 npm test
 ```
 
-当前 **101 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、对话工作台发送/审批/Todo/命令/会话恢复、离线自检、真实生成、中止与移动端布局。
+当前 **109 个测试全部通过**。修改 `index.js` / `src/` 后，在真实 SillyTavern 页面刷新验证：扩展列表加载、设置卡片、悬浮球、对话工作台发送/审批/Todo/命令/会话恢复、离线自检、真实生成、中止与移动端布局。
 
 ## 路线图
 
@@ -169,7 +170,8 @@ npm test
 - [x] v0.3.3：修复 ST 移动端 `<html>` transform 包含块塌缩导致浮层跑到视口外（手机打不开），浮层 z-index 置顶、竖屏 FAB 移至左下避让第三方浮动球；
 - [x] v0.4.0：酒馆内 dsh 风格对话工作台（消息流/输入发送/中止/工具卡片/会话栏）、工具审批服务（风险分级 + 审批卡片 + 始终允许记忆）、localStorage 会话持久化与刷新恢复；
 - [x] v0.5.0：dsh 风格 Todo 任务清单（`todo_write` 整体快照 + 实时面板/勾选/进度/持久化回放）、斜杠命令系统（中英文别名 + `/` 补全浮层 + 9 个内置命令）、开箱内置工具 `calculator`/`datetime`，Demo 适配器按意图驱动多工具闭环；
-- [ ] 流式生成接入（`generateRaw` 流式 / 打字机）与 `agent/assistant-stream` 事件；
+- [x] v0.6.0：流式生成与打字机——`ctx.llm.stream`（优先适配器 `completeStream` async generator，回退 `complete` 分片）、agent-loop 发 `agent/assistant-stream` 的 start/chunk/end 瞬态帧、UI 临时气泡 + 闪烁光标实时渲染，最终完整回复仍以 `assistant/message` 持久落盘；Demo 适配器支持分片流式（真机 14ms 间隔）；
+- [ ] 真实 `generateRaw` 流式对接（ST 流式回调）与 `agent/assistant-stream` 透传；
 - [ ] 会话历史压缩（`/compact` 真实摘要）、fork 与酒馆聊天楼层双向同步；
 - [ ] `@` 引用角色/世界书/文件，命令面板增强（参数补全/历史）；
 - [ ] 酒馆原生工具：STscript 斜杠命令、世界书、角色卡、正则、MVU 变量；
@@ -179,6 +181,7 @@ npm test
 
 ## 更新日志
 
+- **v0.6.0**：对齐官方 dsh 的流式生成体感。①`src/dsh/llm.js` 新增 `ctx.llm.stream(request, {onChunk})`：优先调用适配器可选的 `completeStream`（async generator，yield `{delta,text}`），未实现时回退 `complete` 并按 24 字符切片回调；注册校验放宽为 `complete`/`completeStream` 至少其一，支持纯流式适配器。②`src/dsh/agent-loop.js` 每个 step 在模型调用前后发射 `agent/assistant-stream` 的 `start/chunk/end` 瞬态帧（带 `attemptId/step`），帧只驱动 UI、不进会话日志，最终完整响应仍照常追加 `assistant/message` 持久落盘，刷新恢复不受影响；abort 时 generator 响应 signal 并以 aborted 闭合。③`src/planner.js` 抽出纯函数 `buildDemoResponse`，Demo 适配器新增 `completeStream`（按 1~2 字符分片、可配 `streamDelay`，真机 14ms 形成打字机，测试 0 延迟）。④`src/ui/chat.js` 订阅流式帧，首个文本 chunk 才创建临时助手气泡（带闪烁光标），chunk 增量渲染，`end`/持久 `assistant/message`/`turn/end`/切换会话/中止时清理，避免重复气泡与残留；`style.css` 增加光标动画并尊重 `prefers-reduced-motion`。新增 8 个流式测试（累计 109 个）。
 - **v0.5.2**：修复 Todo 面板在真机上永久不可见的缺陷。面板模板自带 `hidden` 属性，而 CSS 存在 `.stdsh-todo-panel[hidden]{display:none}`（特异性高于 `.stdsh-todo-panel{display:flex}`），`renderTodoPanel` 显示时仅清内联 `display`、未移除 `hidden`，导致 `todo_write` 数据已写入但面板始终 `display:none`；现显式切换 `hidden` 属性（显示 `false`/隐藏 `true`），并在移动端静态测试中加入 Todo/命令浮层 `hidden` 切换防回归断言（累计 101 个测试）。
 - **v0.5.1**：v0.5.0 移动真机复验后的两个缺陷修复。①命令补全浮层模板自带 `hidden` 属性，`showCommandPopup` 仅清内联 `display` 无法覆盖 UA 的 `[hidden]{display:none}`，导致输入 `/` 时浮层数据已填充却不可见；改为显式切换 `hidden` 属性并同步 keydown 可见性判断。②Demo 适配器跨 turn 复用同一 session 时，用「全局最后一条 tool 消息」判断阶段，会把上一轮 calculator 的工具结果误判为当前 turn 结果，导致第二轮（如 calculator 后再让列任务清单）不再发起 `todo_write`；改为按**最后一条消息角色**判定当前 turn 阶段，todo 二次快照计数只统计最后一条 user 之后的调用，并新增跨 turn 回归测试（累计 101 个测试）。
 - **v0.5.0**：对齐 dsh 标志性能力的一轮功能扩充。①**Todo 任务清单**：新增 `src/dsh/todo.js` TodoService 与 `todo_write` 工具，严格复刻上游极简语义（`content`+`status` 三态、每次整体替换 last-write-wins、`todo/write` log-only 事件不进模型历史、随会话持久化回放）；对话页新增可折叠 Todo 面板（进度条/状态徽标/点击勾选/清空），刷新后恢复。②**斜杠命令系统**：新增 `src/ui/commands.js`（`parseCommand`/`matchCommands` 纯函数 + 可注入注册表），内置 `/help /new /clear /todo /tools /approve /model /abort /compact` 并支持中英文别名，composer 输入 `/` 弹出补全浮层（方向键/Tab/Enter/Esc），命令在发送前拦截不进 LLM。③**开箱内置工具**：`calculator`（tokenizer+递归下降安全求值，无 eval，支持函数/常量/幂/浮点尾差修正）与 `datetime`（IANA 时区），均低风险自动放行。④Demo 适配器升级为意图路由，可离线驱动 calculator/datetime/todo_write 多步闭环（todo 写入→全部完成→最终回复）。新增 30 个测试（累计 100 个），移动端补 Todo/命令浮层触摸目标与横屏限高适配。

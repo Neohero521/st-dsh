@@ -12,7 +12,7 @@
 //     agent/turn-stopping(serial) → turn/end
 // 取消 / 异常都会补记 turn/end，保证会话日志闭合。
 
-import { SESSION_EVENTS, AGENT_EVENTS } from './events.js';
+import { SESSION_EVENTS, AGENT_EVENTS, STREAM_PHASE } from './events.js';
 
 const DEFAULT_MAX_STEPS = 8;
 
@@ -81,7 +81,20 @@ export class AgentLoopService {
                 };
                 const prepared = await ctx.waterfall(AGENT_EVENTS.AGENT_REQUEST, request, async payload => payload);
 
-                const response = await llm.complete(prepared);
+                // 流式调用：start/chunk/end 为瞬态帧（UI 打字机），最终完整 response 仍落 assistant/message。
+                const attemptId = `${agent.id}:step${step}:${Date.now().toString(36)}`;
+                ctx.emit(AGENT_EVENTS.AGENT_STREAM, { agent, step, attemptId, phase: STREAM_PHASE.START });
+                let streamText = '';
+                const response = await llm.stream(prepared, {
+                    onChunk: ({ delta, text }) => {
+                        streamText = text;
+                        ctx.emit(AGENT_EVENTS.AGENT_STREAM, { agent, step, attemptId, phase: STREAM_PHASE.CHUNK, delta, text });
+                    },
+                });
+                ctx.emit(AGENT_EVENTS.AGENT_STREAM, {
+                    agent, step, attemptId, phase: STREAM_PHASE.END,
+                    text: streamText || String(response.content || ''), response,
+                });
                 const toolCalls = Array.isArray(response.toolCalls) ? response.toolCalls : [];
                 const content = String(response.content || '');
 

@@ -24,6 +24,14 @@ export const TODO_EVENTS = {
     TODO_CHANGED: 'todo/changed',
 };
 
+// agent/assistant-stream 瞬态帧阶段（对齐官方 AssistantStreamAttempt 的 start/chunk/end）。
+// 这些帧只驱动 UI 打字机，不进 session 日志；最终完整回复仍以 assistant/message 持久落盘。
+export const STREAM_PHASE = {
+    START: 'start',
+    CHUNK: 'chunk',
+    END: 'end',
+};
+
 export const AGENT_EVENTS = {
     AGENT_CREATED: 'agent/created',
     AGENT_PRE_STEP: 'agent/pre-step',   // waterfall：可 reject / rewrite
