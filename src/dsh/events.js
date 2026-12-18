@@ -1,0 +1,43 @@
+// src/dsh/events.js
+// dsh 事件分类常量：命名与上游 deepseek-ai/deepseek-harness 对齐（MIT）。
+// 三域：Session 持久事件（追加进日志）、Agent 实时事件（agent/*）、Capability 事件（tools/*、fs/*）。
+// 参考：docs/architecture.md「Events」。
+
+export const SESSION_EVENTS = {
+    SESSION_EVENT: 'session/event',
+    SESSION_CREATED: 'session/created',
+    SESSION_DISPOSED: 'session/disposed',
+    TURN_START: 'turn/start',
+    TURN_END: 'turn/end',
+    STEP_START: 'step/start',
+    STEP_END: 'step/end',
+    SYSTEM_MESSAGE: 'system/message',
+    USER_MESSAGE: 'user/message',
+    ASSISTANT_MESSAGE: 'assistant/message',
+    TOOL_CALL: 'tool/call',
+    TOOL_RESULT: 'tool/result',
+};
+
+export const AGENT_EVENTS = {
+    AGENT_CREATED: 'agent/created',
+    AGENT_PRE_STEP: 'agent/pre-step',   // waterfall：可 reject / rewrite
+    AGENT_REQUEST: 'agent/request',     // waterfall：调整采样等
+    AGENT_STREAM: 'agent/assistant-stream',
+    AGENT_TURN_STOPPING: 'agent/turn-stopping', // serial，无 next
+    AGENT_REQUEST_ERROR: 'agent/request-error',
+    AGENT_INBOX: 'agent/inbox/spliced',
+};
+
+export const TOOL_EVENTS = {
+    TOOLS_CHANGE: 'tools/change',
+    TOOLS_PRE_EXECUTE: 'tools/pre-execute', // waterfall：allow / deny / ask
+    TOOLS_EXECUTE: 'tools/execute',         // waterfall：包裹分发（超时/重试）
+    TOOLS_POST_EXECUTE: 'tools/post-execute', // waterfall：检查/替换结果
+    TOOLS_RESULT: 'tools/result',           // observe：冻结的最终结果
+};
+
+export const ALL_EVENTS = {
+    ...SESSION_EVENTS,
+    ...AGENT_EVENTS,
+    ...TOOL_EVENTS,
+};
