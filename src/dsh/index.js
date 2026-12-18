@@ -1,0 +1,47 @@
+// src/dsh/index.js
+// st-dsh 内核装配入口（对应 dsh-base 组合行的浏览器精简版）。
+// 按依赖顺序挂载核心服务：sessions → tools → systemPrompt → llm → agents → agentLoop，
+// 再注册内置 echo 工具。所有服务都在同一个 Context 上，插件可通过 ctx.<key> 取用。
+
+import { createContext } from './context.js';
+import { SessionStore } from './session.js';
+import { ToolsService } from './tools.js';
+import { SystemPromptService } from './system-prompt.js';
+import { LlmService } from './llm.js';
+import { AgentRegistry } from './agents.js';
+import { AgentLoopService } from './agent-loop.js';
+import { registerEchoTool } from '../tools/echo.js';
+
+export { createContext } from './context.js';
+export { Context } from './context.js';
+export * from './events.js';
+export { Session, SessionStore, createSessionId } from './session.js';
+export { defineTool, ToolRegistry, ToolsService, TOOL_ERROR_CODES } from './tools.js';
+export { SystemPromptService } from './system-prompt.js';
+export { LlmService } from './llm.js';
+export { AgentRegistry, AgentHandle } from './agents.js';
+export { AgentLoopService } from './agent-loop.js';
+
+/**
+ * 挂载 dsh 内核到给定 Context（缺省新建根 Context）。
+ * @param {import('./context.js').Context} [ctx]
+ * @param {object} [options]
+ * @param {object} [options.loop] AgentLoopService 配置 { maxSteps, maxParallelToolCalls }
+ * @param {boolean} [options.echo=true] 是否注册内置 echo 工具
+ * @returns {import('./context.js').Context}
+ */
+export function mountDsh(ctx, options = {}) {
+    const root = ctx || createContext({ name: 'st-dsh' });
+
+    root.plugin(SessionStore);
+    root.plugin(ToolsService);
+    root.plugin(SystemPromptService);
+    root.plugin(LlmService);
+    root.plugin(AgentRegistry);
+    root.plugin(AgentLoopService, options.loop || {});
+
+    if (options.echo !== false) {
+        registerEchoTool(root);
+    }
+    return root;
+}
