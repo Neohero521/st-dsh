@@ -170,7 +170,7 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.11.0'",
+        "VERSION = '0.12.0'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
@@ -435,4 +435,70 @@ test('v0.11.0 发送队列/反馈/草稿：模块、chat.js 接线与移动竖�
     assert.ok(/\.stdsh-feedback-cat\s*\{[^}]*min-height:\s*40px/.test(portraitBlock), '竖屏反馈分类触控≥40px');
     assert.ok(/\.stdsh-feedback-detail\s*\{[^}]*font-size:\s*16px/.test(portraitBlock), '竖屏反馈详情输入 16px 防缩放');
     assert.ok(/\.stdsh-feedback-sheet\s*\{[^}]*border-radius:\s*18px\s+18px\s+0\s+0/.test(portraitBlock), '竖屏反馈弹窗应贴底 sheet');
+});
+
+// v0.12.0 酒馆深度桥接防回归：状态胶囊 / popover / 事件桥接 / 宿主动作工具接线。
+test('v0.12.0 酒馆状态胶囊与 popover 已接入 chat.js 与 style.css', () => {
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    for (const token of [
+        "from './st-bridge.js'",
+        "from '../tools/st-host.js'",
+        'createStBridge(',
+        'registerStHostTools(',
+        'startStBridge()',
+        'stopStBridge()',
+        'renderStState',
+        'toggleStPopover',
+        'stStatus',
+        'callStTool',
+        'stdsh-st-pill',
+        'stdsh-st-popover',
+        'stdsh-st-bar',
+    ]) {
+        assert.ok(chat.includes(token), `chat.js 缺少 v0.12.0 桥接标记：${token}`);
+    }
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    for (const token of ['.stdsh-st-pill', '.stdsh-st-dot', '.stdsh-st-popover', '.stdsh-st-pop-body', '.stdsh-st-macro', '.stdsh-st-pop-actions']) {
+        assert.ok(css.includes(token), `style.css 缺少酒馆状态条样式：${token}`);
+    }
+    // 移动端 popover 必须是 absolute 下拉（规避 ST html transform / backdrop-filter 的 fixed 包含块塌缩），
+    // 且操作按钮触控 ≥42px。直接在整份 CSS 上断言（避免多个同名媒体查询 split 取段错位）。
+    assert.ok(/@media\s*\(max-width:\s*600px\)[\s\S]*?\.stdsh-st-popover\s*\{[^}]*position:\s*absolute/.test(css), '移动端酒馆 popover 应为 absolute 下拉');
+    assert.ok(!/@media\s*\(max-width:\s*600px\)[\s\S]*?\.stdsh-st-popover\s*\{[^}]*position:\s*fixed/.test(css), '移动端酒馆 popover 不得使用 fixed（包含块塌缩风险）');
+    assert.ok(/\.stdsh-st-pop-actions\s+\.stdsh-btn[^{]*\{[^}]*min-height:\s*42px/.test(css), '移动端 popover 操作钮触控≥42px');
+});
+
+test('v0.12.0 事件桥接使用 removeListener 解绑（ST EventEmitter 无 .off）', () => {
+    const bridge = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'st-bridge.js'), 'utf8');
+    assert.ok(bridge.includes('removeListener'), '桥接 stop 必须用 removeListener');
+    assert.ok(!/eventSource\.off\(/.test(bridge), '不得调用不存在的 eventSource.off');
+    for (const ev of ['GENERATION_STARTED', 'GENERATION_ENDED', 'CHAT_CHANGED', 'MESSAGE_RECEIVED', 'STREAM_TOKEN']) {
+        assert.ok(bridge.includes(ev), `桥接应订阅 ${ev}`);
+    }
+});
+
+test('v0.12.0 ST 动作工具集：4 只读 low + 2 高危 high', () => {
+    const host = fs.readFileSync(path.join(repoRoot, 'src', 'tools', 'st-host.js'), 'utf8');
+    for (const name of ['st_get_context', 'st_macro', 'st_world_info', 'st_chat_export', 'st_slash', 'st_send_message']) {
+        assert.ok(host.includes(`name: '${name}'`), `缺少工具 ${name}`);
+    }
+    // 高危写/命令工具必须 risk: 'high' 以走审批卡
+    const slashBlock = host.slice(host.indexOf("name: 'st_slash'"), host.indexOf("name: 'st_send_message'"));
+    assert.ok(/risk:\s*'high'/.test(slashBlock), 'st_slash 必须 high 风险');
+    const sendBlock = host.slice(host.indexOf("name: 'st_send_message'"));
+    assert.ok(/risk:\s*'high'/.test(sendBlock), 'st_send_message 必须 high 风险');
+    // 宿主缺失不得抛异常
+    assert.ok(host.includes('ST_HOST_UNAVAILABLE'), '宿主缺失应返回结构化错误');
+});
+
+test('v0.12.0 /st 命令组与设置开关已接线', () => {
+    const commands = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'commands.js'), 'utf8');
+    assert.ok(commands.includes("name: 'st'"), 'commands.js 应注册 /st 命令组');
+    for (const sub of ['status', 'context', 'export', 'macro', 'tools', 'slash', 'send']) {
+        assert.ok(commands.includes(`'${sub}'`), `/st 应支持子命令 ${sub}`);
+    }
+    const ui = fs.readFileSync(path.join(repoRoot, 'src', 'ui.js'), 'utf8');
+    for (const key of ['stInjectContext', 'stInjectCharacter', 'stInjectWorldInfo', 'stSubstituteMacros', 'stHostTools', 'stBridge', 'stContextRecent']) {
+        assert.ok(ui.includes(`data-key="${key}"`), `设置卡片缺少开关 ${key}`);
+    }
 });

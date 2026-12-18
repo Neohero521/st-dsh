@@ -7,8 +7,9 @@ import { getSettings, saveSettings } from './settings.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from './planner.js';
 import { SESSION_EVENTS, AGENT_EVENTS } from './dsh/events.js';
 import { createChatView } from './ui/chat.js';
+import { getStHost } from './dsh/st-context.js';
 
-const VERSION = '0.11.0';
+const VERSION = '0.12.0';
 
 let panelEl = null;
 let overlayEl = null;
@@ -129,6 +130,16 @@ export function buildSettingsCard() {
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="useRealGenerate"> 真实生成（用酒馆当前 API 规划，需已配置模型）</label>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="autoApproveLow"> 低危工具自动放行（中高危弹审批卡片）</label>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="persistSessions"> 会话持久化（刷新后可恢复历史对话）</label>
+                <div class="stdsh-settings-subtitle">酒馆深度桥接 · v0.12</div>
+                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="stInjectContext"> 真实生成时注入酒馆上下文（角色卡 / 世界书 / 最近聊天）</label>
+                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="stInjectCharacter"> 注入当前角色卡</label>
+                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="stInjectWorldInfo"> 注入当前激活世界书</label>
+                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="stSubstituteMacros"> 注入前对聊天文本做宏替换（{{char}} 等）</label>
+                <label class="stdsh-row">注入最近聊天条数
+                    <input type="number" class="stdsh-num" data-key="stContextRecent" min="0" max="200" step="1">
+                </label>
+                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="stHostTools"> 注册 st_* 宿主动作工具（只读自动放行；斜杠 / 写消息为高危，弹审批卡）</label>
+                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="stBridge"> 订阅酒馆事件并在对话顶部显示状态胶囊（改动后重开面板生效）</label>
                 <label class="stdsh-row">最大步数
                     <input type="number" class="stdsh-num" data-key="maxSteps" min="1" max="100" step="1">
                 </label>
@@ -331,8 +342,21 @@ export async function runSelfTest(ctx) {
 
     const provider = settings.useRealGenerate ? 'st' : 'demo';
     if (settings.useRealGenerate) {
-        ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096, streamDelay: Number(settings.stStreamDelay ?? 12) }));
-        appendLog('info', '已启用酒馆当前 API 真实规划（generateRaw → ctx.llm.st）');
+        const recentRaw = Number(settings.stContextRecent);
+        const stContext = {
+            enabled: settings.stInjectContext !== false,
+            recent: Number.isFinite(recentRaw) && recentRaw >= 0 ? recentRaw : 12,
+            injectCharacter: settings.stInjectCharacter !== false,
+            injectWorldInfo: settings.stInjectWorldInfo !== false,
+            substituteMacros: settings.stSubstituteMacros !== false,
+            getHost: () => getStHost(null),
+        };
+        ctx.llm.registerAdapter('st', createStLlmAdapter({
+            maxTokens: Number(settings.maxTokens) || 4096,
+            streamDelay: Number(settings.stStreamDelay ?? 12),
+            stContext,
+        }));
+        appendLog('info', '已启用酒馆当前 API 真实规划（generateRaw → ctx.llm.st，含 v0.12 酒馆上下文注入）');
     } else {
         ctx.llm.registerAdapter('demo', createDemoLlmAdapter());
         appendLog('info', '使用离线 Demo 适配器（ctx.llm.demo）验证内核闭环');

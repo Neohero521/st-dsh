@@ -5,6 +5,7 @@
 // （写法对齐 st-agent 的 getGenerateRaw）。
 
 import { parseToolCalls, stripToolMarkup, buildToolSystemPrompt } from './tool-protocol.js';
+import { buildStInjection } from './dsh/st-context.js';
 
 let cachedGenerateRaw;
 
@@ -98,16 +99,29 @@ function serializeHistoryText(messages) {
  * @param {Object} opts
  * @param {number} [opts.maxTokens=4096] 单次生成上限
  * @param {string} [opts.extraSystemPrompt] 追加系统提示词
+ * @param {object} [opts.stContext] 酒馆宿主上下文注入配置（v0.12.0）：{enabled,recent,injectCharacter,injectWorldInfo,substituteMacros,getHost}
  * @returns {(messages: Array, tools: Array, signal?: AbortSignal) => Promise<{toolCalls?: Array, content?: string}>}
  */
-export function createStPlanner({ maxTokens = 4096, extraSystemPrompt = '' } = {}) {
+export function createStPlanner({ maxTokens = 4096, extraSystemPrompt = '', stContext = null } = {}) {
     return async function plan(messages, tools = [], signal) {
         const generateRaw = await getGenerateRaw();
         if (!generateRaw) {
             throw new Error('当前酒馆版本未暴露 generateRaw，无法使用真实规划；请确认酒馆版本，或在设置里关闭真实生成、使用 Demo 模式。');
         }
 
-        const systemPrompt = [buildToolSystemPrompt(tools), extraSystemPrompt].filter(Boolean).join('\n\n');
+        // v0.12.0：把当前酒馆角色卡 / 激活世界书 / 最近聊天 / 宏注入系统提示（只读，失败降级为空）。
+        let stContextAddition = '';
+        if (stContext && stContext.enabled !== false) {
+            try {
+                const host = typeof stContext.getHost === 'function' ? stContext.getHost() : null;
+                const injection = await buildStInjection(host, stContext);
+                stContextAddition = injection.systemPromptAddition || '';
+            } catch {
+                stContextAddition = '';
+            }
+        }
+
+        const systemPrompt = [buildToolSystemPrompt(tools), stContextAddition, extraSystemPrompt].filter(Boolean).join('\n\n');
         const prompt = serializeMessages(messages);
         const responseLength = Math.max(256, Number(maxTokens) || 4096);
 
@@ -149,8 +163,8 @@ export function createStPlanner({ maxTokens = 4096, extraSystemPrompt = '' } = {
  * 因此这里在拿到完整响应后按小块平滑 yield，驱动 UI 打字机；工具调用响应（无 content）
  * 直接 return，不产生文本帧。若未来宿主给 generateRaw 增加 onStream，可在此无缝替换为真网络流。
  */
-export function createStLlmAdapter({ maxTokens = 4096, extraSystemPrompt = '', streamChunkSize = 3, streamDelay = 12 } = {}) {
-    const plan = createStPlanner({ maxTokens, extraSystemPrompt });
+export function createStLlmAdapter({ maxTokens = 4096, extraSystemPrompt = '', streamChunkSize = 3, streamDelay = 12, stContext = null } = {}) {
+    const plan = createStPlanner({ maxTokens, extraSystemPrompt, stContext });
     const chunkSize = Math.max(1, Number(streamChunkSize) || 3);
     const delay = Math.max(0, Number(streamDelay) || 0);
     return {

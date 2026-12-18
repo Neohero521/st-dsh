@@ -22,6 +22,14 @@ export const DEFAULT_SETTINGS = {
     persistSessions: true,  // 会话持久化到 localStorage（刷新后可在会话列表恢复）
     compactKeepRecent: 6,   // /compact 保留最近 N 条 USER/ASSISTANT 消息，更早的事件进入摘要
     stStreamDelay: 12,      // st 适配器拿到完整 generateRaw 后平滑分片的间隔 ms（0=一次性吐出）
+    // v0.12.0 酒馆深度桥接
+    stInjectContext: true,    // 真实生成时注入当前酒馆角色卡/世界书/最近聊天/宏
+    stContextRecent: 12,      // 注入最近 N 条酒馆聊天
+    stInjectCharacter: true,  // 注入当前角色卡
+    stInjectWorldInfo: true,  // 注入当前激活世界书
+    stSubstituteMacros: true, // 注入前对聊天文本做宏替换
+    stHostTools: true,        // 注册 st_* 宿主动作工具（只读自动、写/命令高危审批）
+    stBridge: true,           // 订阅酒馆事件并显示顶部状态胶囊
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

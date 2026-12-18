@@ -1,0 +1,139 @@
+// tests/st-host-tools.test.js
+// v0.12.0 酒馆宿主动作工具集：注册/风险等级/只读工具/高危写工具/宿主缺失降级/注销。
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { ToolRegistry } from '../src/dsh/tools.js';
+import { registerStHostTools } from '../src/tools/st-host.js';
+
+function makeHost(overrides = {}) {
+    const calls = { slash: [], send: [] };
+    const host = {
+        characters: [{ name: '艾拉', description: 'd' }],
+        characterId: 0,
+        chat: [
+            { is_user: true, name: '我', mes: '你好' },
+            { is_user: false, name: '艾拉', mes: '嗨' },
+        ],
+        name1: '我',
+        name2: '艾拉',
+        mainApi: 'openai',
+        getWorldInfoNames: () => ['书A'],
+        loadWorldInfo: async (name) => ({ entries: [{ enabled: true, key: 'k', content: `内容-${name}` }] }),
+        substituteParams: (t) => String(t).replaceAll('{{char}}', '艾拉'),
+        executeSlashCommandsWithOptions: async (cmd, opts) => { calls.slash.push({ cmd, opts }); return 'ok'; },
+        addOneMessage: async (mes, opts) => { calls.send.push({ mes, opts }); return true; },
+        ...overrides,
+    };
+    host._calls = calls;
+    return host;
+}
+
+function setup(host) {
+    const registry = new ToolRegistry();
+    const unregister = registerStHostTools({ tools: registry }, { getHost: () => host });
+    return { registry, unregister };
+}
+
+test('注册 6 个 st_* 工具，只读 low、写/命令 high', () => {
+    const { registry } = setup(makeHost());
+    const names = registry.getAll().map((t) => t.name).sort();
+    assert.deepEqual(names, [
+        'st_chat_export', 'st_get_context', 'st_macro', 'st_send_message', 'st_slash', 'st_world_info',
+    ].sort());
+    const risk = Object.fromEntries(registry.getAll().map((t) => [t.name, t.risk]));
+    assert.equal(risk.st_get_context, 'low');
+    assert.equal(risk.st_macro, 'low');
+    assert.equal(risk.st_world_info, 'low');
+    assert.equal(risk.st_chat_export, 'low');
+    assert.equal(risk.st_slash, 'high');
+    assert.equal(risk.st_send_message, 'high');
+});
+
+test('st_get_context 返回宿主快照', async () => {
+    const host = makeHost();
+    const { registry } = setup(host);
+    const r = await registry.get('st_get_context').execute({});
+    assert.equal(r.ok, true);
+    assert.equal(r.snapshot.characterName, '艾拉');
+    assert.equal(r.snapshot.chatLength, 2);
+});
+
+test('st_macro 只读替换宏', async () => {
+    const { registry } = setup(makeHost());
+    const r = await registry.get('st_macro').execute({ text: '{{char}} 你好' });
+    assert.equal(r.ok, true);
+    assert.equal(r.output, '艾拉 你好');
+});
+
+test('st_world_info 无 name 列书单，有 name 读条目摘要', async () => {
+    const host = makeHost();
+    const { registry } = setup(host);
+    const list = await registry.get('st_world_info').execute({});
+    assert.equal(list.ok, true);
+    assert.equal(list.mode, 'list');
+    assert.deepEqual(list.worldBooks, ['书A']);
+    const read = await registry.get('st_world_info').execute({ name: '书A' });
+    assert.equal(read.ok, true);
+    assert.equal(read.mode, 'read');
+    assert.equal(read.entryCount, 1);
+    assert.match(read.entries[0].content, /内容-书A/);
+});
+
+test('st_chat_export 导出尾部聊天文本', async () => {
+    const { registry } = setup(makeHost());
+    const r = await registry.get('st_chat_export').execute({ recent: 1 });
+    assert.equal(r.ok, true);
+    assert.equal(r.count, 1);
+    assert.match(r.text, /艾拉：嗨/);
+});
+
+test('st_slash 高危：去斜杠、拼参数、调用宿主执行器', async () => {
+    const host = makeHost();
+    const { registry } = setup(host);
+    const r = await registry.get('st_slash').execute({ command: '/echo', args: 'hello world' });
+    assert.equal(r.ok, true);
+    assert.equal(r.command, '/echo hello world');
+    assert.equal(host._calls.slash.length, 1);
+    assert.equal(host._calls.slash[0].cmd, '/echo hello world');
+    assert.equal(typeof host._calls.slash[0].opts, 'object');
+});
+
+test('st_slash 缺 command 抛参数校验错误', async () => {
+    const { registry } = setup(makeHost());
+    await assert.rejects(() => registry.get('st_slash').execute({}), /command/);
+});
+
+test('st_send_message 高危：默认助手消息并调用 addOneMessage', async () => {
+    const host = makeHost();
+    const { registry } = setup(host);
+    const r = await registry.get('st_send_message').execute({ text: '写入酒馆' });
+    assert.equal(r.ok, true);
+    assert.equal(r.role, 'assistant');
+    assert.equal(host._calls.send.length, 1);
+    assert.equal(host._calls.send[0].mes.mes, '写入酒馆');
+    assert.equal(host._calls.send[0].mes.is_user, false);
+    assert.equal(host._calls.send[0].mes.name, '艾拉');
+    assert.equal(host._calls.send[0].opts.scroll, true);
+    const user = await registry.get('st_send_message').execute({ text: '用户说', role: 'user' });
+    assert.equal(user.role, 'user');
+    assert.equal(host._calls.send[1].mes.is_user, true);
+});
+
+test('宿主缺失时各工具返回结构化错误而非抛异常', async () => {
+    const registry = new ToolRegistry();
+    registerStHostTools({ tools: registry }, { getHost: () => null });
+    for (const name of ['st_get_context', 'st_macro', 'st_world_info', 'st_chat_export', 'st_slash', 'st_send_message']) {
+        const r = await registry.get(name).execute({ text: 'x', command: 'echo', name: '书' });
+        assert.equal(r.ok, false, `${name} 应 ok:false`);
+        assert.equal(r.error, 'ST_HOST_UNAVAILABLE', `${name} 应返回 ST_HOST_UNAVAILABLE`);
+    }
+});
+
+test('unregister 注销全部工具', () => {
+    const registry = new ToolRegistry();
+    const unregister = registerStHostTools({ tools: registry }, { getHost: () => makeHost() });
+    assert.equal(registry.getAll().length, 6);
+    unregister();
+    assert.equal(registry.getAll().length, 0);
+});

@@ -403,6 +403,111 @@ export function createCommandRegistry(deps) {
                 return callView('showQueue');
             },
         },
+        {
+            name: 'st',
+            aliases: ['酒馆', '宿主'],
+            description: '酒馆深度桥接：status/context/export/macro/tools/slash/send',
+            usage: '/st <status|context|export|macro|tools|slash|send> ...',
+            params: [{
+                name: 'sub',
+                values: ['status', 'context', 'export', 'macro', 'tools', 'slash', 'send'],
+                labels: {
+                    status: '查看酒馆宿主状态快照',
+                    context: '预览注入的酒馆最近聊天',
+                    export: '导出酒馆当前聊天为 txt',
+                    macro: '宏替换预览（只读）',
+                    tools: '列出 st_* 宿主动作工具',
+                    slash: '执行酒馆斜杠命令（高危·确认）',
+                    send: '向酒馆主聊天追加消息（高危·确认）',
+                },
+                description: '酒馆桥接子命令',
+            }],
+            run: (args) => {
+                // execute 为同步契约；异步宿主调用在 IIFE 内完成并回写系统消息。
+                const sub = (args[0] || 'status').toLowerCase();
+                const rest = args.slice(1);
+                const joinRest = () => rest.join(' ');
+                (async () => {
+                    try {
+                        if (sub === 'status') {
+                            const r = await chatView.stStatus?.();
+                            if (!r?.ok) { appendSystem(`酒馆状态不可用：${r?.message || r?.error || '未知'}`, 'warn'); return; }
+                            const s = r.snapshot || {};
+                            const b = r.bridge || {};
+                            appendSystem([
+                                `酒馆宿主：${s.available ? '已连接' : '未连接'}`,
+                                `角色：${s.characterName || '—'}（ID ${s.characterId ?? '—'}）`,
+                                `模型 / API：${s.model || '—'} / ${s.mainApi || '—'}`,
+                                `聊天消息：${s.chatLength ?? 0} 条；聊天 ID：${s.chatId ?? '—'}`,
+                                `激活世界书：${(s.activeWorldBooks || []).join('、') || '—'}`,
+                                `事件桥接：${b.available ? '运行中' : '未运行'}${b.generating ? '（酒馆生成中）' : ''}；事件计数 ${b.eventCount || 0}`,
+                            ].join('\n'), 'info');
+                            return;
+                        }
+                        if (sub === 'context') {
+                            const n = parseInt(rest[0], 10) || 12;
+                            const r = await chatView.stContextPreview?.(n);
+                            if (!r?.ok) { appendSystem(`读取酒馆上下文失败：${r?.message || r?.error}`, 'warn'); return; }
+                            if (!r.count) { appendSystem('酒馆最近聊天为空。', 'info'); return; }
+                            const lines = r.messages.map((m) => `${m.role === 'user' ? '用户' : '助手'}：${String(m.content).slice(0, 200)}`);
+                            appendSystem(`酒馆最近 ${r.count} 条消息（注入预览）：\n${lines.join('\n')}`, 'info');
+                            return;
+                        }
+                        if (sub === 'export') {
+                            const n = parseInt(rest[0], 10) || 20;
+                            const r = chatView.stExportChat?.(n);
+                            if (!r?.ok) appendSystem(`导出失败：${r?.message || r?.error}`, 'warn');
+                            return;
+                        }
+                        if (sub === 'macro') {
+                            const text = joinRest();
+                            if (!text) { appendSystem('用法：/st macro <含宏文本>，例如 /st macro {{char}} 你好', 'warn'); return; }
+                            const r = await chatView.stMacroPreview?.(text);
+                            if (!r?.ok) { appendSystem(`宏替换失败：${r?.message || r?.error}`, 'warn'); return; }
+                            appendSystem(`宏预览：\n输入：${r.input}\n输出：${r.output}`, 'info');
+                            return;
+                        }
+                        if (sub === 'tools') {
+                            const all = ctx.tools?.getAll?.() || [];
+                            const st = all.filter((t) => String(t.name || '').startsWith('st_'));
+                            if (!st.length) { appendSystem('未注册 st_* 工具（检查设置 stHostTools 是否开启）。', 'warn'); return; }
+                            appendSystem(`酒馆工具（${st.length}）：\n${st.map((t) => `· ${t.name} [${t.risk || 'low'}] — ${String(t.description || '').slice(0, 70)}`).join('\n')}`, 'info');
+                            return;
+                        }
+                        if (sub === 'slash') {
+                            const command = (rest[0] || '').replace(/^\/+/, '');
+                            const argStr = rest.slice(1).join(' ');
+                            if (!command) { appendSystem('用法：/st slash <命令名> [参数]，例如 /st slash echo hello', 'warn'); return; }
+                            const ok = typeof window !== 'undefined' && window.confirm
+                                ? window.confirm(`将在酒馆执行斜杠命令 /${command}${argStr ? ` ${argStr}` : ''}，该操作会真实触发酒馆动作，确认执行？`)
+                                : true;
+                            if (!ok) { appendSystem('已取消执行。', 'warn'); return; }
+                            const r = await chatView.callStTool?.('st_slash', { command, args: argStr });
+                            if (r?.ok) appendSystem(`已执行 /${command}${argStr ? ` ${argStr}` : ''}${r.result != null ? `\n结果：${String(r.result).slice(0, 500)}` : ''}`, 'info');
+                            else appendSystem(`命令执行失败：${r?.message || r?.error}`, 'error');
+                            return;
+                        }
+                        if (sub === 'send') {
+                            const text = joinRest();
+                            if (!text) { appendSystem('用法：/st send <要写入酒馆主聊天的文本>', 'warn'); return; }
+                            const preview = text.length > 60 ? `${text.slice(0, 60)}…` : text;
+                            const ok = typeof window !== 'undefined' && window.confirm
+                                ? window.confirm(`将向酒馆当前主聊天追加一条助手消息（${preview}），确认写入？`)
+                                : true;
+                            if (!ok) { appendSystem('已取消写入。', 'warn'); return; }
+                            const r = await chatView.callStTool?.('st_send_message', { text, role: 'assistant' });
+                            if (r?.ok) appendSystem('已写入酒馆主聊天。', 'info');
+                            else appendSystem(`写入失败：${r?.message || r?.error}`, 'error');
+                            return;
+                        }
+                        appendSystem(`未知 /st 子命令「${sub}」。可用：status context export macro tools slash send。`, 'warn');
+                    } catch (err) {
+                        appendSystem(`/st 执行异常：${String(err?.message || err)}`, 'error');
+                    }
+                })();
+                return { handled: true };
+            },
+        },
     ];
 
     const byName = new Map();

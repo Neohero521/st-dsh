@@ -16,6 +16,9 @@ import { createInputHistory } from './input-history.js';
 import { createSendQueue } from '../dsh/queue.js';
 import { createFeedbackStore, FEEDBACK_CATEGORIES, feedbackCategoryLabel } from '../dsh/feedback.js';
 import { createDraftStore } from './draft-store.js';
+import { createStBridge } from './st-bridge.js';
+import { registerStHostTools } from '../tools/st-host.js';
+import { getStHost, readStSnapshot, serializeChatTail, truncateChars } from '../dsh/st-context.js';
 import {
     loadMentionSources, filterMentionSources, detectMentionToken,
     insertMentionToken, mentionMarkerFor, buildMentionInjection, resolveMentions,
@@ -58,6 +61,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     // 流式打字机临时气泡（瞬态，END/持久 assistant/message/切换会话时清理）
     let streamingEl = null;
     let streamingTextEl = null;
+    // v0.12.0 酒馆深度桥接：事件桥接器 + 状态胶囊/popover + ST 工具注销函数
+    let stBridge = null;
+    let stBarEl = null, stPillEl = null, stLabelEl = null, stDotEl = null;
+    let stPopEl = null, stPopBodyEl = null, stMacroInputEl = null, stMacroOutEl = null;
+    let stHostToolsUnregister = null;
+    let stPopOpen = false;
     let streamingAccum = '';
     // v0.8.0 多会话管理：抽屉 / 搜索 / 重命名模态
     let sessionDrawerEl = null;
@@ -1253,7 +1262,21 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         const settings = getSettings();
         const provider = settings.useRealGenerate ? 'st' : 'demo';
         if (settings.useRealGenerate) {
-            ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096, streamDelay: Number(settings.stStreamDelay ?? 12) }));
+            // v0.12.0：真实生成时注入当前酒馆角色卡/激活世界书/最近聊天/宏（只读，失败降级）
+            const recentRaw = Number(settings.stContextRecent);
+            const stContext = {
+                enabled: settings.stInjectContext !== false,
+                recent: Number.isFinite(recentRaw) && recentRaw >= 0 ? recentRaw : 12,
+                injectCharacter: settings.stInjectCharacter !== false,
+                injectWorldInfo: settings.stInjectWorldInfo !== false,
+                substituteMacros: settings.stSubstituteMacros !== false,
+                getHost: getStHostSafe,
+            };
+            ctx.llm.registerAdapter('st', createStLlmAdapter({
+                maxTokens: Number(settings.maxTokens) || 4096,
+                streamDelay: Number(settings.stStreamDelay ?? 12),
+                stContext,
+            }));
         } else {
             // demo 流式分片间隔可在模型选择器配置（settings.demoStreamDelay，默认 14ms 形成打字机，0=最快）
             ctx.llm.registerAdapter('demo', createDemoLlmAdapter({ streamDelay: Number(settings.demoStreamDelay ?? 14) }));
@@ -1854,6 +1877,29 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 </button>
                 <button type="button" class="stdsh-icon-btn" id="stdsh-new-session" title="新建会话" aria-label="新建会话">＋</button>
             </div>
+            <div class="stdsh-st-bar" id="stdsh-st-bar" hidden>
+                <button type="button" class="stdsh-st-pill" id="stdsh-st-pill" title="查看酒馆宿主状态" aria-haspopup="true" aria-expanded="false">
+                    <span class="stdsh-st-dot" id="stdsh-st-dot" data-state="off"></span>
+                    <span class="stdsh-st-label" id="stdsh-st-label">酒馆未连接</span>
+                    <svg class="stdsh-st-caret" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <div class="stdsh-st-popover" id="stdsh-st-popover" hidden role="dialog" aria-label="酒馆宿主状态">
+                    <div class="stdsh-st-pop-head">
+                        <span class="stdsh-st-pop-title">酒馆宿主状态</span>
+                        <button type="button" class="stdsh-icon-btn" id="stdsh-st-pop-close" title="关闭" aria-label="关闭">✕</button>
+                    </div>
+                    <div class="stdsh-st-pop-body" id="stdsh-st-pop-body"></div>
+                    <div class="stdsh-st-macro">
+                        <input type="text" class="stdsh-st-macro-input" id="stdsh-st-macro-input" placeholder="宏预览，如 {{char}} 你好" aria-label="宏预览输入">
+                        <button type="button" class="stdsh-btn" id="stdsh-st-macro-run">替换</button>
+                    </div>
+                    <div class="stdsh-st-macro-out" id="stdsh-st-macro-out" hidden></div>
+                    <div class="stdsh-st-pop-actions">
+                        <button type="button" class="stdsh-btn" id="stdsh-st-refresh">刷新状态</button>
+                        <button type="button" class="stdsh-btn" id="stdsh-st-export">导出当前聊天</button>
+                    </div>
+                </div>
+            </div>
             <div class="stdsh-chat-scroll" id="stdsh-chat-scroll" aria-live="polite"></div>
             <div class="stdsh-session-drawer-mask" id="stdsh-session-drawer-mask" hidden></div>
             <aside class="stdsh-session-drawer" id="stdsh-session-drawer" role="dialog" aria-label="会话管理" hidden>
@@ -2000,6 +2046,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         sessionShowArchivedEl = root.querySelector('#stdsh-session-show-archived');
         sessionCountEl = root.querySelector('#stdsh-session-count');
         sessionDrawerBtn = root.querySelector('#stdsh-session-drawer-btn');
+        stBarEl = root.querySelector('#stdsh-st-bar');
+        stPillEl = root.querySelector('#stdsh-st-pill');
+        stLabelEl = root.querySelector('#stdsh-st-label');
+        stDotEl = root.querySelector('#stdsh-st-dot');
+        stPopEl = root.querySelector('#stdsh-st-popover');
+        stPopBodyEl = root.querySelector('#stdsh-st-pop-body');
+        stMacroInputEl = root.querySelector('#stdsh-st-macro-input');
+        stMacroOutEl = root.querySelector('#stdsh-st-macro-out');
         renameModalEl = root.querySelector('#stdsh-rename-modal');
         renameInputEl = root.querySelector('#stdsh-rename-input');
         modelModalEl = root.querySelector('#stdsh-model-modal');
@@ -2315,8 +2369,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         autoGrowInput();
 
         bindEvents();
+        bindStBarEvents();
         refreshSessionList();
         updateModelComposerButton();
+        // v0.12.0：酒馆事件桥接 + st_* 宿主动作工具（幂等，受设置开关控制）
+        startStBridge();
+        registerStHostToolsOnce();
 
         // 首次打开：优先恢复最近活跃会话（不受置顶影响），否则新建空白会话
         const latest = ctx.persistence?.latestStored?.() || (ctx.persistence?.listStored?.() || [])[0];
@@ -2328,11 +2386,203 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         return root;
     }
 
+    // ============ v0.12.0 酒馆深度桥接：状态胶囊 / popover / 宿主动作 ============
+    function getStHostSafe() {
+        try { return getStHost(null); } catch { return null; }
+    }
+
+    function renderStState(state) {
+        if (!stBarEl) return;
+        const settings = getSettings();
+        if (settings.stBridge === false) { stBarEl.hidden = true; return; }
+        stBarEl.hidden = false;
+        const available = !!state?.available;
+        const generating = !!state?.generating;
+        stDotEl?.setAttribute('data-state', generating ? 'busy' : (available ? 'on' : 'off'));
+        if (stLabelEl) {
+            if (!available) stLabelEl.textContent = '酒馆未连接';
+            else if (generating) stLabelEl.textContent = `酒馆生成中${state.characterName ? ' · ' + state.characterName : ''}`;
+            else stLabelEl.textContent = state.characterName
+                ? `${state.characterName} · ${state.chatLength || 0} 条`
+                : `酒馆已连接 · ${state.chatLength || 0} 条`;
+        }
+        // 生成中 STREAM_TOKEN 高频触发：胶囊照常更新，但 popover 不逐 token 重建 DOM；
+        // 生成结束（streaming=false）的 refresh 会重绘一次。
+        if (stPopOpen && !state.streaming) renderStPopover();
+    }
+
+    function renderStPopover() {
+        if (!stPopBodyEl) return;
+        const host = getStHostSafe();
+        if (!host) {
+            stPopBodyEl.innerHTML = '<div class="stdsh-st-empty">未检测到 SillyTavern 宿主。请确认本扩展在酒馆内打开，且酒馆已完成初始化。</div>';
+            return;
+        }
+        let snap = null;
+        try { snap = readStSnapshot(host); } catch { snap = null; }
+        if (!snap || snap.available === false) {
+            stPopBodyEl.innerHTML = '<div class="stdsh-st-empty">酒馆上下文暂不可用（getContext 未就绪），稍后点「刷新状态」重试。</div>';
+            return;
+        }
+        const rows = [
+            ['当前角色', snap.characterName || '—'],
+            ['角色卡 ID', snap.characterId != null ? String(snap.characterId) : '—'],
+            ['生成模型', snap.model || '—'],
+            ['API 类型', snap.mainApi || '—'],
+            ['聊天消息', String(snap.chatLength ?? 0)],
+            ['当前聊天 ID', snap.chatId != null ? String(snap.chatId) : '—'],
+            ['群聊', snap.groupId ? `是（${snap.groupName || snap.groupId}）` : '否'],
+            ['激活世界书', (snap.activeWorldBooks || []).length ? snap.activeWorldBooks.join('、') : '—'],
+            ['全部世界书', (snap.worldNames || []).length ? snap.worldNames.join('、') : '—'],
+            ['在线状态', snap.onlineStatus || '—'],
+        ];
+        stPopBodyEl.innerHTML = rows.map(([k, v]) =>
+            `<div class="stdsh-st-row"><span class="stdsh-st-k">${escapeHtml(k)}</span><span class="stdsh-st-v" title="${escapeHtml(String(v))}">${escapeHtml(String(v))}</span></div>`
+        ).join('');
+    }
+
+    function toggleStPopover(force) {
+        stPopOpen = typeof force === 'boolean' ? force : !stPopOpen;
+        if (!stPopEl) return;
+        stPopEl.hidden = !stPopOpen;
+        stPillEl?.setAttribute('aria-expanded', String(stPopOpen));
+        if (stPopOpen) {
+            renderStPopover();
+            if (stMacroOutEl) { stMacroOutEl.hidden = true; stMacroOutEl.textContent = ''; }
+        }
+    }
+
+    function closeStPopover() {
+        if (!stPopOpen) return;
+        stPopOpen = false;
+        if (stPopEl) stPopEl.hidden = true;
+        stPillEl?.setAttribute('aria-expanded', 'false');
+    }
+
+    async function previewStMacro() {
+        const host = getStHostSafe();
+        const text = (stMacroInputEl?.value || '').trim();
+        if (!host) { appendMessage({ kind: 'system', tone: 'warn', content: '酒馆宿主不可用，无法做宏预览。' }); return; }
+        if (!text) return;
+        try {
+            const out = typeof host.substituteParams === 'function' ? host.substituteParams(text, {}) : text;
+            if (stMacroOutEl) {
+                stMacroOutEl.hidden = false;
+                stMacroOutEl.textContent = String(out ?? '');
+            }
+        } catch (err) {
+            if (stMacroOutEl) { stMacroOutEl.hidden = false; stMacroOutEl.textContent = `宏替换失败：${err?.message || err}`; }
+        }
+    }
+
+    function exportStChat(recent = 20) {
+        const host = getStHostSafe();
+        if (!host) { appendMessage({ kind: 'system', tone: 'warn', content: '酒馆宿主不可用，无法导出酒馆聊天。' }); return { ok: false, error: 'ST_HOST_UNAVAILABLE' }; }
+        let messages = [];
+        try {
+            messages = serializeChatTail(host.chat, { recent: Number(recent) || 20, maxCharsPerMessage: 2000, substitute: false, host });
+        } catch (err) {
+            return { ok: false, error: 'ST_CHAT_EXPORT_ERROR', message: String(err?.message || err) };
+        }
+        if (!messages.length) { appendMessage({ kind: 'system', tone: 'warn', content: '当前酒馆聊天没有可导出的消息。' }); return { ok: false, error: 'EMPTY' }; }
+        const text = messages.map((m) => `${m.role === 'user' ? '用户' : '助手'}：${m.content}`).join('\n\n');
+        const d = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const filename = `st-chat-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.txt`;
+        downloadTextFile(filename, text, 'txt');
+        appendMessage({ kind: 'system', tone: 'info', content: `已导出酒馆最近 ${messages.length} 条消息（${filename}）。` });
+        return { ok: true, count: messages.length, filename };
+    }
+
+    function startStBridge() {
+        const settings = getSettings();
+        if (settings.stBridge === false || stBridge) return;
+        stBridge = createStBridge({ getHost: getStHostSafe, onState: (s) => renderStState(s) });
+        stBridge.start();
+    }
+
+    function stopStBridge() {
+        try { stBridge?.stop(); } catch { /* ignore */ }
+        stBridge = null;
+    }
+
+    function registerStHostToolsOnce() {
+        const settings = getSettings();
+        if (settings.stHostTools === false || stHostToolsUnregister) return;
+        try {
+            stHostToolsUnregister = registerStHostTools(ctx, { getHost: getStHostSafe });
+        } catch (err) {
+            console.warn('[st-dsh] ST 宿主动作工具注册失败：', err);
+        }
+    }
+
+    function bindStBarEvents() {
+        stPillEl?.addEventListener('click', (e) => { e.stopPropagation(); toggleStPopover(); });
+        stPopEl?.addEventListener('click', (e) => e.stopPropagation());
+        root.querySelector('#stdsh-st-pop-close')?.addEventListener('click', () => closeStPopover());
+        root.querySelector('#stdsh-st-refresh')?.addEventListener('click', () => { stBridge?.refresh(); renderStPopover(); });
+        root.querySelector('#stdsh-st-export')?.addEventListener('click', () => exportStChat(20));
+        root.querySelector('#stdsh-st-macro-run')?.addEventListener('click', () => previewStMacro());
+        stMacroInputEl?.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); previewStMacro(); }
+        });
+        const onDocClick = (e) => {
+            if (stPopOpen && stPopEl && !stPopEl.contains(e.target) && !stPillEl?.contains(e.target)) closeStPopover();
+        };
+        document.addEventListener('click', onDocClick);
+        unsubscribers.push(() => document.removeEventListener('click', onDocClick));
+    }
+
+    // 供 /st 命令组调用：直接执行已注册的 st_* 工具（命令行显式触发即视为确认；高危写操作由命令层二次确认）
+    async function callStTool(name, args = {}) {
+        const tool = ctx.tools?.get?.(name);
+        if (!tool) return { ok: false, error: 'TOOL_NOT_REGISTERED', message: `工具 ${name} 未注册（检查设置 stHostTools 是否开启）` };
+        try { return await tool.execute(args); }
+        catch (err) { return { ok: false, error: 'ST_TOOL_ERROR', message: String(err?.message || err) }; }
+    }
+
+    function stStatus() {
+        const host = getStHostSafe();
+        if (!host) return { ok: false, error: 'ST_HOST_UNAVAILABLE', message: '酒馆宿主不可用（请在酒馆内打开扩展）' };
+        try {
+            return { ok: true, snapshot: readStSnapshot(host), bridge: stBridge?.getState?.() || null };
+        } catch (err) {
+            return { ok: false, error: 'ST_STATUS_ERROR', message: String(err?.message || err) };
+        }
+    }
+
+    function stContextPreview(recent = 12) {
+        const host = getStHostSafe();
+        if (!host) return { ok: false, error: 'ST_HOST_UNAVAILABLE' };
+        try {
+            const messages = serializeChatTail(host.chat, { recent: Number(recent) || 12, maxCharsPerMessage: 1200, substitute: true, host });
+            return { ok: true, count: messages.length, messages };
+        } catch (err) {
+            return { ok: false, error: 'ST_CONTEXT_ERROR', message: String(err?.message || err) };
+        }
+    }
+
+    async function stMacroPreview(text) {
+        const host = getStHostSafe();
+        if (!host) return { ok: false, error: 'ST_HOST_UNAVAILABLE' };
+        const input = String(text ?? '').trim();
+        if (!input) return { ok: false, error: 'EMPTY', message: '宏文本为空' };
+        try {
+            const output = typeof host.substituteParams === 'function' ? host.substituteParams(input, {}) : input;
+            return { ok: true, input, output: String(output ?? '') };
+        } catch (err) {
+            return { ok: false, error: 'ST_MACRO_ERROR', message: String(err?.message || err) };
+        }
+    }
+
     function dispose() {
         unsubscribers.forEach(fn => { try { fn(); } catch { /* ignore */ } });
         unsubscribers = [];
         clearTimeout(draftSaveTimer);
         try { draftStore?.flush?.(); } catch { /* ignore */ }
+        stopStBridge();
+        try { stHostToolsUnregister?.(); } catch { /* ignore */ }
+        stHostToolsUnregister = null;
         abortCurrentAgent();
         root?.remove();
         root = null;
@@ -2370,5 +2620,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         get queueSize() { return sendQueue?.size(currentSessionId) || 0; },
         get feedbackStore() { return feedbackStore; },
         get draftStore() { return draftStore; },
+        // v0.12.0 酒馆深度桥接（供 /st 命令组与外部调用）
+        stStatus,
+        stContextPreview,
+        stExportChat: exportStChat,
+        stMacroPreview,
+        callStTool,
+        refreshStBridge: () => stBridge?.refresh(),
     };
 }
