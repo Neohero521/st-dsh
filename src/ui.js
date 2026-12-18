@@ -10,7 +10,7 @@ import { createChatView } from './ui/chat.js';
 import { getStHost } from './dsh/st-context.js';
 import { mountWandEntry, setWandEntryVisible } from './ui/wand-entry.js';
 
-const VERSION = '0.18.1';
+const VERSION = '0.19.0';
 
 let panelEl = null;
 let overlayEl = null;

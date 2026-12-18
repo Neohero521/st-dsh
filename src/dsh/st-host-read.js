@@ -1204,3 +1204,380 @@ export function projectSettingsRead(host) {
         power: pickGroup(host.powerUserSettings, SETTING_WHITELIST.power),
     };
 }
+
+// ============ v0.19.0 设置写回（白名单命名空间 + 点路径深合并 + 敏感/原型防护） ============
+
+/**
+ * 允许结构化写回的设置命名空间。getContext() 已把 ST 内部对象映射为驼峰键，
+ * hostKeys 同时保留旧下划线全局名，方便单测 mock 与旧版宿主。
+ * extension 必须额外指定已存在的扩展子域（extension_settings.<key>），不自动造域。
+ */
+export const SETTINGS_WRITE_NAMESPACES = {
+    chat: {
+        hostKeys: ['chatCompletionSettings', 'oai_settings'],
+        label: '聊天补全设置（Chat Completion / oai_settings）',
+    },
+    text: {
+        hostKeys: ['textCompletionSettings', 'textgenerationwebui_settings'],
+        label: '文本补全设置（Text Completion）',
+    },
+    power: {
+        hostKeys: ['powerUserSettings', 'power_user'],
+        label: '用户偏好设置（Power User Settings）',
+    },
+    extension: {
+        hostKeys: ['extensionSettings', 'extension_settings'],
+        label: '第三方/内置扩展设置（extension_settings）',
+        childRequired: true,
+    },
+};
+
+/** 禁止写入的路径段（原型污染）。 */
+const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * 敏感键判定（按路径段，避免 v0.14 正则把 max_tokens 误判成 token）：
+ * 命中密钥/口令/Cookie/凭证，或 access/auth/refresh/id token 类；复数 tokens 不拦。
+ */
+const SENSITIVE_SEGMENT_RE = /(api[_-]?key|apikey|secret|password|passwd|cookie|credential|authorization|private[_-]?key|(?:access|auth|refresh|id|session)[_-]?tokens?)$/i;
+
+function isSensitiveSegment(segment) {
+    return SENSITIVE_SEGMENT_RE.test(String(segment ?? ''));
+}
+
+/** 取 host 上第一个存在的命名空间对象。 */
+export function resolveSettingsTarget(host, namespace, extensionKey = null) {
+    const def = SETTINGS_WRITE_NAMESPACES[namespace];
+    if (!def || !host || typeof host !== 'object') return null;
+    let root = null;
+    for (const key of def.hostKeys) {
+        if (isPlainObject(host[key])) { root = host[key]; break; }
+    }
+    if (!root) return null;
+    if (def.childRequired) {
+        const child = extensionKey ? root[extensionKey] : undefined;
+        return isPlainObject(child) ? child : null;
+    }
+    return root;
+}
+
+/** 值必须可 JSON 持久化：拒绝函数/Symbol/undefined/bigint/NaN/Infinity 与循环外的特殊对象。 */
+function isJsonWritableValue(v) {
+    if (v === null) return true;
+    const t = typeof v;
+    if (t === 'string' || t === 'boolean') return true;
+    if (t === 'number') return Number.isFinite(v);
+    if (t === 'function' || t === 'symbol' || t === 'undefined' || t === 'bigint') return false;
+    if (Array.isArray(v)) return v.every(isJsonWritableValue);
+    if (isPlainObject(v)) return Object.values(v).every(isJsonWritableValue);
+    return false;
+}
+
+/**
+ * 把嵌套更新对象展开为叶子路径。嵌套普通对象递归（深合并）；
+ * 数组/null/标量视为整体替换的叶子；键本身允许点路径（"a.b"）。
+ */
+function expandUpdateLeaves(updates, prefix = [], out = []) {
+    for (const [rawKey, value] of Object.entries(updates)) {
+        const keySegments = String(rawKey).split('.').map((s) => s.trim()).filter(Boolean);
+        const segments = [...prefix, ...keySegments];
+        if (isPlainObject(value) && Object.keys(value).length > 0) {
+            expandUpdateLeaves(value, segments, out);
+        } else {
+            // 空对象 {} 无可展开叶子，按「无更新」忽略（避免误整体清空对象）。
+            if (isPlainObject(value) && Object.keys(value).length === 0) continue;
+            out.push({ segments, value });
+        }
+    }
+    return out;
+}
+
+/** 安全克隆旧值用于审计回显；不可序列化时退化为字符串描述。 */
+function auditClone(value) {
+    if (value === undefined) return undefined;
+    try {
+        return JSON.parse(JSON.stringify(value));
+    } catch {
+        return String(value);
+    }
+}
+
+/** 限制审计值体积：字符串/JSON 超长截断并标注原始大小。 */
+function previewAuditValue(value, maxChars = 600) {
+    if (value === undefined) return undefined;
+    let text;
+    if (typeof value === 'string') text = value;
+    else {
+        try { text = JSON.stringify(value); } catch { text = String(value); }
+    }
+    if (text.length <= maxChars) return value;
+    return { __truncated: true, chars: text.length, preview: `${text.slice(0, maxChars)}…` };
+}
+
+/**
+ * 校验并规划一次设置写入（纯函数，不触碰目标对象）。
+ * 先全量校验、再由 applySettingsWritePlan 做路径可达性预检与写入，保证非法请求零副作用。
+ *
+ * @param {object} args 工具入参
+ * @param {string} args.namespace chat|text|power|extension
+ * @param {string} [args.extension] namespace=extension 时的扩展子域键
+ * @param {object} args.values 嵌套对象或点路径键值（深合并到目标，数组整体替换）
+ * @returns {{ok:true,namespace,extensionKey,leaves:Array<{path:string,segments:string[],value:*}>} |
+ *           {ok:false,error:string,message:string}}
+ */
+export function normalizeSettingsWriteArgs(args = {}) {
+    const namespace = String(args.namespace ?? '').trim();
+    if (!SETTINGS_WRITE_NAMESPACES[namespace]) {
+        return {
+            ok: false,
+            error: 'INVALID_SETTINGS_NAMESPACE',
+            message: `未知设置命名空间「${namespace}」。可选：${Object.keys(SETTINGS_WRITE_NAMESPACES).join('、')}。`,
+        };
+    }
+
+    let extensionKey = null;
+    if (SETTINGS_WRITE_NAMESPACES[namespace].childRequired) {
+        extensionKey = String(args.extension ?? args.extensionKey ?? args.domain ?? '').trim();
+        if (!extensionKey) {
+            return {
+                ok: false,
+                error: 'EXTENSION_KEY_REQUIRED',
+                message: '写入 extension 命名空间时必须提供 extension（extension_settings 下的扩展子域键，如 regex、quickReply）。',
+            };
+        }
+        if (FORBIDDEN_PATH_SEGMENTS.has(extensionKey) || /[.\s]/.test(extensionKey) || extensionKey.length > 80) {
+            return { ok: false, error: 'INVALID_EXTENSION_KEY', message: `非法扩展子域键「${extensionKey}」。` };
+        }
+    }
+
+    let updates = args.values ?? args.updates ?? args.settings;
+    if (typeof updates === 'string') {
+        const text = updates.trim();
+        if (!text) return { ok: false, error: 'INVALID_ARGS', message: 'values 不能为空。' };
+        try { updates = JSON.parse(text); } catch (err) {
+            return { ok: false, error: 'INVALID_JSON', message: `values 不是合法 JSON：${err.message}` };
+        }
+    }
+    if (!isPlainObject(updates)) {
+        return { ok: false, error: 'INVALID_ARGS', message: 'values 必须是对象（嵌套键值或点路径键值）。' };
+    }
+
+    const leaves = expandUpdateLeaves(updates);
+    if (leaves.length === 0) {
+        return { ok: false, error: 'EMPTY_UPDATES', message: '没有可写入的设置叶子（空对象或仅含空嵌套对象）。' };
+    }
+    if (leaves.length > 200) {
+        return { ok: false, error: 'TOO_MANY_UPDATES', message: `单次最多写入 200 个叶子设置项，当前 ${leaves.length} 个，请分批。` };
+    }
+
+    const pathSet = new Set();
+    for (const leaf of leaves) {
+        const { segments, value } = leaf;
+        if (!segments.length) {
+            return { ok: false, error: 'INVALID_SETTING_PATH', message: '存在空设置路径。' };
+        }
+        for (const seg of segments) {
+            if (!seg || typeof seg !== 'string') {
+                return { ok: false, error: 'INVALID_SETTING_PATH', message: '设置路径段必须是非空字符串。' };
+            }
+            if (seg.length > 80 || /[\s]/.test(seg)) {
+                return { ok: false, error: 'INVALID_SETTING_PATH', message: `设置路径段「${seg}」过长或含空白。` };
+            }
+            if (FORBIDDEN_PATH_SEGMENTS.has(seg)) {
+                return { ok: false, error: 'FORBIDDEN_PATH', message: `禁止写入原型链路径段「${seg}」。` };
+            }
+            if (isSensitiveSegment(seg)) {
+                return {
+                    ok: false,
+                    error: 'SENSITIVE_SETTING_FORBIDDEN',
+                    message: `出于安全考虑，插件不允许通过工具写入敏感字段「${segments.join('.')}」（API 密钥/口令/Cookie/凭证等）；请在酒馆界面或密钥管理中手动配置。`,
+                };
+            }
+        }
+        if (!isJsonWritableValue(value)) {
+            return {
+                ok: false,
+                error: 'INVALID_SETTING_VALUE',
+                message: `设置「${segments.join('.')}」的值必须是 JSON 兼容的标量/数组/对象（有限数字、字符串、布尔、null），不能是函数、undefined、Symbol 或非有限数字。`,
+            };
+        }
+        const path = segments.join('.');
+        if (pathSet.has(path)) {
+            return { ok: false, error: 'DUPLICATE_SETTING_PATH', message: `设置路径「${path}」在同一次更新中重复，请合并为一个值。` };
+        }
+        pathSet.add(path);
+    }
+
+    // 前缀冲突：同批中 P 已是叶子（标量/数组），又要写 P.Q 子键。
+    for (const path of pathSet) {
+        const segs = path.split('.');
+        for (let i = 1; i < segs.length; i += 1) {
+            const ancestor = segs.slice(0, i).join('.');
+            if (pathSet.has(ancestor)) {
+                return {
+                    ok: false,
+                    error: 'SETTING_PATH_CONFLICT',
+                    message: `路径冲突：「${ancestor}」被整体赋值，同时又要写入其子键「${path}」；请二选一（整体替换或只写子键）。`,
+                };
+            }
+        }
+    }
+
+    return {
+        ok: true,
+        namespace,
+        extensionKey,
+        leaves: leaves.map((l) => ({ path: l.segments.join('.'), segments: l.segments, value: l.value })),
+    };
+}
+
+/**
+ * 在真实设置对象上应用写入计划。两遍：先只读下钻确认所有中间节点是对象
+ * （缺失节点允许稍后创建），全部通过后再统一赋值，避免中途类型冲突造成部分写入。
+ * 数组与标量叶子整体替换；嵌套对象已在规划阶段展开为叶子，因此等价于递归深合并。
+ *
+ * @returns {{ok:true,changed:Array<{path,before,after}>} | {ok:false,error,message,path?}}
+ */
+export function applySettingsWritePlan(target, leaves) {
+    if (!isPlainObject(target)) {
+        return { ok: false, error: 'SETTINGS_TARGET_UNAVAILABLE', message: '目标设置对象不存在或不是普通对象。' };
+    }
+
+    // 第一遍：路径可达性预检（不修改 target）。
+    for (const leaf of leaves) {
+        let cur = target;
+        for (let i = 0; i < leaf.segments.length - 1; i += 1) {
+            const key = leaf.segments[i];
+            const next = cur[key];
+            if (next === undefined || next === null) continue; // 写入时会创建 {}
+            if (!isPlainObject(next)) {
+                const prefix = leaf.segments.slice(0, i + 1).join('.');
+                return {
+                    ok: false,
+                    error: 'SETTING_PATH_CONFLICT',
+                    path: leaf.path,
+                    message: `无法写入「${leaf.path}」：中间键「${prefix}」当前是 ${Array.isArray(next) ? '数组' : typeof next} 而非对象。若要整体替换它，请直接写「${prefix}」而不是其子键。`,
+                };
+            }
+            cur = next;
+        }
+    }
+
+    // 第二遍：实际写入。
+    const changed = [];
+    for (const leaf of leaves) {
+        let cur = target;
+        for (let i = 0; i < leaf.segments.length - 1; i += 1) {
+            const key = leaf.segments[i];
+            if (cur[key] === undefined || cur[key] === null || !isPlainObject(cur[key])) {
+                cur[key] = {};
+            }
+            cur = cur[key];
+        }
+        const lastKey = leaf.segments[leaf.segments.length - 1];
+        const before = auditClone(cur[lastKey]);
+        cur[lastKey] = leaf.value;
+        changed.push({
+            path: leaf.path,
+            before: previewAuditValue(before),
+            after: previewAuditValue(auditClone(leaf.value)),
+        });
+    }
+    return { ok: true, changed };
+}
+
+// ============ v0.19.0 斜杠命令发现（SlashCommandParser 投影） ============
+
+/** 把单个参数枚举值（SlashCommandEnumValue 或原始值）投影为字符串。 */
+function projectEnumValue(v) {
+    if (v && typeof v === 'object') return String(v.value ?? v.name ?? v.label ?? '');
+    return String(v);
+}
+
+/**
+ * 枚举 ST 已注册斜杠命令，供模型在执行 st_slash 前发现命令与参数。
+ * 兼容 ST 1.19 的静态 commands 对象、Map、数组等容器形态；按主名去重（别名指向同一命令）。
+ *
+ * @param {object} parser getContext().SlashCommandParser
+ * @param {{filter?:string,limit?:number}} [opts]
+ */
+export function projectSlashCommands(parser, opts = {}) {
+    if (!parser || (typeof parser !== 'object' && typeof parser !== 'function')) {
+        return { available: false, total: 0, count: 0, commands: [] };
+    }
+    const container = parser.commands ?? parser.commandList ?? parser.registry ?? null;
+    let raw = [];
+    if (container instanceof Map) {
+        raw = [...container.values()];
+    } else if (Array.isArray(container)) {
+        raw = container;
+    } else if (isPlainObject(container) || (typeof container === 'function' && isPlainObject(container.commands))) {
+        raw = Object.values(container);
+    }
+
+    const filter = String(opts.filter ?? opts.query ?? '').trim().toLowerCase();
+    const limit = Math.min(300, Math.max(1, Number(opts.limit) || 100));
+    const byName = new Map();
+
+    for (const cmd of raw) {
+        if (!cmd || typeof cmd !== 'object') continue;
+        const name = String(cmd.name ?? '').trim();
+        if (!name || byName.has(name)) continue;
+
+        const aliases = Array.isArray(cmd.aliases)
+            ? [...new Set(cmd.aliases.map((a) => String(a)).filter((a) => a && a !== name))]
+            : [];
+        const help = truncateChars(String(cmd.helpString ?? cmd.help ?? cmd.description ?? ''), 400);
+        const usage = truncateChars(String(cmd.usage ?? cmd.usageString ?? ''), 300);
+
+        let namedArgs = [];
+        if (Array.isArray(cmd.namedArgumentList)) {
+            namedArgs = cmd.namedArgumentList.map((a) => {
+                if (!a || typeof a !== 'object') return null;
+                const argName = String(a.name ?? '').trim();
+                if (!argName) return null;
+                const item = {
+                    name: argName,
+                    required: a.isRequired === true || a.required === true,
+                    description: truncateChars(String(a.description ?? a.helpString ?? ''), 160),
+                };
+                if (a.defaultValue !== undefined && a.defaultValue !== null) item.defaultValue = a.defaultValue;
+                if (Array.isArray(a.enumList) && a.enumList.length) {
+                    item.enum = a.enumList.map(projectEnumValue).filter(Boolean).slice(0, 30);
+                }
+                return item;
+            }).filter(Boolean);
+        }
+
+        let positional = null;
+        if (Array.isArray(cmd.unnamedArgumentList) && cmd.unnamedArgumentList.length) {
+            positional = cmd.unnamedArgumentList.map((a) => ({
+                description: truncateChars(String(a?.description ?? ''), 160),
+                required: a?.isRequired === true || a?.required === true,
+            }));
+        } else if (cmd.splitUnnamedArgument === true) {
+            positional = { variadic: true, count: cmd.splitUnnamedArgumentCount ?? null };
+        }
+
+        const item = { name, aliases, help, usage, namedArgs };
+        if (positional) item.positional = positional;
+
+        if (filter) {
+            const haystack = [name, ...aliases, help, usage].join(' ').toLowerCase();
+            if (!haystack.includes(filter)) continue;
+        }
+        byName.set(name, item);
+    }
+
+    const sorted = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const total = sorted.length;
+    const commands = sorted.slice(0, limit);
+    return {
+        available: true,
+        filter: filter || null,
+        total,
+        count: commands.length,
+        truncated: total > commands.length,
+        commands,
+    };
+}

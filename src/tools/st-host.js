@@ -1,5 +1,5 @@
 // src/tools/st-host.js
-// 酒馆宿主动作工具集（v0.17.0 扩展到 32 个工具 = 15 low + 17 high；v0.15.0 为 30 = 15+15）。
+// 酒馆宿主动作工具集（v0.19.0 为 34 个工具 = 16 low + 18 high；v0.18.x/v0.17.0 为 32 = 15+17）。
 // 让 dsh agent 在审批管线保护下操控 SillyTavern 四大面：
 //   ① 聊天消息：st_chat_list / st_chat_search / st_chat_export / st_message_delete /
 //               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate
@@ -8,12 +8,12 @@
 //               st_world_entry_list / st_world_info_entry_write / st_world_book_create / st_regex_list
 //   ③ 生成与模型：st_generation_status / st_generation_start / st_generation_abort /
 //               st_model_list / st_model_select / st_api_source_switch
-//   ④ STscript 与设置/变量：st_slash / st_macro / st_settings_read / st_mvu_read / st_mvu_write /
-//               st_get_context
+//   ④ STscript 与设置/变量：st_slash / st_slash_commands / st_macro / st_settings_read /
+//               st_settings_write / st_mvu_read / st_mvu_write / st_get_context
 // 风险分级：
 //   只读低危（risk=low，默认自动放行）：所有 *_list/*_read/*_search/status/export/macro/context；
 //   写/执行高危（risk=high，经 approval 弹卡，默认拒绝无 UI 场景）：删除/编辑消息、重命名聊天、
-//               触发生成、中止、重生成、切角色/群、切模型/API 源、写角色卡/世界书条目/变量、
+//               触发生成、中止、重生成、切角色/群、切模型/API 源、写角色卡/世界书条目/变量/设置、
 //               执行斜杠命令、追加消息。
 // 安全：宿主缺失返回结构化错误而非抛异常；参数严格校验；所有宿主调用 try/catch；
 //       设置读取走白名单脱敏；高危动作的原生确认（如 deleteMessage askConfirmation=false）
@@ -31,6 +31,8 @@ import {
     normalizeChatRenameArgs, normalizeApiSourceSwitchArgs,
     isWorldBookKnown, extractCreatedEntryUid, worldBookNameMatches, pickWorldBookList,
     buildCharacterMergeBody, buildCharacterComplexData,
+    normalizeSettingsWriteArgs, applySettingsWritePlan, resolveSettingsTarget,
+    SETTINGS_WRITE_NAMESPACES, projectSlashCommands,
 } from '../dsh/st-host-read.js';
 
 function hostUnavailable() {
@@ -633,6 +635,114 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 return { ok: true, ...projectSettingsRead(host) };
             } catch (err) {
                 return { ok: false, error: 'ST_SETTINGS_READ_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 16b) 斜杠命令发现（只读；v0.19.0）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_slash_commands',
+        description: '检索 SillyTavern 已注册的全部斜杠命令（名称、别名、用法、命名/位置参数与枚举），配合 st_slash 执行。不确定有哪些 STscript 能力或参数名时先调用本工具。只读，不执行命令。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                filter: { type: 'string', description: '按名称/别名/帮助文本过滤的关键词（可选），如 world、character、preset' },
+                limit: { type: 'number', description: '最多返回条数，默认 100，最大 300' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            try {
+                const parser = host.SlashCommandParser;
+                if (!parser) {
+                    return { ok: false, error: 'ST_SLASH_PARSER_UNAVAILABLE', message: '宿主未暴露 SlashCommandParser。' };
+                }
+                return { ok: true, ...projectSlashCommands(parser, { filter: args.filter, limit: args.limit }) };
+            } catch (err) {
+                return { ok: false, error: 'ST_SLASH_COMMANDS_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 16c) 设置写回（高危审批；v0.19.0）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_settings_write',
+        description: '结构化修改 SillyTavern 设置并防抖保存（saveSettingsDebounced）。namespace 选择设置域：chat=聊天补全(oai_settings，如 temperature/top_p/max_tokens/模型相关开关)、text=文本补全、power=用户偏好(power_user)、extension=扩展设置（必须再传 extension 子域键，如 regex/quickReply）。values 为嵌套对象或点路径键值，对象按叶子深合并、数组与标量整体替换（例：{"temperature":0.8,"reasoning":{"effort":"high"}} 或 {"temperature":0.8}）。API 密钥/口令/Cookie/凭证类字段一律拒绝；禁止原型链键；单次最多 200 个叶子。属于真实修改酒馆配置的高危操作，需要用户审批。注意：连接源/密钥/部分需重连或刷新界面的设置，写入后可能还要在酒馆界面手动重连生效。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                namespace: {
+                    type: 'string',
+                    enum: Object.keys(SETTINGS_WRITE_NAMESPACES),
+                    description: '设置域：chat / text / power / extension',
+                },
+                extension: { type: 'string', description: 'namespace=extension 时必填，extension_settings 下的扩展子域键（如 regex、quickReply、vectors）' },
+                values: {
+                    type: 'object',
+                    description: '要写入的键值（嵌套对象或点路径），如 {"temperature":0.8} 或 {"a.b":true}；数组整体替换',
+                },
+            },
+            required: ['namespace', 'values'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const norm = normalizeSettingsWriteArgs(args);
+            if (!norm.ok) return norm;
+
+            const target = resolveSettingsTarget(host, norm.namespace, norm.extensionKey);
+            if (!target) {
+                if (norm.namespace === 'extension') {
+                    const root = host.extensionSettings || host.extension_settings;
+                    const known = root && typeof root === 'object' ? Object.keys(root).slice(0, 100) : [];
+                    return {
+                        ok: false,
+                        error: 'ST_EXTENSION_DOMAIN_NOT_FOUND',
+                        message: `extension_settings.${norm.extensionKey} 不是已存在的扩展设置对象；为避免写错域名不自动创建。现有子域：${known.join('、') || '（无）'}。`,
+                    };
+                }
+                return {
+                    ok: false,
+                    error: 'ST_SETTINGS_UNAVAILABLE',
+                    message: `宿主未暴露 ${SETTINGS_WRITE_NAMESPACES[norm.namespace].label} 对象，无法写入。`,
+                };
+            }
+
+            try {
+                const applied = applySettingsWritePlan(target, norm.leaves);
+                if (!applied.ok) return applied;
+
+                let saved = false;
+                let saveError = null;
+                try {
+                    if (typeof host.saveSettingsDebounced === 'function') {
+                        host.saveSettingsDebounced();
+                        saved = true;
+                    } else {
+                        saveError = 'saveSettingsDebounced 不可用，设置仅改在内存，刷新前可能未落盘。';
+                    }
+                } catch (err) {
+                    saveError = String(err?.message || err);
+                }
+
+                return {
+                    ok: true,
+                    namespace: norm.namespace,
+                    extension: norm.extensionKey || undefined,
+                    changedCount: applied.changed.length,
+                    changed: applied.changed,
+                    saved,
+                    saveError: saveError || undefined,
+                    message: `已写入 ${applied.changed.length} 项设置${saved ? '并触发防抖保存' : '（未触发持久化保存）'}。`,
+                    note: '连接源/密钥/部分需重连的设置可能要在酒馆界面重连或刷新后完全生效。',
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_SETTINGS_WRITE_ERROR', message: String(err?.message || err) };
             }
         },
     })));

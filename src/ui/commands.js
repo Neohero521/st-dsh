@@ -612,7 +612,7 @@ export function createCommandRegistry(deps) {
                             else appendSystem(`工具 ${fullName} 失败 [${r?.error || 'ERROR'}]：${r?.message || r?.error || '未知'}`, 'error');
                             return;
                         }
-                        appendSystem(`未知 /st 子命令「${sub}」。可用：status context export macro tools chat chars groups regex vars gen models settings slash send call。深度写工具（st_message_edit/st_chat_rename/st_character_write/st_character_create/st_api_source_switch/st_world_entry_list/st_world_info_entry_write/st_world_book_create）请用 /st call <工具名> [JSON 或 key=value] 调用。`, 'warn');
+                        appendSystem(`未知 /st 子命令「${sub}」。可用：status context export macro tools chat chars groups regex vars gen models settings slash send call。深度写工具（st_message_edit/st_chat_rename/st_character_write/st_character_create/st_api_source_switch/st_world_entry_list/st_world_info_entry_write/st_world_book_create/st_settings_write）请用 /st call <工具名> [JSON 或 key=value] 调用；不确定斜杠命令名时让 agent 调用 st_slash_commands 检索。`, 'warn');
                     } catch (err) {
                         appendSystem(`/st 执行异常：${String(err?.message || err)}`, 'error');
                     }

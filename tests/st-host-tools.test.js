@@ -35,10 +35,10 @@ function setup(host) {
     return { registry, unregister };
 }
 
-test('注册 32 个 st_* 工具（v0.17.0 建卡/建书），只读 low、写/命令 high', () => {
+test('注册 34 个 st_* 工具（v0.19.0 设置写回/命令发现），只读 low、写/命令 high', () => {
     const { registry } = setup(makeHost());
     const names = registry.getAll().map((t) => t.name).sort();
-    assert.equal(names.length, 32);
+    assert.equal(names.length, 34);
     // v0.12 原有 6 个
     for (const n of ['st_chat_export', 'st_get_context', 'st_macro', 'st_send_message', 'st_slash', 'st_world_info']) {
         assert.ok(names.includes(n), `缺少原有工具 ${n}`);
@@ -66,21 +66,25 @@ test('注册 32 个 st_* 工具（v0.17.0 建卡/建书），只读 low、写/�
     for (const n of ['st_character_create', 'st_world_book_create']) {
         assert.ok(names.includes(n), `缺少 v0.17.0 工具 ${n}`);
     }
+    // v0.19.0 新增 1 只读命令发现 + 1 高危设置写回
+    for (const n of ['st_slash_commands', 'st_settings_write']) {
+        assert.ok(names.includes(n), `缺少 v0.19.0 工具 ${n}`);
+    }
     const risk = Object.fromEntries(registry.getAll().map((t) => [t.name, t.risk]));
-    // 只读 low（15）
+    // 只读 low（16）
     for (const n of ['st_get_context', 'st_macro', 'st_world_info', 'st_chat_export',
         'st_chat_list', 'st_chat_search', 'st_character_list', 'st_character_read',
         'st_group_list', 'st_regex_list', 'st_mvu_read', 'st_generation_status',
-        'st_model_list', 'st_settings_read', 'st_world_entry_list']) {
+        'st_model_list', 'st_settings_read', 'st_world_entry_list', 'st_slash_commands']) {
         assert.equal(risk[n], 'low', `${n} 应为 low`);
     }
-    // 高危 high（17）
+    // 高危 high（18）
     for (const n of ['st_slash', 'st_send_message', 'st_message_delete', 'st_generation_abort',
         'st_generation_start', 'st_generation_regenerate', 'st_character_select',
         'st_group_select', 'st_model_select', 'st_mvu_write',
         'st_message_edit', 'st_chat_rename', 'st_character_write',
         'st_api_source_switch', 'st_world_info_entry_write',
-        'st_character_create', 'st_world_book_create']) {
+        'st_character_create', 'st_world_book_create', 'st_settings_write']) {
         assert.equal(risk[n], 'high', `${n} 应为 high`);
     }
 });
@@ -168,7 +172,7 @@ test('宿主缺失时各工具返回结构化错误而非抛异常', async () =>
 test('unregister 注销全部工具', () => {
     const registry = new ToolRegistry();
     const unregister = registerStHostTools({ tools: registry }, { getHost: () => makeHost() });
-    assert.equal(registry.getAll().length, 32);
+    assert.equal(registry.getAll().length, 34);
     unregister();
     assert.equal(registry.getAll().length, 0);
 });
