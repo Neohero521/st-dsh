@@ -9,7 +9,7 @@ import { createContext, mountDsh } from './src/dsh/index.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.12.2';
+const VERSION = '0.13.0';
 
 function initialize() {
     loadSettings();
@@ -27,7 +27,7 @@ function initialize() {
     dshCtx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096 }));
     dshCtx.llm.registerAdapter('demo', createDemoLlmAdapter());
 
-    // 3) 构建设置卡片 / 悬浮球 / 事件流面板
+    // 3) 构建设置卡片 / 魔法棒入口 / 事件流面板
     initUI(dshCtx);
 
     // 4) 二次开发调试出口（与 st-agent 的 window.STAgent 同风格）

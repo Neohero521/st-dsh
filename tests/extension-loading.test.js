@@ -143,8 +143,10 @@ test('复刻 ST 目录布局后入口可被真实 ESM 加载并完成初始化�
             style: {},
             dataset: {},
             children: [],
-            appendChild(c) { this.children.push(c); return c; },
-            append(...cs) { cs.forEach((c) => this.children.push(c)); },
+            appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
+            append(...cs) { cs.forEach((c) => { this.children.push(c); c.parentNode = this; }); },
+            prepend(...cs) { cs.forEach((c) => { this.children.unshift(c); c.parentNode = this; }); },
+            insertBefore(c) { this.children.unshift(c); c.parentNode = this; return c; },
             removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); return c; },
             addEventListener() {},
             removeEventListener() {},
@@ -170,13 +172,19 @@ test('复刻 ST 目录布局后入口可被真实 ESM 加载并完成初始化�
         saveSettingsDebounced() {},
         generateRaw: async () => 'ok',
     };
+    const settingsHost = makeEl('host');
+    const menuHost = makeEl('menu');
     globalThis.document = {
         documentElement: { dataset: {} },
         readyState: 'complete',
         body: makeEl('body'),
         addEventListener() {},
         createElement: (tag) => makeEl(tag),
-        getElementById: (id) => (id === 'extensions_settings' ? makeEl('host') : null),
+        getElementById: (id) => {
+            if (id === 'extensions_settings') return settingsHost;
+            if (id === 'extensionsMenu') return menuHost;
+            return null;
+        },
     };
     globalThis.window = {
         addEventListener() {},
@@ -200,6 +208,14 @@ test('复刻 ST 目录布局后入口可被真实 ESM 加载并完成初始化�
     assert.ok(globalThis.window.STDSH.ctx.persistence, 'persistence 服务应已挂载');
     assert.doesNotThrow(() => globalThis.window.STDSH.open(), 'open() 构建面板与 chat 视图不应抛错');
     assert.doesNotThrow(() => globalThis.window.STDSH.close(), 'close() 关闭面板不应抛错');
+
+    // v0.13.0：魔法棒入口应挂到 #extensionsMenu 顶部，且不再创建 FAB
+    assert.equal(menuHost.children.length, 1, '魔法棒容器应挂载到 #extensionsMenu');
+    const wandContainer = menuHost.children[0];
+    assert.equal(wandContainer.id, 'stdsh_wand_container', '魔法棒容器 id 应为 stdsh_wand_container');
+    assert.equal(wandContainer.children.length, 1, '容器内应含一个入口按钮');
+    assert.equal(wandContainer.children[0].id, 'stdsh-wand-button', '入口按钮 id 应为 stdsh-wand-button');
+    assert.equal(settingsHost.children.length, 1, '扩展设置卡片应挂载到 #extensions_settings');
 
     fs.rmSync(tmp, { recursive: true, force: true });
 });

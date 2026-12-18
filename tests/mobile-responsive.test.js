@@ -56,11 +56,11 @@ test('竖屏面板在移动端贴底且宽度占满（bottom-sheet 几何）', (
 });
 
 // v0.3.3 致命回归：ST 移动端给 <html> 挂 transform/perspective 且 body position:fixed，
-// 导致 fixed 浮层以高度塌缩为 0 的 <html> 为包含块，FAB 被推到视口上方（手机打不开）。
+// 导致 fixed 浮层以高度塌缩为 0 的 <html> 为包含块，面板/遮罩被推到视口上方（手机打不开）。
 test('移动端 ≤1000px 浮层改用 absolute 相对 body，规避 html transform 包含块塌缩', () => {
     const mobileBlock = css.split('@media (max-width: 1000px)')[1] || '';
     assert.ok(mobileBlock.includes('position: absolute'), '≤1000px 媒体查询内应把浮层改为 absolute');
-    for (const sel of ['.stdsh-fab', '.stdsh-panel', '.stdsh-overlay']) {
+    for (const sel of ['.stdsh-panel', '.stdsh-overlay']) {
         assert.ok(mobileBlock.includes(sel), `≤1000px 块应覆盖 ${sel}`);
     }
 });
@@ -70,15 +70,17 @@ test('浮层 z-index 接近 int32 上限以压过第三方常驻浮动球', () =
     assert.ok(zIndices.some(z => z >= 2000000000), '至少一个浮层 z-index 应 ≥2e9，压过写卡器等 100004 级浮动球');
 });
 
-test('竖屏 FAB 位于左下角以避开右下角第三方浮动球与发送键', () => {
-    const portraitBlock = css.split('@media (max-width: 600px) and (orientation: portrait)')[1] || '';
-    assert.ok(/\.stdsh-fab\s*\{[^}]*left:\s*max\(16px/.test(portraitBlock), '竖屏 FAB 应设 left 定位');
-    assert.ok(/\.stdsh-fab\s*\{[^}]*right:\s*auto/.test(portraitBlock), '竖屏 FAB 应重置 right:auto');
+test('v0.13.0 魔法棒入口移动竖屏触控 ≥44px 且四角花纹齐全', () => {
+    const mobileBlock = lastMediaBlock('(max-width: 600px)');
+    assert.ok(/\.stdsh-wand-btn\s*\{[^}]*min-height:\s*44px/.test(mobileBlock), '竖屏魔法棒按钮触控目标 ≥44px');
+    for (const corner of ['tl', 'tr', 'bl', 'br']) {
+        assert.ok(css.includes(`.stdsh-wand-corner.${corner}`), `魔法棒按钮应有 ${corner} 角花纹`);
+    }
 });
 
 test('触摸区显式声明 touch-action，避免被 ST body none 继承影响滚动/点击', () => {
     assert.ok(/\.stdsh-log\s*\{[^}]*touch-action:\s*pan-y/.test(css), '日志区应允许纵向触摸滚动');
-    assert.ok(/\.stdsh-fab\s*,\s*\.stdsh-btn/.test(css), '按钮应声明 touch-action:manipulation');
+    assert.ok(css.includes('touch-action: manipulation'), '按钮应声明 touch-action:manipulation');
 });
 
 // v0.4.0 对话工作台：消息流/输入框/审批卡/会话栏的移动端防回归
@@ -166,11 +168,13 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'stdsh-tab-log',
         'createChatView',
         'export function buildSettingsCard',
-        'export function buildFab',
+        "from './ui/wand-entry.js'",
+        'mountWandEntry',
+        'setWandEntryVisible',
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.12.2'",
+        "VERSION = '0.13.0'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
@@ -516,4 +520,42 @@ test('v0.12.0 /st 命令组与设置开关已接线', () => {
     for (const key of ['stInjectContext', 'stInjectCharacter', 'stInjectWorldInfo', 'stSubstituteMacros', 'stHostTools', 'stBridge', 'stContextRecent']) {
         assert.ok(ui.includes(`data-key="${key}"`), `设置卡片缺少开关 ${key}`);
     }
+});
+
+test('v0.13.0 入口迁移到酒馆魔法棒：wand-entry 模块 + ui.js 接线 + 彻底移除 FAB', () => {
+    const wandPath = path.join(repoRoot, 'src', 'ui', 'wand-entry.js');
+    assert.ok(fs.existsSync(wandPath), '应存在 src/ui/wand-entry.js');
+    const wand = fs.readFileSync(wandPath, 'utf8');
+    for (const token of [
+        'extensionsMenu',
+        'stdsh-wand-button',
+        'stdsh_wand_container',
+        'insertBefore',
+        'mountWandEntry',
+        'setWandEntryVisible',
+        'stdsh-wand-corner',
+        'fa-wand-magic-sparkles',
+    ]) {
+        assert.ok(wand.includes(token), `wand-entry.js 缺少 ${token}`);
+    }
+    const ui = fs.readFileSync(path.join(repoRoot, 'src', 'ui.js'), 'utf8');
+    assert.ok(ui.includes("from './ui/wand-entry.js'"), 'ui.js 应导入 wand-entry');
+    assert.ok(ui.includes('mountWandEntry(() => togglePanel(true)'), 'initUI 应挂载魔法棒入口');
+    assert.ok(!/stdsh-fab/.test(ui), 'ui.js 不应再出现 stdsh-fab');
+    assert.ok(!/buildFab|toggleFab/.test(ui), 'ui.js 不应再构建/切换 FAB');
+    const settings = fs.readFileSync(path.join(repoRoot, 'src', 'settings.js'), 'utf8');
+    assert.ok(!/showFab/.test(settings), 'settings.js 不应再保留 showFab 默认项');
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    assert.ok(!/\.stdsh-fab\s*\{/.test(css), 'style.css 不应再定义 .stdsh-fab 基础样式');
+    for (const token of [
+        '.stdsh-wand-btn',
+        '.stdsh-wand-corner.tl',
+        '.stdsh-wand-corner.tr',
+        '.stdsh-wand-corner.bl',
+        '.stdsh-wand-corner.br',
+    ]) {
+        assert.ok(css.includes(token), `style.css 缺少魔法棒样式 ${token}`);
+    }
+    // 魔法棒按钮必须复用 ST 原生菜单条目类，保证在官方弹层里布局一致
+    assert.ok(wand.includes("list-group-item"), '魔法棒按钮应复用 list-group-item 原生类');
 });

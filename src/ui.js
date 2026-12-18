@@ -1,19 +1,19 @@
 // src/ui.js
-// 原生 DOM 面板（不依赖 jQuery）：扩展设置卡片 + 右下角悬浮球 + dsh 风格对话工作台 + 事件日志。
+// 原生 DOM 面板（不依赖 jQuery）：扩展设置卡片 + 酒馆魔法棒入口 + dsh 风格对话工作台 + 事件日志。
 // 所有类名统一 stdsh- 前缀，避免与酒馆原生样式或其他扩展冲突。
-// v0.4.0：面板升级为双 tab——「对话」（chat.js 工作台：消息流/输入/审批/会话持久化）
-// 与「日志」（内核 session/event 自检流）。保留 buildSettingsCard/buildFab/togglePanel/runSelfTest/initUI 导出。
+// v0.13.0：入口收进酒馆官方魔法棒菜单（#extensionsMenu），移除右下角悬浮球；
+// 面板仍为双 tab——「对话」（chat.js 工作台：消息流/输入/审批/会话持久化）与「日志」。
 import { getSettings, saveSettings } from './settings.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from './planner.js';
 import { SESSION_EVENTS, AGENT_EVENTS } from './dsh/events.js';
 import { createChatView } from './ui/chat.js';
 import { getStHost } from './dsh/st-context.js';
+import { mountWandEntry, setWandEntryVisible } from './ui/wand-entry.js';
 
-const VERSION = '0.12.2';
+const VERSION = '0.13.0';
 
 let panelEl = null;
 let overlayEl = null;
-let fabEl = null;
 let logEl = null;
 let statusEl = null;
 let statsEl = null;
@@ -109,7 +109,7 @@ export function buildSettingsCard() {
             settingsCardRetries += 1;
             setTimeout(buildSettingsCard, 200);
         } else {
-            console.warn('[st-dsh] 未找到 #extensions_settings，设置卡片未挂载（悬浮球/面板仍可用）。');
+            console.warn('[st-dsh] 未找到 #extensions_settings，设置卡片未挂载（魔法棒入口/面板仍可用）。');
         }
         return;
     }
@@ -124,13 +124,12 @@ export function buildSettingsCard() {
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
-                <p class="stdsh-hint">高保真移植 DeepSeek Harness（dsh）内核：Cordis 风格 Context/Service/Events、Session 追加日志、Tools 防护管线、Agent turn/step 状态机、工具审批与会话持久化。打开面板进入「对话」工作台；不勾「真实生成」时走离线 Demo 适配器。</p>
-                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="enabled"> 启用扩展（构建悬浮球与面板）</label>
-                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="showFab"> 显示右下角悬浮球</label>
+                <p class="stdsh-hint">高保真移植 DeepSeek Harness（dsh）内核：Cordis 风格 Context/Service/Events、Session 追加日志、Tools 防护管线、Agent turn/step 状态机、工具审批与会话持久化。点击输入框左侧魔法棒中的「ST DSH · 打开工作台」进入对话；不勾「真实生成」时走离线 Demo 适配器。</p>
+                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="enabled"> 启用扩展（魔法棒入口与对话工作台）</label>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="useRealGenerate"> 真实生成（用酒馆当前 API 规划，需已配置模型）</label>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="autoApproveLow"> 低危工具自动放行（中高危弹审批卡片）</label>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="persistSessions"> 会话持久化（刷新后可恢复历史对话）</label>
-                <div class="stdsh-settings-subtitle">酒馆深度桥接 · v0.12</div>
+                <div class="stdsh-settings-subtitle">酒馆深度桥接 · v0.13</div>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="stInjectContext"> 真实生成时注入酒馆上下文（角色卡 / 世界书 / 最近聊天）</label>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="stInjectCharacter"> 注入当前角色卡</label>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="stInjectWorldInfo"> 注入当前激活世界书</label>
@@ -166,13 +165,12 @@ export function buildSettingsCard() {
             }
             saveSettings();
 
-            if (key === 'showFab') toggleFab(settings.showFab);
             if (key === 'enabled') {
                 if (!settings.enabled) {
                     togglePanel(false);
-                    toggleFab(false);
-                } else if (settings.showFab) {
-                    toggleFab(true);
+                    setWandEntryVisible(false);
+                } else {
+                    setWandEntryVisible(true);
                 }
             }
         });
@@ -194,23 +192,7 @@ export function syncSettingsCard() {
     });
 }
 
-/* ------------------------------ 悬浮球与面板 ------------------------------ */
-
-export function buildFab() {
-    if (fabEl) return;
-    fabEl = el('button', 'stdsh-fab');
-    fabEl.id = 'stdsh-fab';
-    fabEl.type = 'button';
-    fabEl.title = '打开 ST DSH';
-    fabEl.textContent = 'DSH';
-    fabEl.addEventListener('click', () => togglePanel());
-    document.body.appendChild(fabEl);
-}
-
-export function toggleFab(show) {
-    if (show) buildFab();
-    if (fabEl) fabEl.style.display = show ? '' : 'none';
-}
+/* ------------------------------ 面板 ------------------------------ */
 
 function switchTab(tab) {
     activeTab = tab;
@@ -402,9 +384,9 @@ export function initUI(ctx) {
     dshCtx = ctx;
     buildSettingsCard();
     const settings = getSettings();
-    if (settings.enabled && settings.showFab) {
-        buildFab();
-    }
+    // v0.13.0：入口收进酒馆官方魔法棒菜单（#extensionsMenu），不再构建右下角悬浮球。
+    mountWandEntry(() => togglePanel(true), settings.enabled !== false);
+
     // 全局订阅内核会话事件（面板未打开时 appendLog 会安全跳过）
     ctx.on(SESSION_EVENTS.SESSION_EVENT, (session, event) => renderSessionEvent(session, event));
     ctx.on(AGENT_EVENTS.AGENT_REQUEST_ERROR, ({ error }) => {

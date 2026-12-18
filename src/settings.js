@@ -11,8 +11,7 @@ import { getContext } from '../../../../extensions.js';
 export const MODULE = 'st-dsh';
 
 export const DEFAULT_SETTINGS = {
-    enabled: true,         // 启动时是否构建悬浮球与面板
-    showFab: true,         // 桌面端右下角悬浮球
+    enabled: true,         // 启动时是否构建魔法棒入口与面板
     useRealGenerate: false, // 用酒馆当前 API（generateRaw）做真实规划；关闭时走内置 Demo 规划器
     maxTokens: 4096,       // 真实规划单次生成上限
     demoStreamDelay: 14,   // Demo 流式分片间隔 ms（0=最快，越大打字机越明显）
@@ -27,7 +26,7 @@ export const DEFAULT_SETTINGS = {
     stContextRecent: 12,      // 注入最近 N 条酒馆聊天
     stInjectCharacter: true,  // 注入当前角色卡
     stInjectWorldInfo: true,  // 注入当前激活世界书
-    stSubstituteMacros: true, // 注入前对聊天文本做宏替换
+    stSubstituteMacros: true,  // 注入前对聊天文本做宏替换
     stHostTools: true,        // 注册 st_* 宿主动作工具（只读自动、写/命令高危审批）
     stBridge: true,           // 订阅酒馆事件并显示顶部状态胶囊
 };

@@ -76,35 +76,138 @@
     filter: brightness(1.1);
 }
 
-/* ------------------------------ 悬浮球 ------------------------------ */
+/* ------------------------------ 魔法棒入口（v0.13.0） ------------------------------ */
+/* 挂载在 ST 官方魔法棒菜单 #extensionsMenu 顶部，复用原生 list-group-item/flex-container
+   布局，再叠加 ST DSH 专属描边、渐变与四角花纹。选择器带 #extensionsMenu 前缀以稳定覆盖
+   ST 原生 .list-group-item 的背景/内边距（扩展 CSS 后加载，同特异性后者胜，前缀更稳）。 */
+#extensionsMenu .stdsh-wand-container {
+    padding: 2px 0;
+}
 
-.stdsh-fab {
-    position: fixed;
-    right: 18px;
-    bottom: calc(18px + env(safe-area-inset-bottom));
-    /* 接近 int32 上限，确保压过其他扩展常驻浮动球（如写卡器 100004）与 ST 原生层 */
-    z-index: 2147483646;
-    width: 52px;
-    height: 52px;
-    border-radius: 50%;
-    border: 1px solid var(--SmartThemeQuoteColor, #7c9cff);
-    background: linear-gradient(135deg, rgba(91, 124, 250, 0.95), rgba(124, 92, 255, 0.95));
-    color: #fff;
-    font-size: 14px;
-    font-weight: 700;
-    letter-spacing: 0.5px;
+#extensionsMenu .stdsh-wand-btn {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    margin: 2px 0;
+    padding: 11px 22px;
+    border-radius: 12px;
+    border: 1px solid rgba(124, 156, 255, 0.38);
+    background: linear-gradient(135deg, rgba(65, 118, 230, 0.20), rgba(124, 92, 255, 0.16));
+    color: var(--stdsh-text-1, #e9edf7);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.3;
+    text-align: left;
     cursor: pointer;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-    transition: transform 0.15s ease, box-shadow 0.15s ease;
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+    transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, transform 0.12s ease;
 }
 
-.stdsh-fab:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+#extensionsMenu .stdsh-wand-btn:hover,
+#extensionsMenu .stdsh-wand-btn:focus-visible {
+    border-color: rgba(168, 190, 255, 0.78);
+    background: linear-gradient(135deg, rgba(65, 118, 230, 0.32), rgba(124, 92, 255, 0.26));
+    box-shadow: 0 8px 22px rgba(65, 118, 230, 0.30), inset 0 0 0 1px rgba(168, 190, 255, 0.12);
+    transform: translateY(-1px);
+    outline: none;
 }
 
-.stdsh-fab:active {
-    transform: scale(0.95);
+#extensionsMenu .stdsh-wand-btn:active {
+    transform: scale(0.985);
+}
+
+#extensionsMenu .stdsh-wand-icon {
+    flex: 0 0 auto;
+    font-size: 15px;
+    color: #a9c0ff;
+    text-shadow: 0 0 10px rgba(124, 156, 255, 0.55);
+    transition: transform 0.18s ease, color 0.18s ease;
+}
+
+#extensionsMenu .stdsh-wand-btn:hover .stdsh-wand-icon {
+    color: #d6e0ff;
+    transform: rotate(-8deg) scale(1.08);
+}
+
+#extensionsMenu .stdsh-wand-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    letter-spacing: 0.2px;
+}
+
+#extensionsMenu .stdsh-wand-chevron {
+    flex: 0 0 auto;
+    font-size: 10px;
+    opacity: 0.55;
+    transition: transform 0.18s ease, opacity 0.18s ease;
+}
+
+#extensionsMenu .stdsh-wand-btn:hover .stdsh-wand-chevron {
+    opacity: 0.95;
+    transform: translateX(3px);
+}
+
+/* 四角精美花纹：L 形描边 + 转角菱形光点，hover 时点亮并轻微延展 */
+#extensionsMenu .stdsh-wand-corner {
+    position: absolute;
+    width: 13px;
+    height: 13px;
+    pointer-events: none;
+    z-index: 2;
+    transition: width 0.18s ease, height 0.18s ease, border-color 0.18s ease, filter 0.18s ease;
+}
+
+#extensionsMenu .stdsh-wand-corner::after {
+    content: '';
+    position: absolute;
+    width: 4px;
+    height: 4px;
+    background: linear-gradient(135deg, #ffe9b0, #e8c87a);
+    transform: rotate(45deg);
+    box-shadow: 0 0 6px rgba(232, 200, 122, 0.8);
+}
+
+#extensionsMenu .stdsh-wand-corner.tl { top: 5px; left: 5px; border-top: 2px solid rgba(232, 200, 122, 0.85); border-left: 2px solid rgba(232, 200, 122, 0.85); border-top-left-radius: 7px; }
+#extensionsMenu .stdsh-wand-corner.tr { top: 5px; right: 5px; border-top: 2px solid rgba(232, 200, 122, 0.85); border-right: 2px solid rgba(232, 200, 122, 0.85); border-top-right-radius: 7px; }
+#extensionsMenu .stdsh-wand-corner.bl { bottom: 5px; left: 5px; border-bottom: 2px solid rgba(232, 200, 122, 0.85); border-left: 2px solid rgba(232, 200, 122, 0.85); border-bottom-left-radius: 7px; }
+#extensionsMenu .stdsh-wand-corner.br { bottom: 5px; right: 5px; border-bottom: 2px solid rgba(232, 200, 122, 0.85); border-right: 2px solid rgba(232, 200, 122, 0.85); border-bottom-right-radius: 7px; }
+
+#extensionsMenu .stdsh-wand-corner.tl::after { top: -2px; left: -2px; }
+#extensionsMenu .stdsh-wand-corner.tr::after { top: -2px; right: -2px; }
+#extensionsMenu .stdsh-wand-corner.bl::after { bottom: -2px; left: -2px; }
+#extensionsMenu .stdsh-wand-corner.br::after { bottom: -2px; right: -2px; }
+
+#extensionsMenu .stdsh-wand-btn:hover .stdsh-wand-corner,
+#extensionsMenu .stdsh-wand-btn:focus-visible .stdsh-wand-corner {
+    width: 15px;
+    height: 15px;
+    border-color: rgba(255, 233, 176, 0.98);
+    filter: drop-shadow(0 0 4px rgba(232, 200, 122, 0.65));
+}
+
+/* 魔法棒入口移动竖屏：触控目标 ≥44px，角花略缩，文字不换行省略 */
+@media (max-width: 600px) {
+    #extensionsMenu .stdsh-wand-btn {
+        min-height: 44px;
+        padding: 11px 22px;
+        font-size: 13.5px;
+        border-radius: 10px;
+    }
+
+    #extensionsMenu .stdsh-wand-corner {
+        width: 11px;
+        height: 11px;
+    }
+
+    #extensionsMenu .stdsh-wand-label {
+        font-size: 13px;
+    }
 }
 
 /* ------------------------------ 遮罩与滚动锁 ------------------------------ */
@@ -307,11 +410,10 @@ body.stdsh-lock {
 /* ------------------------------ 移动端定位修复（关键） ------------------------------ */
 /* ST 在 ≤1000px 时给 body 设 position:fixed，并在 <html> 上挂 transform/perspective
    （--doc-height 动态视口方案）。这会让 append 到 body 的 position:fixed 元素以高度塌缩为 0
-   的 <html> 为包含块，bottom 定位被推到视口上方（FAB top 为负、面板/遮罩不可见），表现为
-   “手机竖屏打不开”。移动端改为 absolute：body 自身 position:fixed 且盒尺寸=视口、内部聊天区
-   独立滚动，absolute 相对 body 定位在视觉上等同 fixed 且几何正确。断点对齐 ST mobile-styles。 */
+   的 <html> 为包含块，bottom 定位被推到视口上方（面板/遮罩不可见），表现为“手机竖屏打不开”。
+   移动端改为 absolute：body 自身 position:fixed 且盒尺寸=视口、内部聊天区独立滚动，
+   absolute 相对 body 定位在视觉上等同 fixed 且几何正确。断点对齐 ST mobile-styles。 */
 @media (max-width: 1000px) {
-    .stdsh-fab,
     .stdsh-panel,
     .stdsh-overlay {
         position: absolute;
@@ -320,7 +422,6 @@ body.stdsh-lock {
 
 /* 触摸手势：ST 移动端 body 设 touch-action:none，需显式放开我们自己的交互区。
    按钮/遮罩用 manipulation（保留点击、去掉双击缩放延迟），面板与日志区允许纵向平移滚动。 */
-.stdsh-fab,
 .stdsh-btn,
 .stdsh-icon-btn,
 .stdsh-overlay {
@@ -351,25 +452,11 @@ body.stdsh-lock {
     .stdsh-num {
         font-size: 16px;
     }
-
-    .stdsh-fab {
-        -webkit-tap-highlight-color: transparent;
-    }
 }
 
 /* ------------------------------ 移动端竖屏（核心） ------------------------------ */
 
 @media (max-width: 600px) and (orientation: portrait) {
-    /* 悬浮球放左下角：右下角是 ST 发送键与其他扩展常驻浮动球（如写卡器角色球）高发区，
-       放左下并上移避开底部输入栏，同时适配左右安全区。 */
-    .stdsh-fab {
-        left: max(16px, env(safe-area-inset-left));
-        right: auto;
-        bottom: calc(78px + env(safe-area-inset-bottom));
-        width: 52px;
-        height: 52px;
-    }
-
     /* 面板变为贴底 bottom-sheet，接近全屏高度 */
     .stdsh-panel {
         left: 0;
@@ -496,14 +583,6 @@ body.stdsh-lock {
 /* ------------------------------ 移动端横屏（小高度） ------------------------------ */
 
 @media (max-height: 500px) and (orientation: landscape) {
-    .stdsh-fab {
-        left: max(12px, env(safe-area-inset-left));
-        right: auto;
-        bottom: calc(12px + env(safe-area-inset-bottom));
-        width: 46px;
-        height: 46px;
-    }
-
     /* 横屏高度有限，面板改为右侧抽屉，避免贴底占满高度 */
     .stdsh-panel {
         left: auto;
