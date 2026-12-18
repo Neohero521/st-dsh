@@ -6,9 +6,10 @@ import { getSettings, saveSettings } from './settings.js';
 import { createStLlmAdapter, createDemoLlmAdapter } from './planner.js';
 import { SESSION_EVENTS, AGENT_EVENTS } from './dsh/events.js';
 
-const VERSION = '0.3.1';
+const VERSION = '0.3.2';
 
 let panelEl = null;
+let overlayEl = null;
 let fabEl = null;
 let logEl = null;
 let statusEl = null;
@@ -119,9 +120,9 @@ export function buildSettingsCard() {
             </div>
             <div class="inline-drawer-content">
                 <p class="stdsh-hint">高保真移植 DeepSeek Harness（dsh）内核：Cordis 风格 Context/Service/Events、Session 追加日志、Tools 防护管线、Agent turn/step 状态机与 systemPrompt 段装配。不勾「真实生成」时走离线 Demo 适配器自检。</p>
-                <label class="stdsh-row"><input type="checkbox" data-key="enabled"> 启用扩展（构建悬浮球与面板）</label>
-                <label class="stdsh-row"><input type="checkbox" data-key="showFab"> 显示右下角悬浮球</label>
-                <label class="stdsh-row"><input type="checkbox" data-key="useRealGenerate"> 真实生成（用酒馆当前 API 规划，需已配置模型）</label>
+                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="enabled"> 启用扩展（构建悬浮球与面板）</label>
+                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="showFab"> 显示右下角悬浮球</label>
+                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="useRealGenerate"> 真实生成（用酒馆当前 API 规划，需已配置模型）</label>
                 <label class="stdsh-row">最大步数
                     <input type="number" class="stdsh-num" data-key="maxSteps" min="1" max="100" step="1">
                 </label>
@@ -196,8 +197,18 @@ export function toggleFab(show) {
 
 export function buildPanel() {
     if (panelEl) return;
+
+    // 移动端模态遮罩（桌面端由 CSS 隐藏）；点击遮罩关闭面板。
+    overlayEl = el('div', 'stdsh-overlay');
+    overlayEl.id = 'stdsh-overlay';
+    overlayEl.addEventListener('click', () => togglePanel(false));
+    document.body.appendChild(overlayEl);
+
     panelEl = el('div', 'stdsh-panel');
     panelEl.id = 'stdsh-panel';
+    panelEl.setAttribute('role', 'dialog');
+    panelEl.setAttribute('aria-modal', 'true');
+    panelEl.setAttribute('aria-label', 'ST DSH 面板');
     panelEl.innerHTML = `
         <div class="stdsh-panel-header">
             <div class="stdsh-title">ST DSH <span class="stdsh-version">v${VERSION}</span></div>
@@ -234,13 +245,30 @@ export function buildPanel() {
     refreshStats();
 }
 
+/** 移动端竖屏/触摸布局：仅在这类设备上启用遮罩与背景滚动锁。 */
+function isMobileLayout() {
+    try {
+        return !!(window.matchMedia && (
+            window.matchMedia('(max-width: 600px)').matches ||
+            window.matchMedia('(pointer: coarse)').matches
+        ));
+    } catch {
+        return false;
+    }
+}
+
 export function togglePanel(force) {
     if (!panelEl) buildPanel();
     const open = force === undefined ? !panelEl.classList.contains('open') : !!force;
     panelEl.classList.toggle('open', open);
+    if (overlayEl) overlayEl.classList.toggle('open', open);
+
     if (open) {
+        if (isMobileLayout()) document.body.classList.add('stdsh-lock');
         refreshStats();
         appendLog('info', '面板已打开。点击「运行自检」验证 dsh 内核 turn/step 闭环。');
+    } else {
+        document.body.classList.remove('stdsh-lock');
     }
 }
 
@@ -312,4 +340,11 @@ export function initUI(ctx) {
         appendLog('error', `agent/request-error：${String(error?.message || error)}`);
     });
     refreshStats();
+
+    // 屏幕旋转/尺寸变化后，若面板已关闭则确保背景滚动锁被移除，避免残留锁死页面滚动。
+    window.addEventListener('orientationchange', () => {
+        if (!panelEl || !panelEl.classList.contains('open')) {
+            document.body.classList.remove('stdsh-lock');
+        }
+    });
 }
