@@ -328,6 +328,14 @@ test('v0.10.0 /compact 真实摘要：后端压缩内核 + chat.js 委托与卡�
     for (const token of ['.stdsh-msg-compaction', '.stdsh-compaction-head', '.stdsh-compaction-body']) {
         assert.ok(css.includes(token), `style.css 缺少压缩卡片类：${token}`);
     }
+    // 防回归：容器必须纵向堆叠，避免 head/body 并排把头部压成竖排单字
+    const compactionBlock = css.match(/\.stdsh-msg-compaction\s*\{[^}]*\}/);
+    assert.ok(compactionBlock && /flex-direction:\s*column/.test(compactionBlock[0]), '压缩卡片容器应 flex-direction:column');
+    const headBlock = css.match(/\.stdsh-compaction-head\s*\{[^}]*\}/);
+    assert.ok(headBlock && /width:\s*100%/.test(headBlock[0]) && /min-height:\s*44px/.test(headBlock[0]), '压缩头部应整行可点且触控≥44px');
+    assert.ok(/\.stdsh-compaction-meta\s*\{[^}]*text-overflow:\s*ellipsis/.test(css), '压缩 meta 超长应省略而非换行挤压');
+    const portraitBlock = lastMediaBlock('(max-width: 600px) and (orientation: portrait)');
+    assert.ok(/\.stdsh-compaction-head\s*\{[^}]*min-height:\s*44px/.test(portraitBlock), '竖屏压缩头部触控目标≥44px');
 });
 
 test('v0.10.0 @ 引用：mentions 模块 + chat.js 弹层/注入 + 移动竖屏触控', () => {

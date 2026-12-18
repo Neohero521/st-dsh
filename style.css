@@ -2307,34 +2307,55 @@ select.stdsh-model-input { appearance: auto; }
     border: 1px solid rgba(65, 118, 230, 0.4);
 }
 
-/* /compact 压缩摘要卡片（对齐官方 CompactionItem） */
-.stdsh-msg-compaction { display: flex; justify-content: center; margin: 8px 0; }
-.stdsh-compaction-head {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    max-width: 100%;
-    border: 1px solid var(--stdsh-border-strong);
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--stdsh-text-2);
-    border-radius: 999px;
-    padding: 7px 14px;
-    cursor: pointer;
-    font-size: 12.5px;
-    transition: background 0.15s ease, border-color 0.15s ease;
-}
-.stdsh-compaction-head:hover { background: var(--stdsh-primary-soft); border-color: rgba(65, 118, 230, 0.45); }
-.stdsh-compaction-icon { font-size: 13px; }
-.stdsh-compaction-title { font-weight: 700; color: var(--stdsh-text-1); }
-.stdsh-compaction-meta { font-size: 11px; color: var(--stdsh-text-3); }
-.stdsh-compaction-chevron { color: var(--stdsh-text-3); transition: transform 0.18s ease; font-size: 11px; }
-.stdsh-compaction-head.is-open .stdsh-compaction-chevron { transform: rotate(90deg); }
-.stdsh-compaction-body {
-    margin: 8px 4px 2px;
-    padding: 11px 13px;
+/* /compact 压缩摘要卡片（对齐官方 CompactionItem：整行可点头部 + 内嵌可展开正文） */
+.stdsh-msg-compaction {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    margin: 8px 0;
     border: 1px solid var(--stdsh-border);
     border-radius: 12px;
     background: rgba(255, 255, 255, 0.03);
+    overflow: hidden;
+}
+.stdsh-compaction-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 9px 13px;
+    border: 0;
+    background: transparent;
+    color: var(--stdsh-text-2);
+    font-size: 12.5px;
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.15s ease;
+}
+.stdsh-compaction-head:hover { background: var(--stdsh-primary-soft); }
+.stdsh-compaction-head:focus-visible { outline: 2px solid var(--stdsh-primary, #4176e6); outline-offset: -2px; }
+.stdsh-compaction-icon { flex: 0 0 auto; font-size: 14px; line-height: 1; }
+.stdsh-compaction-title { flex: 0 0 auto; font-weight: 700; color: var(--stdsh-text-1); white-space: nowrap; }
+.stdsh-compaction-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--stdsh-text-3);
+    text-align: right;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.stdsh-compaction-chevron { flex: 0 0 auto; color: var(--stdsh-text-3); transition: transform 0.18s ease; font-size: 11px; }
+.stdsh-compaction-head.is-open .stdsh-compaction-chevron { transform: rotate(90deg); }
+.stdsh-compaction-body {
+    margin: 0;
+    padding: 10px 13px 12px;
+    border-top: 1px solid var(--stdsh-border);
+    background: transparent;
     color: var(--stdsh-text-2);
     font-size: 12.5px;
     line-height: 1.65;
@@ -2358,8 +2379,11 @@ select.stdsh-model-input { appearance: auto; }
     .stdsh-mention-group { padding: 8px 13px 4px; font-size: 11px; }
     .stdsh-mention-sub { font-size: 11.5px; }
     .stdsh-cmd-item { min-height: 44px; padding: 11px 13px; }
-    .stdsh-compaction-head { min-height: 40px; padding: 8px 14px; font-size: 12.5px; }
-    .stdsh-compaction-body { font-size: 13px; max-height: 40dvh; }
+    .stdsh-msg-compaction { border-radius: 10px; }
+    .stdsh-compaction-head { min-height: 44px; padding: 10px 12px; font-size: 12.5px; gap: 7px; }
+    .stdsh-compaction-title { font-size: 12.5px; }
+    .stdsh-compaction-meta { font-size: 10.5px; }
+    .stdsh-compaction-body { font-size: 13px; max-height: 40dvh; padding: 10px 12px 12px; }
 }
 
 /* 横屏小高度：@弹层限高可滚 */
