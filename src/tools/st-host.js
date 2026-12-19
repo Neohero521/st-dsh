@@ -2965,7 +2965,24 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
         }
     };
 
+    // 服务端权威目录：QR 没有独立读取端点，/api/settings/get 平铺 quickReplyPresets。
+    const fetchQrPresets = async (host) => {
+        const http = hostFetch(host);
+        if (typeof http !== 'function') return null;
+        try {
+            const headers = { 'Content-Type': 'application/json' };
+            if (typeof host.getRequestHeaders === 'function') Object.assign(headers, host.getRequestHeaders() || {});
+            const resp = await http('/api/settings/get', { method: 'POST', headers, cache: 'no-cache', body: '{}' });
+            if (!resp.ok) return null;
+            const data = await resp.json().catch(() => null);
+            return data && Array.isArray(data.quickReplyPresets) ? data.quickReplyPresets : null;
+        } catch {
+            return null;
+        }
+    };
+
     const resolveQrSets = async (host) => {
+        // 1) 显式注入（宿主定制 / Node 测试）优先级最高。
         if (Array.isArray(host?.qrSets)) return { sets: host.qrSets, source: 'injected' };
         if (typeof host?.qrSets === 'function') {
             try {
@@ -2973,25 +2990,15 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 if (Array.isArray(s)) return { sets: s, source: 'injected' };
             } catch { /* fall through */ }
         }
+        // 2) 服务端实时目录（权威）：插件经 /save 写盘后，QR 扩展客户端内存 list
+        //    不会因外部 fetch 而刷新，故读列表 / 定位 / 写前重名检查都必须以 settings/get 为准，
+        //    避免旧内存快照短路、读不到刚写入的组。
+        const presets = await fetchQrPresets(host);
+        if (presets) return { sets: presets, source: 'settings' };
+        // 3) 客户端内存降级（仅在无 http 通道 / settings/get 不可用时）。
         const mod = await loadQrSetModule();
-        // 仅当客户端内存列表非空时才采用；QR 扩展未初始化/无组时 list 为空数组，
-        // 必须继续回退到 /api/settings/get 实时目录，避免空数组短路掩盖磁盘数据。
         if (mod?.QuickReplySet && Array.isArray(mod.QuickReplySet.list) && mod.QuickReplySet.list.length > 0) {
             return { sets: mod.QuickReplySet.list, source: 'client' };
-        }
-        const http = hostFetch(host);
-        if (typeof http === 'function') {
-            try {
-                const headers = { 'Content-Type': 'application/json' };
-                if (typeof host.getRequestHeaders === 'function') Object.assign(headers, host.getRequestHeaders() || {});
-                const resp = await http('/api/settings/get', { method: 'POST', headers, cache: 'no-cache', body: '{}' });
-                if (resp.ok) {
-                    const data = await resp.json().catch(() => null);
-                    if (data && Array.isArray(data.quickReplyPresets)) {
-                        return { sets: data.quickReplyPresets, source: 'settings' };
-                    }
-                }
-            } catch { /* fall through */ }
         }
         return { sets: null, source: 'none' };
     };
@@ -3020,21 +3027,11 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
     };
 
     const readBackQrSet = async (host, name) => {
-        // 写后以服务端实时目录为权威读回源（客户端内存 list 不会因外部 fetch 写文件而刷新）。
-        const http = hostFetch(host);
-        if (typeof http === 'function') {
-            try {
-                const headers = { 'Content-Type': 'application/json' };
-                if (typeof host.getRequestHeaders === 'function') Object.assign(headers, host.getRequestHeaders() || {});
-                const resp = await http('/api/settings/get', { method: 'POST', headers, cache: 'no-cache', body: '{}' });
-                if (resp.ok) {
-                    const data = await resp.json().catch(() => null);
-                    if (data && Array.isArray(data.quickReplyPresets)) {
-                        const loc = locateQrSet(data.quickReplyPresets, name);
-                        if (loc.status === 'found') return loc.set;
-                    }
-                }
-            } catch { /* fall through to injected/client source */ }
+        // 写后优先以服务端实时目录为权威读回源（客户端内存 list 不会因外部 fetch 写文件而刷新）。
+        const presets = await fetchQrPresets(host);
+        if (presets) {
+            const loc = locateQrSet(presets, name);
+            if (loc.status === 'found') return loc.set;
         }
         const src = await resolveQrSets(host);
         if (!src.sets) return null;

@@ -300,3 +300,20 @@ test('fetch 通道（无注入源）：read 走 settings/get，create/delete 走
     assert.equal(del.ok, true);
     assert.equal(host._calls.delete[0], 'ViaFetch');
 });
+
+test('fetch 通道：settings 实时目录优先于客户端内存，create 后同 host 立即 read 可见', async () => {
+    // 回归真机缺陷：QR 扩展客户端 list 是初始化快照，插件经 /save 写盘后不刷新，
+    // 读列表/定位必须以 /api/settings/get 实时目录为准。
+    const host = makeQrHost({ useFetch: true, sets: [sampleSet] });
+    const before = await exec('st_qr_set_read', host, {});
+    assert.equal(before.ok, true);
+    assert.equal(before.source, 'settings');
+    assert.equal(before.count, 1);
+    const created = await exec('st_qr_set_create', host, { name: 'ViaFetch2', entries: [{ message: 'm' }] });
+    assert.equal(created.ok, true, JSON.stringify(created));
+    const afterList = await exec('st_qr_set_read', host, {});
+    assert.ok(afterList.sets.some((s) => s.name === 'ViaFetch2'));
+    const afterOne = await exec('st_qr_set_read', host, { name: 'ViaFetch2' });
+    assert.equal(afterOne.ok, true);
+    assert.equal(afterOne.qrList[0].message, 'm');
+});
