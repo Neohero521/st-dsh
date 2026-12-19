@@ -1124,6 +1124,124 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
         },
     })));
 
+    // v0.39.0 通用文本资产行级编辑（需求④；第一期 asset=prompt 提示词正文，框架预留 regex/角色/世界书）
+    const TEXT_EDIT_SUPPORTED_ASSETS = ['prompt'];
+
+    // 16c-3) 文本资产只读视图（low，带行号 / 分段）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_text_view',
+        description: '按 1-based 行号只读查看酒馆文本资产当前内容（cat -n 风格，保留缩进/tab，支持 view_range 分段与 max_chars 截断）。当前支持 asset=prompt（对话补全提示词管理器条目的正文 content，用 identifier/name/index 定位，character_id 默认 global=100001）。CSS 请用 st_css_view。只读，不修改。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                asset: { type: 'string', enum: TEXT_EDIT_SUPPORTED_ASSETS, description: '文本资产类型，当前仅 prompt' },
+                identifier: { type: 'string', description: 'prompt：条目唯一 identifier（优先）' },
+                name: { type: 'string', description: 'prompt：显示名（重名时请改用 identifier）' },
+                index: { type: 'integer', description: 'prompt：prompts 数组下标（最后手段）' },
+                character_id: { type: 'integer', description: 'prompt_order 的 character_id，默认 global=100001' },
+                view_range: { type: 'array', items: { type: 'number' }, description: '[起始行, 结束行]，1-based 含端点' },
+                max_chars: { type: 'number', description: '最大返回字符数，默认 16000' },
+            },
+            required: ['asset'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const asset = String(args.asset || '');
+            if (!TEXT_EDIT_SUPPORTED_ASSETS.includes(asset)) {
+                return { ok: false, error: 'ST_TEXT_ASSET_UNSUPPORTED', message: `st_text_view 当前仅支持 ${TEXT_EDIT_SUPPORTED_ASSETS.join('/')}；收到「${asset}」。CSS 请用 st_css_view，正则/角色/世界书文本资产将在后续版本接入同一工具。` };
+            }
+            try {
+                const store = readPromptStore(host, args);
+                if (store.error) return store.error;
+                const read = projectPromptRead(store.prompts, store.promptOrder, args, { characterId: store.characterId });
+                if (!read.ok) return read;
+                const content = String(read.prompt?.content ?? '');
+                const r = viewText(content, { viewRange: args.view_range, maxChars: args.max_chars });
+                return {
+                    ok: true, asset, identifier: read.prompt?.identifier, name: read.prompt?.name,
+                    characterId: store.characterId, totalLines: r.totalLines, startLine: r.startLine,
+                    endLine: r.endLine, truncated: r.truncated, text: r.text,
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_TEXT_VIEW_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 16c-4) 文本资产行级编辑（high 审批；str_replace/insert/create + 官方写通道）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_text_edit',
+        description: '对酒馆文本资产做行级/字面量局部编辑（对齐 dsh str_replace_editor，不必整段重写）。当前支持 asset=prompt（对话补全提示词正文 content）。command：str_replace=字面量精确替换（old_str 默认要求唯一，0 处报错、多处需 replace_all=true；new_str 传空串表示删除）；insert=在 0-based 行边界插入（insert_line：0=文件开头，N=第 N 行之后）；create=仅当正文为空时创建（拒绝覆盖已有正文）。定位用 identifier/name/index + character_id；写回走官方提示词更新计划并防抖保存。属于真实修改酒馆配置的高危操作，需要用户审批。CSS 请用 st_css_edit。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                asset: { type: 'string', enum: TEXT_EDIT_SUPPORTED_ASSETS, description: '文本资产类型，当前仅 prompt' },
+                command: { type: 'string', enum: ['str_replace', 'insert', 'create'], description: '编辑命令' },
+                identifier: { type: 'string', description: 'prompt：条目唯一 identifier（优先）' },
+                name: { type: 'string', description: 'prompt：显示名（重名报错）' },
+                index: { type: 'integer', description: 'prompt：prompts 数组下标' },
+                character_id: { type: 'integer', description: 'prompt_order character_id，默认 global=100001' },
+                old_str: { type: 'string', description: 'str_replace：被替换的精确原文（字面量，非正则）' },
+                new_str: { type: 'string', description: 'str_replace 替换文本（空串=删除）；create 时作为初始正文' },
+                text: { type: 'string', description: 'insert 插入的文本（也可用 new_str）' },
+                insert_line: { type: 'number', description: 'insert 的 0-based 边界：0=开头，N=第 N 行之后' },
+                replace_all: { type: 'boolean', description: 'str_replace 命中多处时是否全部替换；默认 false' },
+            },
+            required: ['asset', 'command'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const asset = String(args.asset || '');
+            if (!TEXT_EDIT_SUPPORTED_ASSETS.includes(asset)) {
+                return { ok: false, error: 'ST_TEXT_ASSET_UNSUPPORTED', message: `st_text_edit 当前仅支持 ${TEXT_EDIT_SUPPORTED_ASSETS.join('/')}；收到「${asset}」。CSS 请用 st_css_edit。` };
+            }
+            const command = String(args.command || '');
+            try {
+                const store = readPromptStore(host, args);
+                if (store.error) return store.error;
+                const read = projectPromptRead(store.prompts, store.promptOrder, args, { characterId: store.characterId });
+                if (!read.ok) return read;
+                const current = String(read.prompt?.content ?? '');
+
+                let plan;
+                if (command === 'str_replace') {
+                    plan = applyStrReplace(current, { oldStr: args.old_str, newStr: args.new_str ?? '', replaceAll: args.replace_all === true });
+                } else if (command === 'insert') {
+                    plan = applyInsert(current, { insertLine: args.insert_line, text: args.text ?? args.new_str ?? '' });
+                } else if (command === 'create') {
+                    plan = applyCreate(current, { fileText: args.new_str ?? args.text ?? '' });
+                } else {
+                    return { ok: false, error: 'ST_TEXT_INVALID_COMMAND', message: `command 必须是 str_replace / insert / create，收到：${command}` };
+                }
+                const nextContent = plan.newContent ?? plan.content;
+
+                // 走官方提示词更新计划（仅 content 字段），保证与 st_prompt_update 同一写通道。
+                const upd = buildPromptUpdatePlan(store.prompts, store.promptOrder, { ...args, content: nextContent }, { characterId: store.characterId });
+                if (!upd.ok) return upd;
+                if (upd.prompts) store.oai.prompts = upd.prompts;
+                if (upd.promptOrder) store.oai.prompt_order = upd.promptOrder;
+                persistPromptSettings(host);
+
+                return {
+                    ok: true, asset, command,
+                    identifier: upd.identifier, name: upd.name, characterId: store.characterId,
+                    contentLength: nextContent.length, lines: nextContent.split('\n').length,
+                    replacements: plan.replacements, insertedLines: plan.insertedLines, created: plan.created,
+                    matchStartLine: plan.matchStartLine, matchEndLine: plan.matchEndLine, diff: plan.diff,
+                    saved: true, noop: upd.noop === true, changedCount: upd.changedCount,
+                    message: `提示词「${upd.name || upd.identifier}」正文已${command === 'create' ? '创建' : command === 'insert' ? '插入' : '替换'}并防抖保存。`,
+                };
+            } catch (err) {
+                return { ok: false, error: err.code || 'ST_TEXT_EDIT_ERROR', message: err.message || String(err) };
+            }
+        },
+    })));
+
     // ============ v0.14.0 ①③ 高危动作：消息删除 / 生成控制 ============
 
     // 17) 删除消息（高危，审批）
