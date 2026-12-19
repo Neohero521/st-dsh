@@ -1813,3 +1813,64 @@ export function normalizeSystemMessageArgs(args = {}) {
     }
     return { ok: true, type, text: truncateChars(text, 20000) };
 }
+
+/**
+ * 按 ST 1.19 官方 sendNarratorMessage / sendCommentMessage 的落盘结构构造一条系统消息。
+ *
+ * 关键事实（真机核对 public/scripts/system-messages.js 与 slash-commands.js）：
+ * - narrator 并不是 is_system 消息，而是 `is_system:false` + `extra.type:'narrator'`，
+ *   渲染/上下文都靠 extra.type 识别；
+ * - ST 的 sendSystemMessage(type) 只支持 help/welcome/generic/empty 等在 initSystemMessages
+ *   注册过模板的类型，映射表里没有 narrator/comment；对这两类调用会让
+ *   getSystemMessageByType 返回 undefined，进而 chat.push(undefined) 后 addOneMessage
+ *   抛 “Cannot read properties of undefined (reading 'is_user')”。
+ * 因此 narrator/comment/generic 统一由本函数构造，再由工具层走 push→渲染→saveChat。
+ *
+ * @param {'narrator'|'comment'|'generic'} type
+ * @param {string} text 已归一化的正文
+ * @param {{name?:string, forceAvatar?:string|null, now?:number, sendDate?:string, genId?:number}} [identity]
+ * @returns {object} 可直接 push 进 chat 的消息对象
+ */
+export function buildSystemChatMessage(type, text, identity = {}) {
+    const now = Number.isFinite(identity.now) ? identity.now : Date.now();
+    const sendDate = (typeof identity.sendDate === 'string' && identity.sendDate.trim())
+        ? identity.sendDate
+        : new Date(now).toISOString();
+    const name = (typeof identity.name === 'string' && identity.name.trim())
+        ? identity.name.trim()
+        : 'System';
+    const forceAvatar = (typeof identity.forceAvatar === 'string' && identity.forceAvatar.trim())
+        ? identity.forceAvatar.trim()
+        : null;
+
+    const message = {
+        name,
+        is_user: false,
+        send_date: sendDate,
+        mes: String(text ?? ''),
+        extra: {
+            gen_id: Number.isFinite(identity.genId) ? identity.genId : now,
+            api: 'st-dsh',
+            model: 'st-dsh',
+        },
+    };
+    if (forceAvatar) message.force_avatar = forceAvatar;
+
+    if (type === 'narrator') {
+        // 与官方一致：普通消息身份 + narrator 标记，而非 is_system。
+        message.is_system = false;
+        message.extra.type = 'narrator';
+        message.extra.bias = null;
+        message.extra.isSmallSys = false;
+    } else if (type === 'comment') {
+        message.is_system = true;
+        message.extra.type = 'comment';
+        message.extra.isSmallSys = false;
+    } else {
+        message.is_system = true;
+        message.extra.type = 'generic';
+        message.extra.swipeable = false;
+        message.extra.isSmallSys = false;
+    }
+    return message;
+}

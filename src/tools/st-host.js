@@ -36,7 +36,7 @@ import {
     normalizeSettingsWriteArgs, applySettingsWritePlan, resolveSettingsTarget,
     SETTINGS_WRITE_NAMESPACES, projectSlashCommands,
     projectSwipeList, normalizeSwipeTarget, projectChatFiles,
-    normalizeChatOpenArgs, normalizeChatDeleteArgs, normalizeSystemMessageArgs,
+    normalizeChatOpenArgs, normalizeChatDeleteArgs, normalizeSystemMessageArgs, buildSystemChatMessage,
     isSameChatFile,
 } from '../dsh/st-host-read.js';
 
@@ -1863,7 +1863,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
     // 41) 插入系统旁白/注释消息（高危，审批；写入聊天并持久化）
     unregisters.push(ctx.tools.register(defineTool({
         name: 'st_system_message',
-        description: '在当前聊天末尾插入一条系统消息：type=narrator（默认，旁白/叙事，会作为剧情上下文）、comment（注释）或 generic（通用系统提示）。调用官方 sendSystemMessage 渲染并尝试 saveChat 持久化。注意这会真实进入聊天记录与后续上下文，高危，需要用户审批。',
+        description: '在当前聊天末尾插入一条消息：type=narrator（默认，旁白/叙事，作为剧情上下文）、comment（注释）或 generic（通用系统提示）。按 ST 官方 narrator/comment 消息结构写入，即时渲染并 saveChat 持久化。注意这会真实进入聊天记录与后续上下文，高危，需要用户审批。',
         risk: 'high',
         timeoutMs: 30000,
         parameters: {
@@ -1871,6 +1871,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             properties: {
                 text: { type: 'string', description: '旁白/系统消息正文（必填，最长 20000 字符）' },
                 type: { type: 'string', enum: ['narrator', 'comment', 'generic'], description: '消息类型，默认 narrator' },
+                name: { type: 'string', description: '可选：该消息的显示名；缺省沿用聊天里同类型消息的名字或 ST 默认名。' },
             },
             required: ['text'],
         },
@@ -1879,19 +1880,78 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             if (!host) return hostUnavailable();
             const norm = normalizeSystemMessageArgs(args);
             if (!norm.ok) return norm;
-            if (typeof host.sendSystemMessage !== 'function') {
-                return { ok: false, error: 'ST_SYSTEM_MESSAGE_UNAVAILABLE', message: '宿主未暴露 sendSystemMessage。' };
+            if (!Array.isArray(host.chat)) {
+                return { ok: false, error: 'ST_CHAT_UNAVAILABLE', message: '当前没有打开的聊天，无法插入系统消息。' };
             }
-            const index = Array.isArray(host.chat) ? host.chat.length : null;
+
+            // 显示身份：显式 name -> 聊天元数据 -> 同类型历史消息 -> 官方默认名/头像。
+            const meta = host.chatMetadata || host.chat_metadata || {};
+            const prior = [...host.chat].reverse().find((m) => {
+                if (!m || typeof m !== 'object') return false;
+                const t = m.extra?.type;
+                if (norm.type === 'narrator') return t === 'narrator';
+                if (norm.type === 'comment') return t === 'comment';
+                return m.is_system && t !== 'narrator' && t !== 'comment';
+            });
+            const defaultName = norm.type === 'narrator'
+                ? (meta.narrator_name || meta.narratorName || 'Narrator')
+                : norm.type === 'comment'
+                    ? (meta.comment_name || meta.commentName || 'Comment')
+                    : (meta.systemUserName || meta.system_user_name || 'System');
+            const displayName = (typeof args.name === 'string' && args.name.trim())
+                ? args.name.trim()
+                : (typeof prior?.name === 'string' && prior.name.trim() ? prior.name : defaultName);
+            const forceAvatar = prior?.force_avatar || null;
+
+            const message = buildSystemChatMessage(norm.type, norm.text, { name: displayName, forceAvatar });
+            const index = host.chat.length;
+            let rendered = false;
+            let renderWarning = null;
+            let events = 0;
+            const emit = async (key, idx) => {
+                const evName = host.eventTypes?.[key];
+                if (host.eventSource?.emit && evName) {
+                    try { await host.eventSource.emit(evName, idx); events += 1; } catch { /* 事件钩子失败不影响落盘 */ }
+                }
+            };
+
             try {
-                host.sendSystemMessage(norm.type, norm.text);
+                host.chat.push(message);
+                await emit('MESSAGE_SENT', index);
+                if (typeof host.addOneMessage === 'function') {
+                    try { host.addOneMessage(message); rendered = true; }
+                    catch (e) { renderWarning = String(e?.message || e); }
+                } else if (typeof host.reloadCurrentChat === 'function') {
+                    try { await host.reloadCurrentChat(); rendered = true; }
+                    catch (e) { renderWarning = String(e?.message || e); }
+                }
+                await emit('USER_MESSAGE_RENDERED', index);
+
                 let saved = false;
                 if (typeof host.saveChat === 'function') {
-                    try { await host.saveChat(); saved = true; } catch { saved = false; }
+                    try { await host.saveChat(); saved = true; }
+                    catch (e) {
+                        return {
+                            ok: false,
+                            error: 'ST_SYSTEM_MESSAGE_SAVE_FAILED',
+                            message: `消息已插入但保存失败：${String(e?.message || e)}`,
+                            index, type: norm.type, rendered,
+                        };
+                    }
                 }
-                return { ok: true, index, type: norm.type, length: norm.text.length, saved };
+                return {
+                    ok: true,
+                    index,
+                    type: norm.type,
+                    name: displayName,
+                    length: norm.text.length,
+                    rendered,
+                    events,
+                    saved,
+                    ...(renderWarning ? { renderWarning } : {}),
+                };
             } catch (err) {
-                return { ok: false, error: 'ST_SYSTEM_MESSAGE_ERROR', message: String(err?.message || err) };
+                return { ok: false, error: 'ST_SYSTEM_MESSAGE_ERROR', message: String(err?.message || err), index };
             }
         },
     })));

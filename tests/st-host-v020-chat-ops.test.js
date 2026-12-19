@@ -10,7 +10,7 @@ import { registerStHostTools } from '../src/tools/st-host.js';
 import {
     chatFileStem, isSameChatFile, normalizeChatFileName,
     projectSwipeList, normalizeSwipeTarget, projectChatFiles,
-    normalizeChatOpenArgs, normalizeChatDeleteArgs, normalizeSystemMessageArgs,
+    normalizeChatOpenArgs, normalizeChatDeleteArgs, normalizeSystemMessageArgs, buildSystemChatMessage,
 } from '../src/dsh/st-host-read.js';
 
 // ---------- 纯函数：会话文件名 ----------
@@ -135,24 +135,55 @@ test('normalizeSystemMessageArgs 默认 narrator、拒绝空文本与非法类�
     assert.equal(normalizeSystemMessageArgs({ text: 'x', type: 'user' }).error, 'INVALID_SYSTEM_MESSAGE_TYPE');
 });
 
+test('buildSystemChatMessage narrator 为非 is_system + extra.type，comment/generic 为系统消息', () => {
+    const n = buildSystemChatMessage('narrator', '天黑了', { name: '旁白', now: 1700000000000 });
+    assert.equal(n.is_user, false);
+    assert.equal(n.is_system, false, 'narrator 不能标记 is_system（ST 靠 extra.type 识别）');
+    assert.equal(n.extra.type, 'narrator');
+    assert.equal(n.extra.bias, null);
+    assert.equal(n.name, '旁白');
+    assert.equal(n.mes, '天黑了');
+    assert.equal(n.extra.gen_id, 1700000000000);
+    assert.ok(n.send_date);
+
+    const c = buildSystemChatMessage('comment', '注释', { name: 'Comment' });
+    assert.equal(c.is_system, true);
+    assert.equal(c.extra.type, 'comment');
+
+    const g = buildSystemChatMessage('generic', '通用', {});
+    assert.equal(g.is_system, true);
+    assert.equal(g.extra.type, 'generic');
+    assert.equal(g.extra.swipeable, false);
+
+    const withAvatar = buildSystemChatMessage('narrator', 'x', { forceAvatar: 'sys.png' });
+    assert.equal(withAvatar.force_avatar, 'sys.png');
+    const noAvatar = buildSystemChatMessage('narrator', 'x', {});
+    assert.equal('force_avatar' in noAvatar, false);
+});
+
 // ---------- 工具执行 ----------
 
 function makeHost(overrides = {}) {
-    const calls = { swipeTo: [], deleteMessage: [], sys: [], saveChat: 0, fetch: [] };
+    const calls = { swipeTo: [], deleteMessage: [], sys: [], saveChat: 0, fetch: [], rendered: [], events: [] };
     const host = {
         characters: [{ name: '艾拉', avatar: 'a.png' }],
         characterId: 0,
         groupId: null,
         chatId: 'current-chat',
+        chatMetadata: {},
         chat: swipeChat(),
         getCurrentChatId: async () => 'current-chat',
         getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 't' }),
+        eventTypes: { MESSAGE_SENT: 'message_sent', USER_MESSAGE_RENDERED: 'user_message_rendered' },
+        eventSource: { emit: async (name, idx) => { calls.events.push({ name, idx }); } },
+        addOneMessage: (m) => { calls.rendered.push(m); },
         swipe: {
             to: async (event, direction, opts) => { calls.swipeTo.push({ direction, ...opts }); },
         },
         deleteMessage: async (id, swipeIndex, ask, toolCalls) => {
             calls.deleteMessage.push({ id, swipeIndex, ask, toolCalls });
         },
+        // 注意：ST 1.19 对 narrator/comment 调 sendSystemMessage 会失败；工具不应再走它。
         sendSystemMessage: (type, text) => { calls.sys.push({ type, text }); },
         saveChat: async () => { calls.saveChat += 1; },
         openCharacterChat: async (stem) => { calls.opened = stem; },
@@ -222,19 +253,46 @@ test('st_swipe_delete 多档位调用 deleteMessage，最后一档拒绝', async
     assert.equal(last.error, 'ST_SWIPE_LAST_FORBIDDEN');
 });
 
-test('st_system_message 调用旁白并保存，非法类型不触达宿主', async () => {
+test('st_system_message 按官方 narrator 结构写入/渲染/保存，且不走有缺陷的 sendSystemMessage', async () => {
     const host = makeHost();
+    const before = host.chat.length;
     const reg = setup(host);
     const r = await reg.get('st_system_message').execute({ text: '天黑了' });
     assert.equal(r.ok, true);
     assert.equal(r.type, 'narrator');
-    assert.equal(host._calls.sys.length, 1);
-    assert.equal(host._calls.sys[0].type, 'narrator');
+    assert.equal(r.index, before);
+    assert.equal(r.rendered, true);
+    assert.equal(r.saved, true);
+    assert.equal(host._calls.sys.length, 0, '不得调用 ST 1.19 不支持 narrator 的 sendSystemMessage');
+
+    const msg = host.chat[before];
+    assert.equal(msg.mes, '天黑了');
+    assert.equal(msg.is_system, false, 'narrator 靠 extra.type 识别，不是 is_system');
+    assert.equal(msg.extra.type, 'narrator');
+    assert.equal(host._calls.rendered[0], msg);
+    assert.ok(host._calls.events.some(e => e.name === 'message_sent' && e.idx === before));
+    assert.ok(host._calls.events.some(e => e.name === 'user_message_rendered' && e.idx === before));
     assert.equal(host._calls.saveChat, 1);
+
+    const c = await reg.get('st_system_message').execute({ text: '一句注释', type: 'comment' });
+    assert.equal(c.ok, true);
+    const cmsg = host.chat[host.chat.length - 1];
+    assert.equal(cmsg.extra.type, 'comment');
+    assert.equal(cmsg.is_system, true);
 
     const bad = await reg.get('st_system_message').execute({ text: 'x', type: 'weird' });
     assert.equal(bad.ok, false);
-    assert.equal(host._calls.sys.length, 1);
+    assert.equal(bad.error, 'INVALID_SYSTEM_MESSAGE_TYPE');
+    assert.equal(host._calls.saveChat, 2, '非法类型不得触发保存');
+});
+
+test('st_system_message 无打开聊天时返回 ST_CHAT_UNAVAILABLE 且不渲染', async () => {
+    const host = makeHost({ chat: null });
+    const r = await setup(host).get('st_system_message').execute({ text: '天黑了' });
+    assert.equal(r.ok, false);
+    assert.equal(r.error, 'ST_CHAT_UNAVAILABLE');
+    assert.equal(host._calls.rendered.length, 0);
+    assert.equal(host._calls.saveChat, 0);
 });
 
 test('st_chat_files 请求 /api/characters/chats 并投影 current', async () => {
