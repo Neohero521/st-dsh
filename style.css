@@ -2600,6 +2600,71 @@ select.stdsh-model-input { appearance: auto; }
     overflow-y: auto;
 }
 
+/* v0.39.2 意图先行思考卡（折叠展示【意图分析】【执行计划】） */
+.stdsh-intent-card {
+    margin: 6px 0 10px;
+    border: 1px solid rgba(120, 150, 255, 0.22);
+    border-radius: 12px;
+    background: linear-gradient(180deg, rgba(65, 118, 230, 0.09), rgba(255, 255, 255, 0.02));
+    overflow: hidden;
+}
+.stdsh-intent-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 42px;
+    padding: 9px 13px;
+    border: 0;
+    background: transparent;
+    color: var(--stdsh-text-2);
+    font-size: 12.5px;
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.15s ease;
+}
+.stdsh-intent-head:hover { background: var(--stdsh-primary-soft); }
+.stdsh-intent-head:focus-visible { outline: 2px solid var(--stdsh-primary, #4176e6); outline-offset: -2px; }
+.stdsh-intent-icon { flex: 0 0 auto; font-size: 14px; line-height: 1; }
+.stdsh-intent-title { flex: 0 0 auto; font-weight: 700; color: var(--stdsh-text-1); white-space: nowrap; }
+.stdsh-intent-summary {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--stdsh-text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.stdsh-intent-chevron { flex: 0 0 auto; color: var(--stdsh-text-3); transition: transform 0.18s ease; font-size: 11px; }
+.stdsh-intent-head.is-open .stdsh-intent-chevron { transform: rotate(90deg); }
+.stdsh-intent-body {
+    margin: 0;
+    padding: 10px 13px 12px;
+    border-top: 1px solid var(--stdsh-border);
+    color: var(--stdsh-text-2);
+    font-size: 12.5px;
+    line-height: 1.65;
+    max-height: 320px;
+    overflow-y: auto;
+    word-break: break-word;
+}
+.stdsh-intent-section + .stdsh-intent-section { margin-top: 10px; }
+.stdsh-intent-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--stdsh-primary-hover, #8ab0ff);
+    margin-bottom: 4px;
+}
+.stdsh-intent-md { color: var(--stdsh-text-2); }
+.stdsh-intent-md p:first-child { margin-top: 0; }
+.stdsh-intent-md p:last-child { margin-bottom: 0; }
+.stdsh-intent-md ul, .stdsh-intent-md ol { margin: 4px 0; padding-left: 20px; }
+.stdsh-intent-md li { margin: 2px 0; }
+.stdsh-intent-rest { margin-top: 8px; }
+
 /* 移动竖屏：@弹层贴 composer 上方全宽、触摸目标 ≥44px、输入 16px 防 iOS 缩放 */
 @media (max-width: 600px) and (orientation: portrait) {
     .stdsh-mention-popup {
@@ -2619,6 +2684,10 @@ select.stdsh-model-input { appearance: auto; }
     .stdsh-compaction-title { font-size: 12.5px; }
     .stdsh-compaction-meta { font-size: 10.5px; }
     .stdsh-compaction-body { font-size: 13px; max-height: 40dvh; padding: 10px 12px 12px; }
+    .stdsh-intent-card { border-radius: 10px; }
+    .stdsh-intent-head { min-height: 44px; padding: 10px 12px; font-size: 12.5px; gap: 7px; }
+    .stdsh-intent-summary { font-size: 10.5px; }
+    .stdsh-intent-body { font-size: 13px; max-height: 42dvh; padding: 10px 12px 12px; }
 }
 
 /* 横屏小高度：@弹层限高可滚 */

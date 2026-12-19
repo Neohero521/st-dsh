@@ -9,6 +9,7 @@ import { getSettings, saveSettings } from '../settings.js';
 import { createStLlmAdapter } from '../planner.js';
 import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel, reduceTodos } from './chat-model.js';
 import { renderMarkdown } from './markdown.js';
+import { extractIntentCard, intentCardSummary } from '../dsh/intent-card.js';
 import { createCommandRegistry, matchCommands, matchCommandParams, commandArgHint, parseCommand } from './commands.js';
 import { exportSessionText, safeSessionFileName } from '../dsh/session-export.js';
 import { compactSession } from '../dsh/compact.js';
@@ -88,6 +89,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let modelCurrentNameEl = null;
     let modelUsePresetEl = null;
     let modelStreamEl = null;
+    let modelIntentEl = null;
     let modelComposerBtn = null;
 
     // v0.10.0 @ 引用弹层
@@ -204,6 +206,44 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         return node;
     }
 
+    /** v0.39.2 意图先行思考卡：折叠展示【意图分析】【执行计划】，交互对齐压缩摘要卡。 */
+    function buildIntentCardNode(card) {
+        const wrap = h('div', 'stdsh-intent-card');
+        const head = h('button', 'stdsh-intent-head');
+        head.type = 'button';
+        head.setAttribute('aria-expanded', 'false');
+        const summary = intentCardSummary(card);
+        head.innerHTML =
+            '<span class="stdsh-intent-icon" aria-hidden="true">🧠</span>' +
+            '<span class="stdsh-intent-title">意图与执行计划</span>' +
+            (summary ? `<span class="stdsh-intent-summary">${escapeHtml(summary)}</span>` : '') +
+            '<span class="stdsh-intent-chevron" aria-hidden="true">▸</span>';
+        const body = h('div', 'stdsh-intent-body');
+        body.hidden = true;
+        if (card.intent) {
+            const sec = h('div', 'stdsh-intent-section');
+            sec.innerHTML =
+                '<div class="stdsh-intent-label">意图分析</div>' +
+                `<div class="stdsh-intent-md">${renderMarkdown(card.intent)}</div>`;
+            body.appendChild(sec);
+        }
+        if (card.plan) {
+            const sec = h('div', 'stdsh-intent-section');
+            sec.innerHTML =
+                '<div class="stdsh-intent-label">执行计划</div>' +
+                `<div class="stdsh-intent-md">${renderMarkdown(card.plan)}</div>`;
+            body.appendChild(sec);
+        }
+        head.addEventListener('click', () => {
+            const open = !body.hidden;
+            body.hidden = open;
+            head.setAttribute('aria-expanded', String(!open));
+            head.classList.toggle('is-open', !open);
+        });
+        wrap.append(head, body);
+        return wrap;
+    }
+
     /** 助手正式气泡：安全 Markdown 渲染 + 复制/重新生成/删除操作行（对齐 dsh 助手消息操作）。 */
     function buildAssistantNode(content, seq) {
         const node = h('div', 'stdsh-msg stdsh-msg-assistant');
@@ -211,7 +251,18 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (seq != null) node.dataset.seq = String(seq);
         node.dataset.content = String(content ?? '');
         const bubble = h('div', 'stdsh-bubble stdsh-md-bubble');
-        bubble.innerHTML = renderMarkdown(content);
+        const intentCard = extractIntentCard(content);
+        if (intentCard.found) {
+            // v0.39.2 意图先行：【意图分析/执行计划】折叠为思考卡，其余正文正常渲染。
+            bubble.appendChild(buildIntentCardNode(intentCard));
+            if (intentCard.rest && intentCard.rest.trim()) {
+                const rest = h('div', 'stdsh-intent-rest');
+                rest.innerHTML = renderMarkdown(intentCard.rest);
+                bubble.appendChild(rest);
+            }
+        } else {
+            bubble.innerHTML = renderMarkdown(content);
+        }
         node.appendChild(bubble);
         const actions = h('div', 'stdsh-msg-actions');
         const copyBtn = h('button', 'stdsh-msg-action', MSG_ICONS.copy);
@@ -1164,6 +1215,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         }
         if (modelUsePresetEl) modelUsePresetEl.checked = settings.chatUsePreset !== false;
         if (modelStreamEl) modelStreamEl.checked = settings.chatStream === true;
+        if (modelIntentEl) modelIntentEl.checked = settings.chatIntentFirst !== false;
         modelModalEl.removeAttribute('hidden');
         setTimeout(() => { try { modelMaxTokensEl?.focus?.(); } catch { /* ignore */ } }, 40);
     }
@@ -1242,6 +1294,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             streamDelay: Number(settings.stStreamDelay ?? 12),
             usePreset: settings.chatUsePreset !== false,
             stream: settings.chatStream === true,
+            intentProtocol: settings.chatIntentFirst !== false,
             stContext,
         }));
     }
@@ -1922,6 +1975,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                             <input type="checkbox" id="stdsh-model-stream">
                             <span>流式输出（关闭则一次性返回；预设通道为真请求流，非预设通道仅控制逐字动画）</span>
                         </label>
+                        <label class="stdsh-model-check">
+                            <input type="checkbox" id="stdsh-model-intent">
+                            <span>意图先行（回复前先输出「意图分析 / 执行计划」，并在对话中折叠为思考卡）</span>
+                        </label>
                         <p class="stdsh-hint">预设模式经酒馆助手（JS-Slash-Runner）继承当前启用预设；关闭预设则走 ST 原生 generateRaw。若提示模型退役 / Gone，请在酒馆「API 连接」更换可用模型。</p>
                     </div>
                     <div class="stdsh-model-actions">
@@ -2017,6 +2074,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         modelCurrentNameEl = root.querySelector('#stdsh-model-current-name');
         modelUsePresetEl = root.querySelector('#stdsh-model-usepreset');
         modelStreamEl = root.querySelector('#stdsh-model-stream');
+        modelIntentEl = root.querySelector('#stdsh-model-intent');
         modelComposerBtn = root.querySelector('#stdsh-chat-model');
         todoPanelEl = root.querySelector('#stdsh-todo-panel');
         todoListEl = root.querySelector('#stdsh-todo-list');
@@ -2230,6 +2288,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         modelStreamEl?.addEventListener('change', () => {
             const s = getSettings();
             s.chatStream = modelStreamEl.checked;
+            saveSettings();
+            registerStAdapter();
+        });
+        modelIntentEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.chatIntentFirst = modelIntentEl.checked;
             saveSettings();
             registerStAdapter();
         });
