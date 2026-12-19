@@ -78,6 +78,7 @@ import {
     buildUiActionPlan, applyUiAction,
     applyCustomCssToDocument,
 } from '../dsh/st-ui-dom-read.js';
+import { viewText, applyStrReplace, applyInsert, applyCreate } from '../dsh/text-edit.js';
 import { normalizeApiRequestArgs, projectApiResponse } from '../dsh/st-api-read.js';
 import {
     normalizeAiGenerateArgs, resolveTavernHelper, readCurrentPresetName,
@@ -989,6 +990,136 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 };
             } catch (err) {
                 return { ok: false, error: 'ST_SETTINGS_WRITE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // v0.39.0 自定义 CSS 行级编辑（对齐 dsh str_replace_editor 语义；需求①）
+    const readCurrentCss = (host) => {
+        const power = host?.powerUserSettings || host?.power_user || host?.powerUser || null;
+        if (power && typeof power.custom_css === 'string') return power.custom_css;
+        try {
+            const doc = host?.document || (typeof document !== 'undefined' ? document : null);
+            const ta = doc?.getElementById?.('customCSS');
+            if (ta && typeof ta.value === 'string') return ta.value;
+            const style = doc?.getElementById?.('custom-style');
+            if (style && typeof style.textContent === 'string') return style.textContent;
+        } catch { /* DOM 读取失败则回退空串 */ }
+        return '';
+    };
+    const readCssSource = (host) => {
+        const power = host?.powerUserSettings || host?.power_user || host?.powerUser || null;
+        if (power && typeof power.custom_css === 'string') return 'power_user.custom_css';
+        const doc = host?.document || (typeof document !== 'undefined' ? document : null);
+        if (doc?.getElementById?.('customCSS')) return '#customCSS textarea';
+        if (doc?.getElementById?.('custom-style')) return '#custom-style';
+        return 'empty';
+    };
+
+    // 16c-1) CSS 只读视图（low，带行号 / 分段）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_css_view',
+        description: '读取酒馆界面「用户设置 → 自定义 CSS」(power_user.custom_css，对应 #customCSS 文本框与 #custom-style 实时注入) 的当前内容，按 1-based 行号返回（cat -n 风格，保留缩进/tab），支持 view_range=[start,end] 分段与 max_chars 截断。只读，不修改任何内容。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                view_range: { type: 'array', items: { type: 'number' }, description: '[起始行, 结束行]，1-based 含端点；缺省返回全文（超长截断）' },
+                max_chars: { type: 'number', description: '最大返回字符数，默认 16000' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            try {
+                const css = readCurrentCss(host);
+                const r = viewText(css, { viewRange: args.view_range, maxChars: args.max_chars });
+                return {
+                    ok: true, source: readCssSource(host), totalLines: r.totalLines,
+                    startLine: r.startLine, endLine: r.endLine, truncated: r.truncated, css: r.text,
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_CSS_VIEW_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 16c-2) CSS 行级编辑（high 审批；str_replace/insert/create + 防抖保存 + 实时注入）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_css_edit',
+        description: '行级编辑酒馆「自定义 CSS」(power_user.custom_css)，等价于在酒馆 UI 的 #customCSS 文本框中精确修改并自动防抖保存、实时注入 #custom-style。command：str_replace=字面量精确替换（old_str 默认要求唯一，0 处报错、多处需 replace_all=true；new_str 传空串表示删除）；insert=在 0-based 行边界插入（insert_line：0=文件开头，N=第 N 行之后）；create=仅当当前 CSS 为空时创建（拒绝覆盖已有 CSS）。建议先调用 st_css_view 读取并复制精确 old_str（含缩进与换行）。属于真实修改酒馆外观的高危操作，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                command: { type: 'string', enum: ['str_replace', 'insert', 'create'], description: '编辑命令' },
+                old_str: { type: 'string', description: 'str_replace：被替换的精确原文（字面量匹配，非正则）' },
+                new_str: { type: 'string', description: 'str_replace 替换文本（空串=删除）；create 时作为初始 CSS' },
+                text: { type: 'string', description: 'insert 插入的文本（也可用 new_str）' },
+                insert_line: { type: 'number', description: 'insert 的 0-based 边界：0=文件开头，N=第 N 行之后；超过总行数钳制到末尾' },
+                replace_all: { type: 'boolean', description: 'str_replace 命中多处时是否全部替换；默认 false（要求唯一匹配）' },
+            },
+            required: ['command'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const command = String(args.command || '');
+            const current = readCurrentCss(host);
+            let plan;
+            try {
+                if (command === 'str_replace') {
+                    plan = applyStrReplace(current, { oldStr: args.old_str, newStr: args.new_str ?? '', replaceAll: args.replace_all === true });
+                } else if (command === 'insert') {
+                    plan = applyInsert(current, { insertLine: args.insert_line, text: args.text ?? args.new_str ?? '' });
+                } else if (command === 'create') {
+                    plan = applyCreate(current, { fileText: args.new_str ?? args.text ?? '' });
+                } else {
+                    return { ok: false, error: 'ST_CSS_INVALID_COMMAND', message: `command 必须是 str_replace / insert / create，收到：${command}` };
+                }
+            } catch (err) {
+                return { ok: false, error: err.code || 'ST_CSS_EDIT_ERROR', message: err.message || String(err) };
+            }
+            const nextCss = plan.newContent ?? plan.content;
+            const target = resolveSettingsTarget(host, 'power', null);
+            if (!target) {
+                return { ok: false, error: 'ST_CSS_TARGET_UNAVAILABLE', message: '宿主未暴露 power_user / powerUserSettings，无法写入 custom_css。' };
+            }
+            try {
+                target.custom_css = nextCss;
+                let saved = false;
+                let saveError = null;
+                try {
+                    if (typeof host.saveSettingsDebounced === 'function') {
+                        host.saveSettingsDebounced();
+                        saved = true;
+                    } else {
+                        saveError = 'saveSettingsDebounced 不可用，CSS 仅改在内存，刷新前可能未落盘。';
+                    }
+                } catch (err) {
+                    saveError = String(err?.message || err);
+                }
+                const cssApplied = applyCustomCssLive(host, nextCss);
+                return {
+                    ok: true,
+                    command,
+                    cssLength: nextCss.length,
+                    lines: nextCss.split('\n').length,
+                    replacements: plan.replacements,
+                    insertedLines: plan.insertedLines,
+                    created: plan.created,
+                    matchStartLine: plan.matchStartLine,
+                    matchEndLine: plan.matchEndLine,
+                    diff: plan.diff,
+                    saved,
+                    saveError: saveError || undefined,
+                    cssApplied,
+                    message: `CSS 已${command === 'create' ? '创建' : command === 'insert' ? '插入' : '替换'}${cssApplied.applied ? '并实时注入 #custom-style' : '（实时注入未成功，可在酒馆界面确认）'}。`,
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_CSS_WRITE_ERROR', message: String(err?.message || err) };
             }
         },
     })));

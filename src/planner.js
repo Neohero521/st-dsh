@@ -12,6 +12,7 @@
 import { parseToolCalls, stripToolMarkup, buildToolSystemPrompt } from './tool-protocol.js';
 import { buildStInjection } from './dsh/st-context.js';
 import { resolveTavernHelper, buildChatPresetConfig, describeUpstreamGenError } from './dsh/st-ai-generate-read.js';
+import { buildIntentProtocolSection } from './dsh/intent-protocol.js';
 
 let cachedGenerateRaw;
 
@@ -131,6 +132,7 @@ export function createStPlanner({
     presetName = 'in_use',
     tavernHelper = null,
     generateRaw = null,
+    intentProtocol = true,
 } = {}) {
     return async function plan(messages, tools = [], signal) {
         const responseLength = Math.max(256, Number(maxTokens) || 4096);
@@ -156,7 +158,8 @@ export function createStPlanner({
             }
         }
 
-        const systemPrompt = [toolSystemPrompt, stContextAddition, extraSystemPrompt]
+        const intentSection = buildIntentProtocolSection({ enabled: intentProtocol !== false });
+        const systemPrompt = [intentSection, toolSystemPrompt, stContextAddition, extraSystemPrompt]
             .filter(Boolean)
             .join('\n\n');
 
@@ -270,6 +273,7 @@ export function createStLlmAdapter({
     presetName = 'in_use',
     tavernHelper = null,
     generateRaw = null,
+    intentProtocol = true,
 } = {}) {
     const plan = createStPlanner({
         maxTokens,
@@ -280,6 +284,7 @@ export function createStLlmAdapter({
         presetName,
         tavernHelper,
         generateRaw,
+        intentProtocol,
     });
     const chunkSize = Math.max(1, Number(streamChunkSize) || 3);
     const delay = Math.max(0, Number(streamDelay) || 0);
