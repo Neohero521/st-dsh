@@ -3636,6 +3636,15 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
 
     const tagGroups = (host) => (Array.isArray(host?.groups) ? host.groups : []);
 
+    // 群实体解析优先实时 /api/groups/all：模型经 st_group_config_create 新建群后，
+    // getContext().groups 是页面加载快照、不会自动刷新（与 v0.26 同因），直接查快照会把新群误判 unknown。
+    // Node/受限宿主 fetch 不可用时 fetchGroupCatalog 返回 null，降级 host.groups 注入。
+    const tagResolveGroups = async (host) => {
+        const live = await fetchGroupCatalog(host);
+        if (Array.isArray(live) && live.length) return live;
+        return tagGroups(host);
+    };
+
     const tagLocator = (args) => {
         const id = args.tag_id ?? args.tagId ?? args.id;
         const name = args.tag_name ?? args.tagName ?? args.tag ?? args.name;
@@ -3645,9 +3654,9 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
         };
     };
 
-    const tagResolveEntity = (host, entity) => resolveEntityKey(entity, {
+    const tagResolveEntity = async (host, entity) => resolveEntityKey(entity, {
         characters: groupCharacters(host),
-        groups: tagGroups(host),
+        groups: await tagResolveGroups(host),
     });
 
     const tagBindViaModule = async (host, tag, key) => {
@@ -3703,7 +3712,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             const groups = tagGroups(host);
 
             if (args.entity !== undefined && args.entity !== null && String(args.entity).trim() !== '') {
-                const ent = tagResolveEntity(host, args.entity);
+                const ent = await tagResolveEntity(host, args.entity);
                 if (ent.status === 'unknown') {
                     return { ok: false, error: 'TAG_ENTITY_NOT_FOUND', message: `未找到实体「${ent.label}」（支持角色名/avatar/群 id/群名）。` };
                 }
@@ -3885,7 +3894,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             if (args.entity === undefined || args.entity === null || String(args.entity).trim() === '') {
                 return { ok: false, error: 'TAG_ENTITY_REQUIRED', message: '请提供 entity（角色/群引用）。' };
             }
-            const ent = tagResolveEntity(host, args.entity);
+            const ent = await tagResolveEntity(host, args.entity);
             if (ent.status === 'unknown') {
                 return { ok: false, error: 'TAG_ENTITY_NOT_FOUND', message: `未找到实体「${ent.label}」。` };
             }
@@ -3953,7 +3962,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             if (args.entity === undefined || args.entity === null || String(args.entity).trim() === '') {
                 return { ok: false, error: 'TAG_ENTITY_REQUIRED', message: '请提供 entity（角色/群引用）。' };
             }
-            const ent = tagResolveEntity(host, args.entity);
+            const ent = await tagResolveEntity(host, args.entity);
             if (ent.status === 'unknown') {
                 return { ok: false, error: 'TAG_ENTITY_NOT_FOUND', message: `未找到实体「${ent.label}」。` };
             }

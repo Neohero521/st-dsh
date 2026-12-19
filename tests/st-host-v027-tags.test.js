@@ -427,3 +427,48 @@ test('prune：dry_run 默认零写入；dry_run=false 清理 unused + orphan', a
     assert.equal(host.tagMap['ghost.png'], undefined);
     assert.equal(host._saves, 1);
 });
+
+// ---------- v0.27.1 真机回归：Full 投影驼峰 + 群实时源解析 ----------
+
+test('projectTagFull：补全 filterState/isHiddenOnCharacterCard 驼峰（真机 A1/R2 回归）', () => {
+    const tag = {
+        id: 'tag-full-0001', name: 'X', folder_type: 'OPEN', filter_state: 'SELECTED',
+        sort_order: 7, is_hidden_on_character_card: true, color: '#fff',
+    };
+    const full = projectTagFull(tag, { tagMap: {}, characters: CHARACTERS, groups: GROUPS });
+    assert.equal(full.filterState, 'SELECTED');
+    assert.equal(full.folderType, 'OPEN');
+    assert.equal(full.sortOrder, 7);
+    assert.equal(full.isHiddenOnCharacterCard, true);
+    // snake_case 原始持久化字段仍经 ...tag 保留
+    assert.equal(full.filter_state, 'SELECTED');
+    assert.equal(full.is_hidden_on_character_card, true);
+});
+
+test('bind 群：host.groups 快照缺失时经 /api/groups/all 实时解析新建群（真机 B3 回归）', async () => {
+    const host = makeTagHost({ tags: sampleTags, tagMap: {}, tagModule: {} });
+    host.groups = []; // 页面加载快照未刷新（st_group_config_create 经 HTTP 直写盘）
+    host.getRequestHeaders = () => ({ 'X-CSRF-Token': 't' });
+    host.fetch = async (url, opts) => {
+        assert.equal(url, '/api/groups/all');
+        assert.equal(opts.method, 'POST');
+        return { ok: true, json: async () => [{ id: 'newg123', name: '刚建的群' }] };
+    };
+    const r = await exec('st_tag_bind', host, { entity: 'newg123', tag_id: 'tag-e5f6g7h8' });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.entity.kind, 'group');
+    assert.equal(r.entity.key, 'newg123');
+    assert.deepEqual(host.tagMap['newg123'], ['tag-e5f6g7h8']);
+});
+
+test('read entity 群：快照缺失时经 /api/groups/all 实时解析', async () => {
+    const host = makeTagHost({ tags: sampleTags, tagMap: { newg123: ['tag-e5f6g7h8'] }, tagModule: {} });
+    host.groups = [];
+    host.getRequestHeaders = () => ({});
+    host.fetch = async () => ({ ok: true, json: async () => [{ id: 'newg123', name: '刚建的群' }] });
+    const r = await exec('st_tag_read', host, { entity: 'newg123' });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.entity.kind, 'group');
+    assert.equal(r.entity.key, 'newg123');
+    assert.equal(r.tags[0].id, 'tag-e5f6g7h8');
+});

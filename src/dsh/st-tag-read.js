@@ -508,7 +508,9 @@ export function projectTagFull(tag, { tagMap = null, characters = [], groups = [
     return {
         ...tag,
         folderType: String(tag.folder_type ?? TAG_FOLDER_DEFAULT_TYPE).toUpperCase(),
+        filterState: String(tag.filter_state ?? TAG_FILTER_STATE_DEFAULT).toUpperCase(),
         sortOrder: Number(tag.sort_order ?? 0),
+        isHiddenOnCharacterCard: !!tag.is_hidden_on_character_card,
         usageCount: usage.count,
         entities,
     };
