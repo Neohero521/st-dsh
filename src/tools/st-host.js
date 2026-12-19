@@ -1,5 +1,5 @@
 // src/tools/st-host.js
-// 酒馆宿主动作工具集（v0.26.0 为 62 个工具 = 24 low + 38 high；v0.25.0 为 58 = 23+35；v0.24.0 为 54 = 22+32；v0.23.0 为 52 = 21+31；v0.22.0 为 47 = 20+27；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
+// 酒馆宿主动作工具集（v0.27.0 为 69 个工具 = 25 low + 44 high；v0.26.0 为 62 = 24+38；v0.25.0 为 58 = 23+35；v0.24.0 为 54 = 22+32；v0.23.0 为 52 = 21+31；v0.22.0 为 47 = 20+27；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
 // 让 dsh agent 在审批管线保护下操控 SillyTavern 四大面：
 //   ① 聊天消息：st_chat_list / st_chat_search / st_chat_export / st_message_delete /
 //               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate /
@@ -24,6 +24,9 @@
 //               /api/quick-replies/save|delete 原子写，读走 /api/settings/get 的 quickReplyPresets。
 //   ⑩ 群聊配置（v0.26.0）：st_group_config_read/create/update/delete，经 /api/groups/all 实时读、
 //               /create 建、/edit 先 merge 整覆盖、/delete 删群（连带群聊 jsonl，高危审批）。
+//   ⑪ 标签系统（v0.27.0）：st_tag_read/create/update/delete/bind/unbind/prune，纯客户端
+//               settings.tags + settings.tag_map（无独立 /api/tags），getContext().tags/tagMap live 直改
+//               + saveSettingsDebounced；绑定/解绑优先官方 addTagsToEntity/removeTagFromEntity 模块通道。
 // 风险分级：
 //   只读低危（risk=low，默认自动放行）：所有 *_list/*_read/*_search/status/export/macro/context；
 //   写/执行高危（risk=high，经 approval 弹卡，默认拒绝无 UI 场景）：删除/编辑消息、重命名聊天、
@@ -75,6 +78,11 @@ import {
     normalizeActivationStrategy, normalizeGenerationMode, normalizeAutoModeDelay,
     buildGroupCreate, mergeGroupUpdate, projectGroupSummary, projectGroupFull, locateGroup,
 } from '../dsh/st-group-read.js';
+import {
+    tagNameKey, findTagIndex, resolveEntityKey,
+    buildTagCreate, mergeTagUpdate, planTagDelete, planTagBind, planTagUnbind, planTagPrune,
+    countTagUsage, projectTagSummary, projectTagFull, projectTagMapOverview,
+} from '../dsh/st-tag-read.js';
 
 function hostUnavailable() {
     return { ok: false, error: 'ST_HOST_UNAVAILABLE', message: '当前不在 SillyTavern 宿主内或 getContext 不可用，无法操作酒馆。' };
@@ -3559,6 +3567,470 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 warning: chatCount > 0
                     ? `服务端已尝试删除该群关联的 ${chatCount} 个群聊 jsonl 文件，此操作不可逆。`
                     : '该群无关联群聊文件（chats 为空）。',
+            };
+        },
+    })));
+
+    // ======================================================================
+    // v0.27.0 标签系统（Tags）整组管理
+    // 官方事实：无独立 /api/tags 端点；标签定义 settings.tags + 绑定 settings.tag_map，
+    // getContext() 暴露 live tags/tagMap/uuidv4/saveSettingsDebounced。
+    // 写：create/update/delete/prune 直接改 live 数组/对象后 saveSettingsDebounced；
+    //     bind/unbind 优先官方 addTagsToEntity/removeTagFromEntity 模块通道（自动重绘 UI），
+    //     Node/受限宿主降级为直接改 tagMap。群 key 绑定前需预初始化（官方 getTagKeyForEntity 限制）。
+    // ======================================================================
+
+    let tagModuleCache = null;
+    const loadTagsModule = async (host) => {
+        if (host && host.tagModule) return host.tagModule; // Node 单测注入 mock 模块
+        if (tagModuleCache) return tagModuleCache;
+        // 真机宿主模块 public/scripts/tags.js：用 new URL 构造候选 + 变量 import（与 v0.23 regex
+        // engine / v0.26 group-chats 一致，避免静态 import 白名单测试把宿主路径误判为越界）。
+        // 浏览器中绝对 pathname 候选解析为 <origin>/scripts/tags.js；Node 下不存在则逐个 catch 降级。
+        const candidates = [];
+        try {
+            if (typeof import.meta !== 'undefined' && import.meta.url) {
+                candidates.push(new URL('/scripts/tags.js', import.meta.url).href);
+                candidates.push(new URL('../../../../../tags.js', import.meta.url).href);
+            }
+        } catch { /* import.meta.url 不可用 */ }
+        for (const href of candidates) {
+            try {
+                tagModuleCache = await import(href);
+                return tagModuleCache;
+            } catch { /* 尝试下一候选 */ }
+        }
+        return null;
+    };
+
+    const resolveTagState = async (host) => {
+        if (Array.isArray(host?.tags) && host.tagMap && typeof host.tagMap === 'object') {
+            return { tags: host.tags, tagMap: host.tagMap, source: 'injected' };
+        }
+        const mod = await loadTagsModule(host);
+        if (mod && Array.isArray(mod.tags) && mod.tag_map && typeof mod.tag_map === 'object') {
+            return { tags: mod.tags, tagMap: mod.tag_map, source: 'client' };
+        }
+        return { tags: null, tagMap: null, source: 'none' };
+    };
+
+    const tagSave = (host) => {
+        try {
+            if (typeof host?.saveSettingsDebounced === 'function') {
+                host.saveSettingsDebounced();
+                return true;
+            }
+        } catch { /* 持久化钩子异常不阻断内存写 */ }
+        return false;
+    };
+
+    const tagUuid = (host) => {
+        if (typeof host?.uuidv4 === 'function') {
+            try { return host.uuidv4(); } catch { /* fallthrough */ }
+        }
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+            try { return crypto.randomUUID(); } catch { /* fallthrough */ }
+        }
+        return 'tag-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    };
+
+    const tagGroups = (host) => (Array.isArray(host?.groups) ? host.groups : []);
+
+    const tagLocator = (args) => {
+        const id = args.tag_id ?? args.tagId ?? args.id;
+        const name = args.tag_name ?? args.tagName ?? args.tag ?? args.name;
+        return {
+            id: id === undefined || id === null ? '' : String(id).trim(),
+            name: name === undefined || name === null ? '' : String(name).trim(),
+        };
+    };
+
+    const tagResolveEntity = (host, entity) => resolveEntityKey(entity, {
+        characters: groupCharacters(host),
+        groups: tagGroups(host),
+    });
+
+    const tagBindViaModule = async (host, tag, key) => {
+        const mod = await loadTagsModule(host);
+        if (mod && typeof mod.addTagsToEntity === 'function') {
+            try {
+                const result = mod.addTagsToEntity(tag, key);
+                return { via: 'module', result: !!result };
+            } catch (err) {
+                return { via: 'module-error', error: String(err?.message || err) };
+            }
+        }
+        return { via: 'direct' };
+    };
+
+    const tagUnbindViaModule = async (host, tag, key) => {
+        const mod = await loadTagsModule(host);
+        if (mod && typeof mod.removeTagFromEntity === 'function') {
+            try {
+                const result = mod.removeTagFromEntity(tag, key);
+                return { via: 'module', result: !!result };
+            } catch (err) {
+                return { via: 'module-error', error: String(err?.message || err) };
+            }
+        }
+        return { via: 'direct' };
+    };
+
+    // 63) 标签读取（low）：无参列定义；tag_id/tag_name 读单条+引用；entity 读实体已绑标签；include_map 附全量绑定。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_tag_read',
+        description: '读取 SillyTavern 标签系统（全局 settings.tags 定义 + settings.tag_map 实体绑定，无独立服务端端点）。不带参数列出全部标签（id/名称/颜色/文件夹类型/排序/隐藏/引用数）；带 tag_id 或 tag_name 返回单个标签及其引用实体；带 entity（角色名/avatar/数字 chid，或群 id/群名）返回该实体已绑定的标签；include_map:true 额外返回完整 tag_map 概览。只读，不修改。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                tag_id: { type: 'string', description: '标签 id（uuid）；优先于 tag_name。' },
+                tag_name: { type: 'string', description: '标签名（id 缺省时按名称忽略大小写/重音匹配，重名返回 ambiguous）。' },
+                entity: { type: 'string', description: '实体引用：角色名/avatar 文件名/数字 chid，或群 id/群名。返回该实体绑定的标签。' },
+                include_map: { type: 'boolean', description: '是否附带完整 tag_map 概览（每个实体 key 的标签名），默认 false。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolveTagState(host);
+            if (!state.tags) {
+                return { ok: false, error: 'ST_TAG_UNAVAILABLE', message: '无法访问标签系统：getContext().tags/tagMap 与 /scripts/tags.js 均不可用。' };
+            }
+            const { tags, tagMap } = state;
+            const chars = groupCharacters(host);
+            const groups = tagGroups(host);
+
+            if (args.entity !== undefined && args.entity !== null && String(args.entity).trim() !== '') {
+                const ent = tagResolveEntity(host, args.entity);
+                if (ent.status === 'unknown') {
+                    return { ok: false, error: 'TAG_ENTITY_NOT_FOUND', message: `未找到实体「${ent.label}」（支持角色名/avatar/群 id/群名）。` };
+                }
+                const ids = Array.isArray(tagMap[ent.key]) ? tagMap[ent.key] : [];
+                const tagById = new Map(tags.map((t) => [String(t.id), t]));
+                const resolved = ids.map((id) => {
+                    const t = tagById.get(String(id));
+                    return t ? projectTagSummary(t) : { id: String(id), name: '(已删除标签)', color: '', usageCount: 0 };
+                });
+                return { ok: true, source: state.source, entity: { key: ent.key, kind: ent.kind, label: ent.label }, count: resolved.length, tags: resolved };
+            }
+
+            const loc = tagLocator(args);
+            if (loc.id || loc.name) {
+                const found = findTagIndex(tags, { id: loc.id, name: loc.name });
+                if (found.status === 'not_found') return { ok: false, error: 'TAG_NOT_FOUND', message: '未找到指定标签。' };
+                if (found.status === 'ambiguous') return { ok: false, error: 'TAG_AMBIGUOUS', message: `存在 ${found.matches} 个同名标签，请改用 tag_id。` };
+                return { ok: true, source: state.source, ...projectTagFull(found.tag, { tagMap, characters: chars, groups }) };
+            }
+
+            const list = tags
+                .map((t) => projectTagSummary(t, { usageCount: countTagUsage(tagMap, t.id).count }))
+                .filter(Boolean)
+                .sort((a, b) => (a.sortOrder - b.sortOrder) || String(a.name).localeCompare(String(b.name), 'zh'));
+            const assignedEntityCount = Object.keys(tagMap).filter((k) => Array.isArray(tagMap[k]) && tagMap[k].length > 0).length;
+            const result = { ok: true, source: state.source, count: list.length, assignedEntityCount, tags: list };
+            if (args.include_map === true) {
+                result.tagMap = projectTagMapOverview(tagMap, { tags, characters: chars, groups });
+            }
+            return result;
+        },
+    })));
+
+    // 64) 标签新建（high）。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_tag_create',
+        description: '新建一个 SillyTavern 标签（写入全局 settings.tags，saveSettingsDebounced 持久化）。参数：name（必填，1-64 字符，重名拦截）、color/color2（CSS 颜色，可空）、folder_type（NONE 普通/OPEN 打开文件夹/CLOSED 关闭文件夹，默认 NONE）、filter_state（UNDEFINED/SELECTED/EXCLUDED，默认 UNDEFINED）、sort_order（整数，省略时自动 max+1）、is_hidden_on_character_card（是否在角色卡上隐藏，默认 false）。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: '标签名（1-64 字符，忽略大小写/重音查重）。' },
+                color: { type: 'string', description: '标签背景色（CSS 颜色，如 #4a90e2 / rgba(...)），可空。' },
+                color2: { type: 'string', description: '标签前景色，可空。' },
+                folder_type: { type: 'string', enum: ['NONE', 'OPEN', 'CLOSED'], description: '文件夹类型，默认 NONE。' },
+                filter_state: { type: 'string', enum: ['UNDEFINED', 'SELECTED', 'EXCLUDED'], description: '筛选三态，默认 UNDEFINED。' },
+                sort_order: { type: 'number', description: '排序权重（非负整数）；省略自动取最大+1。' },
+                is_hidden_on_character_card: { type: 'boolean', description: '是否在角色卡上隐藏该标签，默认 false。' },
+            },
+            required: ['name'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolveTagState(host);
+            if (!state.tags) return { ok: false, error: 'ST_TAG_UNAVAILABLE', message: '无法访问标签系统。' };
+            const built = buildTagCreate(args, { existingTags: state.tags, id: tagUuid(host), now: Date.now() });
+            if (!built.ok) return built;
+            state.tags.push(built.tag);
+            tagSave(host);
+            return {
+                ok: true, created: true,
+                tag: projectTagFull(built.tag, { tagMap: state.tagMap, characters: groupCharacters(host), groups: tagGroups(host) }),
+            };
+        },
+    })));
+
+    // 65) 标签更新（high）：仅覆盖显式字段，改名查重，noop 不落盘。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_tag_update',
+        description: '更新已有 SillyTavern 标签定义（settings.tags）。用 tag_id（优先）或 tag_name 定位；仅覆盖显式传入字段：name（改名时查重）、color、color2、folder_type（NONE/OPEN/CLOSED）、filter_state（UNDEFINED/SELECTED/EXCLUDED）、sort_order、is_hidden_on_character_card。id/create_date 不可改；无实际变化返回 noop 不写入。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                tag_id: { type: 'string', description: '目标标签 id（优先于 tag_name）。' },
+                tag_name: { type: 'string', description: '目标标签名（id 缺省时按名称定位）。' },
+                name: { type: 'string', description: '新标签名。' },
+                color: { type: 'string', description: '新背景色。' },
+                color2: { type: 'string', description: '新前景色。' },
+                folder_type: { type: 'string', enum: ['NONE', 'OPEN', 'CLOSED'], description: '文件夹类型。' },
+                filter_state: { type: 'string', enum: ['UNDEFINED', 'SELECTED', 'EXCLUDED'], description: '筛选三态。' },
+                sort_order: { type: 'number', description: '排序权重。' },
+                is_hidden_on_character_card: { type: 'boolean', description: '是否在角色卡隐藏。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolveTagState(host);
+            if (!state.tags) return { ok: false, error: 'ST_TAG_UNAVAILABLE', message: '无法访问标签系统。' };
+            const loc = tagLocator(args);
+            if (!loc.id && !loc.name) return { ok: false, error: 'TAG_LOCATOR_REQUIRED', message: '请提供 tag_id 或 tag_name 定位目标标签。' };
+            const found = findTagIndex(state.tags, { id: loc.id, name: loc.name });
+            if (found.status === 'not_found') return { ok: false, error: 'TAG_NOT_FOUND', message: '未找到目标标签。' };
+            if (found.status === 'ambiguous') return { ok: false, error: 'TAG_AMBIGUOUS', message: `存在 ${found.matches} 个同名标签，请改用 tag_id。` };
+
+            const patch = {};
+            for (const f of ['name', 'color', 'color2', 'folder_type', 'filter_state', 'sort_order', 'is_hidden_on_character_card']) {
+                if (Object.prototype.hasOwnProperty.call(args, f)) patch[f] = args[f];
+            }
+            if (Object.keys(patch).length === 0) {
+                return { ok: false, error: 'TAG_UPDATE_NOOP', message: '未提供任何要更新的字段。' };
+            }
+            const merged = mergeTagUpdate(found.tag, patch, { existingTags: state.tags });
+            if (!merged.ok) return merged;
+            if (merged.noop) return { ok: false, error: 'TAG_UPDATE_NOOP', message: '提供的字段与现值一致，无实际变更，未写入。' };
+
+            state.tags[found.index] = merged.tag;
+            tagSave(host);
+            return {
+                ok: true, updated: true, changes: merged.changes,
+                tag: projectTagFull(merged.tag, { tagMap: state.tagMap, characters: groupCharacters(host), groups: tagGroups(host) }),
+            };
+        },
+    })));
+
+    // 66) 标签删除（high）：遍历 tag_map 移除引用，可选合并到另一标签，再删定义。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_tag_delete',
+        description: '删除一个 SillyTavern 标签（settings.tags），并从所有实体的 tag_map 绑定中移除该标签 id（复刻官方删除语义）。可选 merge_into（目标标签 id 或名称）：移除后把引用合并追加到目标标签（去重）。操作不可逆，高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                tag_id: { type: 'string', description: '目标标签 id（优先于 tag_name）。' },
+                tag_name: { type: 'string', description: '目标标签名。' },
+                merge_into: { type: 'string', description: '可选合并目标标签 id 或名称；提供后被删标签的引用会替换为该标签。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolveTagState(host);
+            if (!state.tags) return { ok: false, error: 'ST_TAG_UNAVAILABLE', message: '无法访问标签系统。' };
+            const loc = tagLocator(args);
+            if (!loc.id && !loc.name) return { ok: false, error: 'TAG_LOCATOR_REQUIRED', message: '请提供 tag_id 或 tag_name 定位目标标签。' };
+
+            const plan = planTagDelete(state.tags, state.tagMap, { id: loc.id, name: loc.name, mergeInto: args.merge_into });
+            if (!plan.ok) return plan;
+
+            for (const a of plan.affected) state.tagMap[a.key] = a.after;
+            const idx = state.tags.findIndex((t) => String(t.id) === plan.target.id);
+            if (idx >= 0) state.tags.splice(idx, 1);
+            tagSave(host);
+
+            return {
+                ok: true, deleted: true, target: plan.target, mergeTarget: plan.mergeTarget,
+                affectedKeys: plan.affectedKeys, removedRefCount: plan.removedRefCount,
+                warning: plan.affectedKeys > 0
+                    ? `已从 ${plan.affectedKeys} 个实体移除该标签引用${plan.mergeTarget ? `，并合并到「${plan.mergeTarget.name}」` : ''}，操作不可逆。`
+                    : '该标签未被任何实体引用，仅删除标签定义。',
+            };
+        },
+    })));
+
+    // 67) 标签绑定（high）：角色/群 -> 标签；优先官方模块通道，群 key 预初始化；可自动建标签。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_tag_bind',
+        description: '把一个 SillyTavern 标签绑定到实体（角色或群）。entity 支持角色名/avatar 文件名/数字 chid，或群 id/群名；tag 用 tag_id 或 tag_name 定位。标签不存在时默认报错，create_if_missing:true 可先自动创建再绑定。优先走官方 addTagsToEntity 通道（自动刷新标签 UI），受限环境降级直接写 tag_map。重复绑定返回 noop。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                entity: { type: 'string', description: '实体引用：角色名/avatar/数字 chid，或群 id/群名。' },
+                tag_id: { type: 'string', description: '标签 id（优先于 tag_name）。' },
+                tag_name: { type: 'string', description: '标签名（id 缺省时按名称定位；create_if_missing 时作为新标签名）。' },
+                create_if_missing: { type: 'boolean', description: '标签不存在时是否自动创建，默认 false。' },
+            },
+            required: ['entity'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolveTagState(host);
+            if (!state.tags) return { ok: false, error: 'ST_TAG_UNAVAILABLE', message: '无法访问标签系统。' };
+            if (args.entity === undefined || args.entity === null || String(args.entity).trim() === '') {
+                return { ok: false, error: 'TAG_ENTITY_REQUIRED', message: '请提供 entity（角色/群引用）。' };
+            }
+            const ent = tagResolveEntity(host, args.entity);
+            if (ent.status === 'unknown') {
+                return { ok: false, error: 'TAG_ENTITY_NOT_FOUND', message: `未找到实体「${ent.label}」。` };
+            }
+
+            const loc = tagLocator(args);
+            let tagObj = loc.id
+                ? state.tags.find((t) => String(t.id) === loc.id)
+                : state.tags.find((t) => tagNameKey(t.name) === tagNameKey(loc.name));
+
+            if (!tagObj) {
+                if (args.create_if_missing === true && (loc.name || loc.id)) {
+                    const newName = loc.name || loc.id;
+                    const built = buildTagCreate({ name: newName }, { existingTags: state.tags, id: tagUuid(host), now: Date.now() });
+                    if (!built.ok) return built;
+                    state.tags.push(built.tag);
+                    tagSave(host);
+                    tagObj = built.tag;
+                } else {
+                    return { ok: false, error: 'TAG_NOT_FOUND', message: `标签「${loc.id || loc.name || ''}」不存在；可传 create_if_missing:true 自动创建。` };
+                }
+            }
+
+            // 官方 getTagKeyForEntity 对未初始化的群 key 返回 undefined，绑定前确保数组存在。
+            if (ent.kind === 'group' && !Array.isArray(state.tagMap[ent.key])) state.tagMap[ent.key] = [];
+
+            const via = await tagBindViaModule(host, tagObj, ent.key);
+            const entityInfo = { key: ent.key, kind: ent.kind, label: ent.label };
+            const tagInfo = { id: tagObj.id, name: tagObj.name };
+
+            if (via.via === 'module') {
+                const tagIds = Array.isArray(state.tagMap[ent.key]) ? state.tagMap[ent.key].slice() : [];
+                return { ok: true, bound: true, via: 'module', alreadyAssigned: via.result === false, entity: entityInfo, tag: tagInfo, tagIds };
+            }
+
+            const plan = planTagBind(state.tagMap, { entityKey: ent.key, tagId: tagObj.id, existingTags: state.tags, createIfMissing: false });
+            if (!plan.ok) return plan;
+            if (plan.noop) {
+                return { ok: true, bound: true, via: 'direct', noop: true, entity: entityInfo, tag: tagInfo, tagIds: plan.after };
+            }
+            state.tagMap[ent.key] = plan.after;
+            tagSave(host);
+            return { ok: true, bound: true, via: 'direct', added: plan.added, initialized: plan.initialized, entity: entityInfo, tag: tagInfo, tagIds: plan.after };
+        },
+    })));
+
+    // 68) 标签解绑（high）：优先官方 removeTagFromEntity，降级直接移除。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_tag_unbind',
+        description: '从实体（角色或群）解绑一个 SillyTavern 标签。entity 支持角色名/avatar/数字 chid 或群 id/群名；tag 用 tag_id 或 tag_name 定位（tag_id 显式时即使标签定义已删除也可按 id 移除残留绑定）。优先走官方 removeTagFromEntity 通道，受限环境降级直接写 tag_map；未绑定返回 noop。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                entity: { type: 'string', description: '实体引用：角色名/avatar/数字 chid，或群 id/群名。' },
+                tag_id: { type: 'string', description: '标签 id（优先于 tag_name；定义缺失时仍可按 id 清理）。' },
+                tag_name: { type: 'string', description: '标签名。' },
+            },
+            required: ['entity'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolveTagState(host);
+            if (!state.tags) return { ok: false, error: 'ST_TAG_UNAVAILABLE', message: '无法访问标签系统。' };
+            if (args.entity === undefined || args.entity === null || String(args.entity).trim() === '') {
+                return { ok: false, error: 'TAG_ENTITY_REQUIRED', message: '请提供 entity（角色/群引用）。' };
+            }
+            const ent = tagResolveEntity(host, args.entity);
+            if (ent.status === 'unknown') {
+                return { ok: false, error: 'TAG_ENTITY_NOT_FOUND', message: `未找到实体「${ent.label}」。` };
+            }
+
+            const loc = tagLocator(args);
+            let tagObj = null;
+            if (loc.id) {
+                tagObj = state.tags.find((t) => String(t.id) === loc.id) || { id: loc.id, name: loc.id };
+            } else if (loc.name) {
+                const found = findTagIndex(state.tags, { name: loc.name });
+                if (found.status === 'not_found') return { ok: false, error: 'TAG_NOT_FOUND', message: `标签「${loc.name}」不存在。` };
+                if (found.status === 'ambiguous') return { ok: false, error: 'TAG_AMBIGUOUS', message: '存在多个同名标签，请改用 tag_id。' };
+                tagObj = found.tag;
+            } else {
+                return { ok: false, error: 'TAG_LOCATOR_REQUIRED', message: '请提供 tag_id 或 tag_name。' };
+            }
+
+            const entityInfo = { key: ent.key, kind: ent.kind, label: ent.label };
+            const tagInfo = { id: tagObj.id, name: tagObj.name };
+            const via = await tagUnbindViaModule(host, tagObj, ent.key);
+
+            if (via.via === 'module') {
+                const tagIds = Array.isArray(state.tagMap[ent.key]) ? state.tagMap[ent.key].slice() : [];
+                return { ok: true, unbound: true, via: 'module', removed: via.result, entity: entityInfo, tag: tagInfo, tagIds };
+            }
+
+            const plan = planTagUnbind(state.tagMap, { entityKey: ent.key, tagId: tagObj.id, existingTags: state.tags });
+            if (!plan.ok) return plan;
+            if (plan.noop) {
+                return { ok: true, unbound: true, via: 'direct', noop: true, removed: false, entity: entityInfo, tag: tagInfo, tagIds: plan.after };
+            }
+            state.tagMap[ent.key] = plan.after;
+            tagSave(host);
+            return { ok: true, unbound: true, via: 'direct', removed: true, entity: entityInfo, tag: tagInfo, tagIds: plan.after };
+        },
+    })));
+
+    // 69) 标签清理 prune（high）：dry_run 默认 true 仅预览；false 才删未引用标签与孤立 tag_map 键。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_tag_prune',
+        description: '清理 SillyTavern 标签系统：删除没有任何实体引用的标签定义，以及 tag_map 中指向已删除角色/群的孤立实体键（复刻官方 Prune 语义）。默认 dry_run:true 只返回将清理项不写入；显式 dry_run:false 才真正删除并保存。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                dry_run: { type: 'boolean', description: 'true（默认）仅预览不写入；false 执行清理。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolveTagState(host);
+            if (!state.tags) return { ok: false, error: 'ST_TAG_UNAVAILABLE', message: '无法访问标签系统。' };
+            const plan = planTagPrune(state.tags, state.tagMap, { characters: groupCharacters(host), groups: tagGroups(host) });
+            if (!plan.ok) return plan;
+
+            if (args.dry_run !== false) {
+                return {
+                    ok: true, dryRun: true,
+                    wouldRemoveTags: plan.unusedTags, wouldRemoveMapKeys: plan.orphanKeys,
+                    unusedCount: plan.unusedCount, orphanCount: plan.orphanCount,
+                    totalTagCount: plan.totalTagCount, totalMapKeyCount: plan.totalMapKeyCount,
+                    note: '预览模式未写入；确认执行请传 dry_run:false（仍需审批）。',
+                };
+            }
+
+            for (const t of plan.unusedTags) {
+                const i = state.tags.findIndex((x) => String(x.id) === t.id);
+                if (i >= 0) state.tags.splice(i, 1);
+            }
+            for (const k of plan.orphanKeys) delete state.tagMap[k];
+            tagSave(host);
+            return {
+                ok: true, pruned: true,
+                removedTags: plan.unusedTags, removedMapKeys: plan.orphanKeys,
+                removedTagCount: plan.unusedCount, removedMapKeyCount: plan.orphanCount,
             };
         },
     })));
