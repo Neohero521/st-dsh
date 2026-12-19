@@ -1,5 +1,5 @@
 // src/tools/st-host.js
-// 酒馆宿主动作工具集（v0.24.0 为 54 个工具 = 22 low + 32 high；v0.23.0 为 52 = 21+31；v0.22.0 为 47 = 20+27；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
+// 酒馆宿主动作工具集（v0.25.0 为 58 个工具 = 23 low + 35 high；v0.24.0 为 54 = 22+32；v0.23.0 为 52 = 21+31；v0.22.0 为 47 = 20+27；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
 // 让 dsh agent 在审批管线保护下操控 SillyTavern 四大面：
 //   ① 聊天消息：st_chat_list / st_chat_search / st_chat_export / st_message_delete /
 //               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate /
@@ -20,6 +20,8 @@
 //               经官方 regex engine 三作用域（全局/角色/预设）持久化。
 //   ⑧ 通用变量（v0.24.0）：st_variable_read/write，local(聊天元数据)/global(扩展设置)
 //               经 getContext().variables 官方适配器 get/set/add/inc/dec/delete。
+//   ⑨ 快速回复 QR（v0.25.0）：st_qr_set_read/create/update/delete，整组经
+//               /api/quick-replies/save|delete 原子写，读走 /api/settings/get 的 quickReplyPresets。
 // 风险分级：
 //   只读低危（risk=low，默认自动放行）：所有 *_list/*_read/*_search/status/export/macro/context；
 //   写/执行高危（risk=high，经 approval 弹卡，默认拒绝无 UI 场景）：删除/编辑消息、重命名聊天、
@@ -62,6 +64,10 @@ import {
     normalizeStep, coerceNumeric, projectVariableList, projectVariableGet,
     resolveVariableStore, resolveVariableApi,
 } from '../dsh/st-variable-read.js';
+import {
+    normalizeQrSetName, buildQrSet, mergeQrEntries,
+    projectQrSetList, projectQrSetFull, projectQrSetSummary, locateQrSet,
+} from '../dsh/st-qr-read.js';
 
 function hostUnavailable() {
     return { ok: false, error: 'ST_HOST_UNAVAILABLE', message: '当前不在 SillyTavern 宿主内或 getContext 不可用，无法操作酒馆。' };
@@ -2937,6 +2943,289 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             } catch (err) {
                 return { ok: false, error: 'ST_VARIABLE_WRITE_ERROR', message: String(err?.message || err) };
             }
+        },
+    })));
+
+    // ======================================================================
+    // v0.25.0 快速回复（Quick Reply）整组管理
+    // 读：host.qrSets 注入 → 客户端 QuickReplySet.list → /api/settings/get 的 quickReplyPresets
+    // 写：host.qrSave/qrDelete 注入 → /api/quick-replies/save|delete（服务端整文件原子写）
+    // ======================================================================
+
+    let qrSetModuleCache = null;
+    const loadQrSetModule = async () => {
+        if (qrSetModuleCache) return qrSetModuleCache;
+        try {
+            if (typeof import.meta === 'undefined' || !import.meta.url) return null;
+            const url = new URL('../../../../quick-reply/src/QuickReplySet.js', import.meta.url);
+            qrSetModuleCache = await import(url.href);
+            return qrSetModuleCache;
+        } catch {
+            return null;
+        }
+    };
+
+    const resolveQrSets = async (host) => {
+        if (Array.isArray(host?.qrSets)) return { sets: host.qrSets, source: 'injected' };
+        if (typeof host?.qrSets === 'function') {
+            try {
+                const s = await host.qrSets();
+                if (Array.isArray(s)) return { sets: s, source: 'injected' };
+            } catch { /* fall through */ }
+        }
+        const mod = await loadQrSetModule();
+        if (mod?.QuickReplySet && Array.isArray(mod.QuickReplySet.list)) {
+            return { sets: mod.QuickReplySet.list, source: 'client' };
+        }
+        const http = hostFetch(host);
+        if (typeof http === 'function') {
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                if (typeof host.getRequestHeaders === 'function') Object.assign(headers, host.getRequestHeaders() || {});
+                const resp = await http('/api/settings/get', { method: 'POST', headers, cache: 'no-cache', body: '{}' });
+                if (resp.ok) {
+                    const data = await resp.json().catch(() => null);
+                    if (data && Array.isArray(data.quickReplyPresets)) {
+                        return { sets: data.quickReplyPresets, source: 'settings' };
+                    }
+                }
+            } catch { /* fall through */ }
+        }
+        return { sets: null, source: 'none' };
+    };
+
+    const qrPost = async (host, path, bodyObj) => {
+        if (path === '/api/quick-replies/save' && typeof host?.qrSave === 'function') {
+            const result = await host.qrSave(bodyObj);
+            return { ok: true, status: 200, injected: true, result };
+        }
+        if (path === '/api/quick-replies/delete' && typeof host?.qrDelete === 'function') {
+            const result = await host.qrDelete(bodyObj.name);
+            return { ok: true, status: 200, injected: true, result };
+        }
+        const http = hostFetch(host);
+        if (typeof http !== 'function') return { ok: false, status: 0, error: 'ST_HTTP_UNAVAILABLE' };
+        const headers = { 'Content-Type': 'application/json' };
+        if (typeof host.getRequestHeaders === 'function') Object.assign(headers, host.getRequestHeaders() || {});
+        let resp;
+        try {
+            resp = await http(path, { method: 'POST', headers, cache: 'no-cache', body: JSON.stringify(bodyObj) });
+        } catch (err) {
+            return { ok: false, status: 0, error: 'ST_QR_REQUEST_ERROR', message: String(err?.message || err) };
+        }
+        const text = await resp.text().catch(() => '');
+        return { ok: resp.ok, status: resp.status, text };
+    };
+
+    const readBackQrSet = async (host, name) => {
+        const src = await resolveQrSets(host);
+        if (!src.sets) return null;
+        const loc = locateQrSet(src.sets, name);
+        return loc.status === 'found' ? loc.set : null;
+    };
+
+    // 55) QR 组读取（low）：无 name 列摘要；有 name 读全文。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_qr_set_read',
+        description: '读取 SillyTavern 快速回复（Quick Reply）整组：不带 name 列出全部 QR 组摘要（组名/条目数/是否直接发送/输入注入/颜色）；带 name 返回该组完整条目（label、title、message、触发时机布尔、上下文菜单 contextList、automationId 等）。只读，不修改。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: 'QR 组名（= quickreplies 目录下的文件名主干）；省略则列出全部组。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const src = await resolveQrSets(host);
+            if (!src.sets) {
+                return { ok: false, error: 'ST_QR_UNAVAILABLE', message: '无法访问 QR 组：无注入数据源、QR 扩展未加载且宿主无可用 fetch。' };
+            }
+            if (args.name === undefined || args.name === null || String(args.name).trim() === '') {
+                return { ok: true, source: src.source, count: src.sets.length, sets: projectQrSetList(src.sets) };
+            }
+            const loc = locateQrSet(src.sets, args.name);
+            if (!loc.ok) return loc;
+            if (loc.status === 'not_found') return { ok: false, error: 'QR_SET_NOT_FOUND', message: `未找到 QR 组「${loc.name}」。` };
+            if (loc.status === 'ambiguous') return { ok: false, error: 'QR_SET_AMBIGUOUS', message: `存在 ${loc.matchCount} 个同名 QR 组，请检查数据源。` };
+            return { ok: true, source: src.source, ...projectQrSetFull(loc.set) };
+        },
+    })));
+
+    // 56) QR 组新建（high）。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_qr_set_create',
+        description: '新建一个 SillyTavern 快速回复组（写入 quickreplies/<组名>.json，version=2）。可同时提供 meta（disableSend/placeBeforeInput/injectInput/color/onlyBorderColor）与 entries（QR 条目数组，每条至少 message；可含 label/title/icon/触发时机/contextList/automationId）。组名已存在时默认拒绝，需 overwrite:true 覆盖。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: '新 QR 组名（1..100 字符，不能含 \\ / : * ? " < > | 或 ..，不能是 Windows 保留名）。' },
+                meta: { type: 'object', description: '组级设置：disableSend/placeBeforeInput/injectInput/onlyBorderColor 布尔，color 字符串（默认 transparent）。' },
+                entries: { type: 'array', description: 'QR 条目数组；每条至少 message，可选 id（正整数，缺省自动分配）、label、title、icon、showLabel、preventAutoExecute、isHidden、executeOnStartup/User/Ai/ChatChange/GroupMemberDraft/NewChat/BeforeGeneration、automationId、contextList[{set,isChained}]。' },
+                overwrite: { type: 'boolean', description: '同名组已存在时是否覆盖，默认 false。' },
+            },
+            required: ['name'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const nameNorm = normalizeQrSetName(args.name);
+            if (!nameNorm.ok) return nameNorm;
+
+            const src = await resolveQrSets(host);
+            const existing = src.sets ? locateQrSet(src.sets, nameNorm.name) : { status: 'not_found', set: null };
+            if (existing.status === 'ambiguous') {
+                return { ok: false, error: 'QR_SET_AMBIGUOUS', message: `存在 ${existing.matchCount} 个同名 QR 组，请先清理数据源。` };
+            }
+            if (existing.status === 'found' && args.overwrite !== true) {
+                return { ok: false, error: 'QR_SET_EXISTS', message: `QR 组「${nameNorm.name}」已存在；如需覆盖请显式 overwrite:true，或改用 st_qr_set_update。` };
+            }
+
+            // overwrite 且未给 entries 时保留旧条目，避免误清空。
+            let entries = Array.isArray(args.entries) ? args.entries : [];
+            if (args.overwrite === true && entries.length === 0 && existing.status === 'found'
+                && Array.isArray(existing.set.qrList) && existing.set.qrList.length > 0) {
+                entries = existing.set.qrList;
+            }
+
+            const built = buildQrSet({
+                name: nameNorm.name,
+                meta: args.meta && typeof args.meta === 'object' ? args.meta : {},
+                entries,
+                existing: existing.status === 'found' ? existing.set : null,
+            });
+            if (!built.ok) return built;
+
+            const saved = await qrPost(host, '/api/quick-replies/save', built.set);
+            if (!saved.ok) {
+                return { ok: false, error: 'ST_QR_SAVE_ERROR', status: saved.status, message: saved.message || `保存失败 HTTP ${saved.status}：${String(saved.text || '').slice(0, 300)}` };
+            }
+            const readback = await readBackQrSet(host, nameNorm.name);
+            return {
+                ok: true, created: true, name: nameNorm.name,
+                entryCount: built.set.qrList.length, idIndex: built.set.idIndex,
+                readback: readback ? projectQrSetSummary(readback) : null,
+            };
+        },
+    })));
+
+    // 57) QR 组更新（high）：meta 部分覆盖 + 条目 replace/upsert/remove。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_qr_set_update',
+        description: '更新已有 SillyTavern 快速回复组：meta 显式字段部分覆盖；entries 配合 entryOp 做条目合并——upsert（默认，按 id 优先、label 兜底匹配，命中更新、未命中追加）、replace（整体替换 qrList）、remove（按 id/label 删除）。不存在时默认报错，createIfMissing:true 可新建。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: '目标 QR 组名。' },
+                meta: { type: 'object', description: '要覆盖的组级字段（仅传入的键生效）。' },
+                entries: { type: 'array', description: '条目数组；upsert/replace 为完整或部分条目，remove 为定位器 [{id} 或 {label}]。' },
+                entryOp: { type: 'string', enum: ['upsert', 'replace', 'remove'], description: '条目操作，默认 upsert。' },
+                createIfMissing: { type: 'boolean', description: '组不存在时是否新建，默认 false。' },
+            },
+            required: ['name'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const nameNorm = normalizeQrSetName(args.name);
+            if (!nameNorm.ok) return nameNorm;
+
+            const src = await resolveQrSets(host);
+            if (!src.sets) return { ok: false, error: 'ST_QR_UNAVAILABLE', message: '无法访问 QR 组数据源。' };
+            const loc = locateQrSet(src.sets, nameNorm.name);
+            if (!loc.ok) return loc;
+            if (loc.status === 'ambiguous') return { ok: false, error: 'QR_SET_AMBIGUOUS', message: `存在 ${loc.matchCount} 个同名 QR 组。` };
+
+            const hasMeta = args.meta && typeof args.meta === 'object' && !Array.isArray(args.meta) && Object.keys(args.meta).length > 0;
+            const hasEntries = Array.isArray(args.entries);
+
+            if (loc.status === 'not_found') {
+                if (args.createIfMissing !== true) {
+                    return { ok: false, error: 'QR_SET_NOT_FOUND', message: `QR 组「${nameNorm.name}」不存在；可传 createIfMissing:true 新建。` };
+                }
+                if (!hasMeta && !hasEntries) return { ok: false, error: 'QR_UPDATE_NOOP', message: '新建时至少提供 meta 或 entries。' };
+                const built = buildQrSet({ name: nameNorm.name, meta: hasMeta ? args.meta : {}, entries: hasEntries ? args.entries : [], existing: null });
+                if (!built.ok) return built;
+                const saved = await qrPost(host, '/api/quick-replies/save', built.set);
+                if (!saved.ok) return { ok: false, error: 'ST_QR_SAVE_ERROR', status: saved.status, message: saved.message || `保存失败 HTTP ${saved.status}` };
+                const readback = await readBackQrSet(host, nameNorm.name);
+                return { ok: true, created: true, name: nameNorm.name, entryCount: built.set.qrList.length, readback: readback ? projectQrSetSummary(readback) : null };
+            }
+
+            if (!hasMeta && !hasEntries) {
+                return { ok: false, error: 'QR_UPDATE_NOOP', message: '未提供 meta 或 entries，无更新内容。' };
+            }
+
+            const existing = loc.set;
+            let mergedEntries = Array.isArray(existing.qrList) ? existing.qrList : [];
+            let changes = { added: 0, updated: 0, removed: 0 };
+            let entryOp = null;
+            if (hasEntries) {
+                entryOp = ['replace', 'upsert', 'remove'].includes(args.entryOp) ? args.entryOp : 'upsert';
+                const merged = mergeQrEntries(existing.qrList || [], args.entries, entryOp);
+                if (!merged.ok) return merged;
+                mergedEntries = merged.qrList;
+                changes = merged.changes;
+            }
+
+            const built = buildQrSet({
+                name: nameNorm.name,
+                meta: hasMeta ? args.meta : {},
+                entries: mergedEntries,
+                existing,
+            });
+            if (!built.ok) return built;
+
+            const saved = await qrPost(host, '/api/quick-replies/save', built.set);
+            if (!saved.ok) {
+                return { ok: false, error: 'ST_QR_SAVE_ERROR', status: saved.status, message: saved.message || `保存失败 HTTP ${saved.status}：${String(saved.text || '').slice(0, 300)}` };
+            }
+            const readback = await readBackQrSet(host, nameNorm.name);
+            return {
+                ok: true, updated: true, name: nameNorm.name,
+                entryOp, changes, entryCount: built.set.qrList.length,
+                readback: readback ? projectQrSetSummary(readback) : null,
+            };
+        },
+    })));
+
+    // 58) QR 组删除（high）。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_qr_set_delete',
+        description: '删除一个 SillyTavern 快速回复组（删除 quickreplies/<组名>.json）。组不存在时默认报错，allowMissing:true 可幂等删除。高危不可逆操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: '要删除的 QR 组名。' },
+                allowMissing: { type: 'boolean', description: '组不存在时是否视为成功（幂等），默认 false。' },
+            },
+            required: ['name'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const nameNorm = normalizeQrSetName(args.name);
+            if (!nameNorm.ok) return nameNorm;
+
+            const src = await resolveQrSets(host);
+            if (src.sets) {
+                const loc = locateQrSet(src.sets, nameNorm.name);
+                if (loc.status === 'ambiguous') return { ok: false, error: 'QR_SET_AMBIGUOUS', message: `存在 ${loc.matchCount} 个同名 QR 组。` };
+                if (loc.status === 'not_found' && args.allowMissing !== true) {
+                    return { ok: false, error: 'QR_SET_NOT_FOUND', message: `QR 组「${nameNorm.name}」不存在；如确认要幂等删除请传 allowMissing:true。` };
+                }
+            }
+
+            const del = await qrPost(host, '/api/quick-replies/delete', { name: nameNorm.name });
+            if (!del.ok) {
+                return { ok: false, error: 'ST_QR_DELETE_ERROR', status: del.status, message: del.message || `删除失败 HTTP ${del.status}：${String(del.text || '').slice(0, 300)}` };
+            }
+            return { ok: true, deleted: true, name: nameNorm.name };
         },
     })));
 
