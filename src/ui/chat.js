@@ -88,6 +88,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let modelMaxTokensEl = null;
     let modelCurrentNameEl = null;
     let modelUsePresetEl = null;
+    let modelTavernHelperEl = null;
     let modelStreamEl = null;
     let modelIntentEl = null;
     let modelComposerBtn = null;
@@ -1214,8 +1215,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             modelCurrentNameEl.textContent = name || '由酒馆「API 连接」当前模型决定';
         }
         if (modelUsePresetEl) modelUsePresetEl.checked = settings.chatUsePreset !== false;
+        if (modelTavernHelperEl) modelTavernHelperEl.checked = settings.chatUseTavernHelper === true;
         if (modelStreamEl) modelStreamEl.checked = settings.chatStream === true;
         if (modelIntentEl) modelIntentEl.checked = settings.chatIntentFirst !== false;
+        updateTavernHelperEnabled();
         modelModalEl.removeAttribute('hidden');
         setTimeout(() => { try { modelMaxTokensEl?.focus?.(); } catch { /* ignore */ } }, 40);
     }
@@ -1273,9 +1276,18 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         setBusy(false);
     }
 
+    /** v0.40.0 酒馆助手增强开关仅在「读取当前预设」开启时可用；关闭预设时连带取消勾选。 */
+    function updateTavernHelperEnabled() {
+        if (!modelTavernHelperEl) return;
+        const presetOn = modelUsePresetEl ? modelUsePresetEl.checked : true;
+        modelTavernHelperEl.disabled = !presetOn;
+        if (!presetOn) modelTavernHelperEl.checked = false;
+    }
+
     /**
-     * v0.38.1 按当前设置注册/重注册 st 适配器：
-     * 预设开关 chatUsePreset（酒馆助手 generate in_use）+ 流式总开关 chatStream。
+     * v0.40.0 按当前设置注册/重注册 st 适配器：
+     * chatUsePreset=ST 原生读取当前预设（generateRaw 继承 oai_settings，无需酒馆助手）；
+     * chatUseTavernHelper=酒馆助手增强通道（可选，需 JS-Slash-Runner）；chatStream=流式总开关。
      * 重注册对已创建 agent 立即生效（AgentLoop 每步按 provider 从 llm.adapters 取适配器）。
      */
     function registerStAdapter() {
@@ -1293,6 +1305,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             maxTokens: Number(settings.maxTokens) || 4096,
             streamDelay: Number(settings.stStreamDelay ?? 12),
             usePreset: settings.chatUsePreset !== false,
+            useTavernHelper: settings.chatUseTavernHelper === true,
             stream: settings.chatStream === true,
             intentProtocol: settings.chatIntentFirst !== false,
             stContext,
@@ -1969,17 +1982,21 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                         </label>
                         <label class="stdsh-model-check">
                             <input type="checkbox" id="stdsh-model-usepreset">
-                            <span>调用当前预设（完整提示词 / 采样 / 破限，走酒馆助手 generate）</span>
+                            <span>读取当前预设（插件原生继承酒馆当前模型 / 采样 / 推理设置，无需酒馆助手）</span>
+                        </label>
+                        <label class="stdsh-model-check">
+                            <input type="checkbox" id="stdsh-model-tavern-helper">
+                            <span>酒馆助手增强通道（可选：需安装 JS-Slash-Runner；开启后走 generate 完整预设 / 真流式，失败可关闭此开关回退原生）</span>
                         </label>
                         <label class="stdsh-model-check">
                             <input type="checkbox" id="stdsh-model-stream">
-                            <span>流式输出（关闭则一次性返回；预设通道为真请求流，非预设通道仅控制逐字动画）</span>
+                            <span>流式输出（关闭则一次性返回；酒馆助手通道为真请求流，ST 原生通道仅控制本地逐字动画）</span>
                         </label>
                         <label class="stdsh-model-check">
                             <input type="checkbox" id="stdsh-model-intent">
                             <span>意图先行（回复前先输出「意图分析 / 执行计划」，并在对话中折叠为思考卡）</span>
                         </label>
-                        <p class="stdsh-hint">预设模式经酒馆助手（JS-Slash-Runner）继承当前启用预设；关闭预设则走 ST 原生 generateRaw。若提示模型退役 / Gone，请在酒馆「API 连接」更换可用模型。</p>
+                        <p class="stdsh-hint">默认使用 ST 原生通道（generateRaw 继承当前 oai_settings 预设，不依赖酒馆助手）；勾选「酒馆助手增强通道」且已装 JS-Slash-Runner 时改用酒馆助手 generate。若提示 reasoning_content / 模型退役 / Gone，请在酒馆「API 连接」更换模型，或关闭增强通道。</p>
                     </div>
                     <div class="stdsh-model-actions">
                         <button type="button" class="stdsh-btn primary" id="stdsh-model-done">完成</button>
@@ -2073,6 +2090,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         modelMaxTokensEl = root.querySelector('#stdsh-model-maxtokens');
         modelCurrentNameEl = root.querySelector('#stdsh-model-current-name');
         modelUsePresetEl = root.querySelector('#stdsh-model-usepreset');
+        modelTavernHelperEl = root.querySelector('#stdsh-model-tavern-helper');
         modelStreamEl = root.querySelector('#stdsh-model-stream');
         modelIntentEl = root.querySelector('#stdsh-model-intent');
         modelComposerBtn = root.querySelector('#stdsh-chat-model');
@@ -2282,6 +2300,13 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         modelUsePresetEl?.addEventListener('change', () => {
             const s = getSettings();
             s.chatUsePreset = modelUsePresetEl.checked;
+            saveSettings();
+            updateTavernHelperEnabled();
+            registerStAdapter();
+        });
+        modelTavernHelperEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.chatUseTavernHelper = modelTavernHelperEl.checked;
             saveSettings();
             registerStAdapter();
         });

@@ -2425,6 +2425,8 @@ select.stdsh-model-input { appearance: auto; }
 .stdsh-model-check { display: flex; align-items: flex-start; gap: 9px; margin-top: 2px; font-size: 12.5px; font-weight: 600; color: var(--stdsh-text-2); cursor: pointer; line-height: 1.55; }
 .stdsh-model-check input[type="checkbox"] { width: 17px; height: 17px; margin-top: 2px; flex: 0 0 auto; accent-color: var(--stdsh-primary); cursor: pointer; }
 .stdsh-model-check span { flex: 1; }
+.stdsh-model-check input[type="checkbox"]:disabled { opacity: 0.4; cursor: not-allowed; }
+.stdsh-model-check:has(input:disabled) { opacity: 0.55; cursor: not-allowed; }
 .stdsh-model-actions { display: flex; justify-content: flex-end; margin-top: 16px; }
 .stdsh-model-actions .stdsh-btn { min-height: 38px; padding: 0 20px; border-radius: 10px; font-size: 13px; }
 

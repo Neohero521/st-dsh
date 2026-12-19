@@ -176,7 +176,7 @@ test('ui.js 面板含对话/AI补全/日志三 tab 并挂载 chat 视图，保�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.39.2'",
+        "VERSION = '0.40.0'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少三 tab/导出标记：${missing.join(', ')}`);
@@ -395,6 +395,7 @@ test('v0.38.1 对话主链路：当前预设 + 流式/非流式开关接线契�
     for (const token of [
         'buildChatPresetConfig', 'describeUpstreamGenError', 'ST_PRESET_GEN_FAILED',
         'yield { delta: content, text: content }', 'usePreset', 'stream === true',
+        'resolveChatChannel', 'st-native-preset', 'useTavernHelper',
     ]) {
         assert.ok(planner.includes(token), `planner.js 缺少 v0.38.1 标记：${token}`);
     }
@@ -403,12 +404,15 @@ test('v0.38.1 对话主链路：当前预设 + 流式/非流式开关接线契�
     for (const token of [
         'stdsh-model-usepreset', 'stdsh-model-stream', 'chatUsePreset', 'chatStream',
         'registerStAdapter', 'modelUsePresetEl', 'modelStreamEl',
+        'stdsh-model-tavern-helper', 'chatUseTavernHelper', 'modelTavernHelperEl',
+        'updateTavernHelperEnabled',
     ]) {
         assert.ok(chat.includes(token), `chat.js 缺少对话预设/流式接线：${token}`);
     }
 
     const settings = fs.readFileSync(path.join(repoRoot, 'src', 'settings.js'), 'utf8');
-    assert.ok(/chatUsePreset:\s*true/.test(settings), 'chatUsePreset 默认开（对话走当前预设）');
+    assert.ok(/chatUsePreset:\s*true/.test(settings), 'chatUsePreset 默认开（ST 原生读取当前预设）');
+    assert.ok(/chatUseTavernHelper:\s*false/.test(settings), 'chatUseTavernHelper 默认关（默认不依赖酒馆助手）');
     assert.ok(/chatStream:\s*false/.test(settings), 'chatStream 默认关（非流式一次性返回）');
 
     const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
@@ -417,6 +421,7 @@ test('v0.38.1 对话主链路：当前预设 + 流式/非流式开关接线契�
     const read = fs.readFileSync(path.join(repoRoot, 'src', 'dsh', 'st-ai-generate-read.js'), 'utf8');
     assert.ok(read.includes('export function buildChatPresetConfig'), '应导出对话预设 config 构造');
     assert.ok(read.includes('export function describeUpstreamGenError'), '应导出上游错误引导');
+    assert.ok(read.includes('export function resolveChatChannel'), '应导出 v0.40.0 通道选择纯函数');
     assert.ok(read.includes('should_stream: stream === true'), '预设 config 应透传 should_stream');
     assert.ok(read.includes("preset_name: presetName || 'in_use'"), '预设名默认 in_use');
 

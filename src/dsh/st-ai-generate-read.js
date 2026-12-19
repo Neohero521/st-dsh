@@ -128,6 +128,12 @@ export function readCurrentPresetName(host, tavernHelper) {
     } catch { /* 酒馆助手未就绪时降级 */ }
     try {
         if (isPlainObject(host)) {
+            // ST 1.19+ 官方预设管理器：getPresetManager().getSelectedPresetName()
+            if (typeof host.getPresetManager === 'function') {
+                const pm = host.getPresetManager();
+                const n = pm && typeof pm.getSelectedPresetName === 'function' ? pm.getSelectedPresetName() : '';
+                if (n) return String(n);
+            }
             if (typeof host.preset_name === 'string' && host.preset_name) return host.preset_name;
             if (typeof host.presetName === 'string' && host.presetName) return host.presetName;
             const oai = host.chatCompletionSettings || host.oai_settings;
@@ -137,6 +143,32 @@ export function readCurrentPresetName(host, tavernHelper) {
         }
     } catch { /* ignore */ }
     return '';
+}
+
+/**
+ * v0.40.0 对话工作台生成通道选择（纯函数，便于单测）。
+ *
+ * 三态：
+ *  - 'tavern-helper'：酒馆助手 JS-Slash-Runner generate 完整预设通道
+ *    （需 usePreset + useTavernHelper + 助手可用）；
+ *  - 'native-preset'：ST 原生 generateRaw 通道。openai 源经 sendOpenAIRequest('quiet')
+ *    继承当前 oai_settings（即酒馆界面当前选中预设的模型 / 采样 / 推理设置），不依赖酒馆助手；
+ *  - 'raw'：ST 原生 generateRaw 纯净通道（usePreset=false，仅插件 systemPrompt + 多轮消息）。
+ *
+ * @param {object} p
+ * @param {boolean} [p.usePreset]       是否读取 / 应用当前预设（chatUsePreset）
+ * @param {boolean} [p.useTavernHelper] 是否显式启用酒馆助手增强通道（chatUseTavernHelper）
+ * @param {boolean} [p.hasHelper]       酒馆助手 generate / generateRaw 是否可用
+ * @returns {'tavern-helper'|'native-preset'|'raw'}
+ */
+export function resolveChatChannel({ usePreset = false, useTavernHelper = false, hasHelper = false } = {}) {
+    if (usePreset === true && useTavernHelper === true && hasHelper === true) {
+        return 'tavern-helper';
+    }
+    if (usePreset === true) {
+        return 'native-preset';
+    }
+    return 'raw';
 }
 
 /**

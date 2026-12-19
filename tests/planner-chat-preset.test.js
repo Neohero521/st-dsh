@@ -92,7 +92,7 @@ test('describeUpstreamGenError：识别模型退役 / Gone / 401 / 网络并给�
 test('createStPlanner usePreset=true：调用注入的 TavernHelper.generate，解析正文与 meta', async () => {
     let captured = null;
     const th = { generate: async (cfg) => { captured = cfg; return '预设回复'; } };
-    const plan = createStPlanner({ usePreset: true, stream: true, maxTokens: 512, tavernHelper: th });
+    const plan = createStPlanner({ usePreset: true, useTavernHelper: true, stream: true, maxTokens: 512, tavernHelper: th });
 
     const res = await plan([{ role: 'user', content: 'hi' }], [{ name: 'echo' }], undefined);
 
@@ -107,7 +107,7 @@ test('createStPlanner usePreset=true：调用注入的 TavernHelper.generate，�
 
 test('createStPlanner usePreset=true：TH 返回对象时取 content', async () => {
     const th = { generate: async () => ({ content: '对象正文' }) };
-    const plan = createStPlanner({ usePreset: true, tavernHelper: th });
+    const plan = createStPlanner({ usePreset: true, useTavernHelper: true, tavernHelper: th });
     const res = await plan([{ role: 'user', content: 'hi' }], []);
     assert.equal(res.content, '对象正文');
 });
@@ -117,6 +117,7 @@ test('createStPlanner usePreset=true 且 TH 抛 410：不静默降级，抛 ST_P
     const th = { generate: async () => { throw new Error('HTTP 410 model_retired'); } };
     const plan = createStPlanner({
         usePreset: true,
+        useTavernHelper: true,
         tavernHelper: th,
         generateRaw: async () => { rawCalled = true; return 'raw'; },
     });
@@ -128,16 +129,31 @@ test('createStPlanner usePreset=true 且 TH 抛 410：不静默降级，抛 ST_P
     assert.equal(rawCalled, false);
 });
 
-test('createStPlanner usePreset=true 但无 TH：降级 generateRaw 并带 PRESET_FALLBACK_RAW warning', async () => {
+test('createStPlanner usePreset=true 默认走 ST 原生预设通道（不依赖酒馆助手），meta=st-native-preset', async () => {
     let captured = null;
-    const raw = async (req) => { captured = req; return '降级回复'; };
-    const plan = createStPlanner({ usePreset: true, generateRaw: raw });
+    let thCalled = false;
+    const th = { generate: async () => { thCalled = true; return 'x'; } };
+    const raw = async (req) => { captured = req; return '原生预设回复'; };
+    const plan = createStPlanner({ usePreset: true, tavernHelper: th, generateRaw: raw });
 
     const res = await plan([{ role: 'user', content: 'hi' }], []);
-    assert.equal(res.content, '降级回复');
-    assert.equal(res.meta.mode, 'preset-fallback');
-    assert.ok(res.meta.warnings.some(w => w.includes('PRESET_FALLBACK_RAW')));
+    assert.equal(res.content, '原生预设回复');
+    assert.equal(res.meta.channel, 'st-native-preset');
+    assert.equal(res.meta.mode, 'native-preset');
+    assert.equal(res.meta.streamed, false);
+    assert.equal(thCalled, false);
     assert.ok(Array.isArray(captured.prompt));
+    assert.equal(res.meta.warnings.length, 0);
+});
+
+test('createStPlanner 显式开启酒馆助手增强但助手缺失：回退 ST 原生预设并带 TAVERN_HELPER_UNAVAILABLE', async () => {
+    const raw = async () => '回退原生';
+    const plan = createStPlanner({ usePreset: true, useTavernHelper: true, generateRaw: raw });
+
+    const res = await plan([{ role: 'user', content: 'hi' }], []);
+    assert.equal(res.content, '回退原生');
+    assert.equal(res.meta.channel, 'st-native-preset');
+    assert.ok(res.meta.warnings.some(w => w.includes('TAVERN_HELPER_UNAVAILABLE')));
 });
 
 test('createStPlanner usePreset=false：走 generateRaw，不调用 TH', async () => {
