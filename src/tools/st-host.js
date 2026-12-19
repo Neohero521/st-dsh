@@ -103,6 +103,12 @@ import {
     normalizePersonaUpdateArgs, buildPersonaUpdatePlan, buildPersonaSnapshot,
     planPersonaBind, planPersonaUnbind, planPersonaDelete,
 } from '../dsh/st-persona-read.js';
+import {
+    findExtension, resolveExtensionType, isThirdPartyName, projectExtensionList, projectExtensionRead,
+    buildEnablePlan, buildDisablePlan, normalizeExtensionInstallArgs, buildInstallRequest,
+    projectInstallResult, buildExtensionActionRequest, assertThirdPartyForMutation,
+    projectUpdateResult, projectDeleteResult,
+} from '../dsh/st-extension-read.js';
 
 function hostUnavailable() {
     return { ok: false, error: 'ST_HOST_UNAVAILABLE', message: '当前不在 SillyTavern 宿主内或 getContext 不可用，无法操作酒馆。' };
@@ -4889,6 +4895,382 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             if (plan.clearChatLock && state.chatMetadata) { delete state.chatMetadata.persona; personaSaveMetadata(host); }
             personaSave(host);
             return { ok: true, deleted: true, id: loc.id, name: plan.name, clearedDefault: plan.clearDefault, clearedChatLock: plan.clearChatLock };
+        },
+    })));
+
+    // ============ v0.32.0 扩展程序管理（3 low + 4 high） ============
+    const extSettings = (host) => host?.extensionSettings || host?.extension_settings || null;
+    const extSave = (host) => { try { host?.saveSettingsDebounced?.(); return true; } catch { return false; } };
+
+    let extensionsModuleCache = null;
+    const loadExtensionsModule = async (host) => {
+        if (host && host.extensionsModule) return host.extensionsModule;
+        if (extensionsModuleCache) return extensionsModuleCache;
+        const candidates = [];
+        try {
+            if (typeof import.meta !== 'undefined' && import.meta.url) {
+                candidates.push(new URL('/scripts/extensions.js', import.meta.url).href);
+                candidates.push(new URL('../../../../../extensions.js', import.meta.url).href);
+            }
+        } catch { /* import.meta.url 不可用 */ }
+        for (const href of candidates) {
+            try { extensionsModuleCache = await import(href); return extensionsModuleCache; } catch { /* 下一候选 */ }
+        }
+        return null;
+    };
+
+    const fetchExtensionsDiscover = async (host) => {
+        if (typeof host?.fetchExtensionsDiscover === 'function') {
+            try { const r = await host.fetchExtensionsDiscover(); return Array.isArray(r) ? r : null; } catch { return null; }
+        }
+        if (typeof host?.getRequestHeaders !== 'function' || typeof fetch !== 'function') return null;
+        try {
+            const resp = await fetch('/api/extensions/discover', { method: 'GET', headers: host.getRequestHeaders() });
+            if (!resp.ok) return null;
+            const data = await resp.json();
+            return Array.isArray(data) ? data : null;
+        } catch { return null; }
+    };
+
+    // 目录优先级：官方 /scripts/extensions.js 模块（extensionNames + manifest）> GET /api/extensions/discover。
+    const resolveExtensionCatalog = async (host) => {
+        const disabled = extSettings(host)?.disabledExtensions || [];
+        const mod = await loadExtensionsModule(host);
+        if (mod && Array.isArray(mod.extensionNames) && mod.extensionNames.length) {
+            const manifests = {};
+            for (const name of mod.extensionNames) {
+                try {
+                    const m = typeof mod.getExtensionManifest === 'function' ? mod.getExtensionManifest(name) : null;
+                    if (m) manifests[name] = m;
+                } catch { /* 单个 manifest 失败不影响列表 */ }
+            }
+            return { source: 'module', names: mod.extensionNames.slice(), manifests, disabled, mod, discover: null };
+        }
+        const discover = await fetchExtensionsDiscover(host);
+        if (discover) {
+            return { source: 'discover', names: discover.map((e) => e.name), manifests: {}, disabled, mod: null, discover };
+        }
+        return { source: 'none', names: [], manifests: {}, disabled, mod: null, discover: null };
+    };
+
+    const extLocate = (catalog, args) => {
+        const q = args.id || args.name || args.extension_name;
+        const loc = findExtension(catalog.names, q);
+        if (loc.status === 'missing_locator') return { error: { ok: false, error: 'EXTENSION_LOCATOR_REQUIRED', message: '请提供 id 或 name 定位扩展（可省略 third-party/ 前缀）。' } };
+        if (loc.status === 'not_found') return { error: { ok: false, error: 'EXTENSION_NOT_FOUND', message: `未找到扩展「${q}」。` } };
+        if (loc.status === 'ambiguous') return { error: { ok: false, error: 'EXTENSION_AMBIGUOUS', message: `存在 ${loc.matches.length} 个匹配扩展，请使用完整名称。`, matches: loc.matches } };
+        return { name: loc.name };
+    };
+
+    const extEntryType = (catalog, name) => {
+        if (catalog.source === 'discover' && Array.isArray(catalog.discover)) {
+            const e = catalog.discover.find((x) => x && x.name === name);
+            if (e && typeof e.type === 'string') return e.type;
+        }
+        return resolveExtensionType(name);
+    };
+
+    const fetchExtensionManifest = async (host, name, catalog) => {
+        if (catalog?.mod && typeof catalog.mod.getExtensionManifest === 'function') {
+            try { const m = catalog.mod.getExtensionManifest(name); if (m) return m; } catch { /* 降级 HTTP */ }
+        }
+        if (typeof fetch !== 'function') return null;
+        try {
+            const resp = await fetch(`/scripts/extensions/${name}/manifest.json`);
+            if (!resp.ok) return null;
+            return await resp.json();
+        } catch { return null; }
+    };
+
+    // 79) 扩展列表（low）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_extension_list',
+        description: '列出 SillyTavern 已安装扩展（内置 system 与第三方 local/global）：名称/类型/启用状态/显示名/版本/作者/描述。只读。include_manifest:true 附带完整 manifest；include_settings:true 附带该扩展设置子对象（apiKey/token 等敏感键脱敏）。可按 type=system/local/global 过滤。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                include_manifest: { type: 'boolean', description: '是否附带完整 manifest 字段（默认 false，仅摘要）。' },
+                include_settings: { type: 'boolean', description: '是否附带扩展设置子对象（敏感键脱敏，默认 false）。' },
+                type: { type: 'string', enum: ['system', 'local', 'global'], description: '仅返回指定安装类型。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const catalog = await resolveExtensionCatalog(host);
+            if (catalog.source === 'none') return { ok: false, error: 'ST_EXTENSION_UNAVAILABLE', message: '无法访问扩展目录（官方 /scripts/extensions.js 模块与 /api/extensions/discover 均不可用）。' };
+            const entries = catalog.source === 'module'
+                ? catalog.names.map((n) => ({ name: n, type: resolveExtensionType(n) }))
+                : catalog.discover;
+            const projected = projectExtensionList(entries, { disabledExtensions: catalog.disabled, manifests: catalog.manifests });
+            if (args.type) projected.extensions = projected.extensions.filter((e) => e.type === args.type);
+            if (args.include_manifest === true || args.include_settings === true) {
+                const es = extSettings(host);
+                const detailed = [];
+                for (const e of projected.extensions) {
+                    let manifest = catalog.manifests[e.name] || null;
+                    if (args.include_manifest === true && !manifest) manifest = await fetchExtensionManifest(host, e.name, catalog);
+                    const read = projectExtensionRead(e.name, { type: e.type, manifest, extensionSettings: es, disabledExtensions: catalog.disabled });
+                    if (args.include_settings !== true) delete read.settings;
+                    detailed.push(read);
+                }
+                projected.extensions = detailed;
+            }
+            projected.source = catalog.source;
+            projected.disabledExtensions = catalog.disabled;
+            return { ok: true, ...projected };
+        },
+    })));
+
+    // 80) 扩展详情（low）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_extension_read',
+        description: '读取单个扩展详情：manifest（显示名/版本/作者/主页/依赖/最低客户端版本）、启用状态、安装类型、脱敏后的扩展设置。用 id 或 name 定位（可省略 third-party/ 前缀）。只读。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '扩展完整名称（优先），如 third-party/st-dsh。' },
+                name: { type: 'string', description: '扩展短名或完整名（定位用）。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const catalog = await resolveExtensionCatalog(host);
+            if (catalog.source === 'none') return { ok: false, error: 'ST_EXTENSION_UNAVAILABLE', message: '无法访问扩展目录。' };
+            const loc = extLocate(catalog, args);
+            if (loc.error) return loc.error;
+            const type = extEntryType(catalog, loc.name);
+            const manifest = catalog.manifests[loc.name] || await fetchExtensionManifest(host, loc.name, catalog);
+            const extension = projectExtensionRead(loc.name, { type, manifest, extensionSettings: extSettings(host), disabledExtensions: catalog.disabled });
+            return { ok: true, extension, source: catalog.source };
+        },
+    })));
+
+    // 81) 服务端磁盘扫描（low）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_extension_discover',
+        description: '直接请求 GET /api/extensions/discover，返回服务端扫描到的扩展目录（system/local/global 与名称），用于诊断磁盘存在但前端未加载的扩展。只读。',
+        risk: 'low',
+        parameters: { type: 'object', properties: {}, required: [] },
+        execute: async () => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const discover = await fetchExtensionsDiscover(host);
+            if (!discover) return { ok: false, error: 'EXTENSION_DISCOVER_UNAVAILABLE', message: '/api/extensions/discover 不可用（需在酒馆宿主内且具备请求头）。' };
+            return { ok: true, extensions: discover, count: discover.length };
+        },
+    })));
+
+    // 82) 启用/禁用扩展（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_extension_set_enabled',
+        description: '启用或禁用已安装扩展（等价扩展管理界面点开关）。优先调用官方 /scripts/extensions.js 的 enableExtension/disableExtension（持久化 disabledExtensions，reload 决定是否立即刷新）；模块不可用时降级直接改写 extension_settings.disabledExtensions 并保存。reload 默认 false（仅持久化，刷新页面后生效，避免 Agent 调用时页面中断）；传 reload:true 会立即 location.reload()。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '扩展完整名称（优先）。' },
+                name: { type: 'string', description: '扩展短名或完整名（定位用）。' },
+                enabled: { type: 'boolean', description: 'true=启用，false=禁用（必传）。' },
+                reload: { type: 'boolean', description: '是否立即刷新页面使生效（默认 false，仅保存待刷新）。' },
+            },
+            required: ['enabled'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            if (args.enabled !== true && args.enabled !== false) {
+                return { ok: false, error: 'EXTENSION_ENABLED_REQUIRED', message: '请显式传 enabled:true（启用）或 enabled:false（禁用）。' };
+            }
+            const catalog = await resolveExtensionCatalog(host);
+            if (catalog.source === 'none') return { ok: false, error: 'ST_EXTENSION_UNAVAILABLE', message: '无法访问扩展目录。' };
+            const loc = extLocate(catalog, args);
+            if (loc.error) return loc.error;
+            const disabled = extSettings(host)?.disabledExtensions || [];
+            const plan = args.enabled === true ? buildEnablePlan(disabled, loc.name) : buildDisablePlan(disabled, loc.name);
+            if (plan.noop) {
+                return { ok: true, changed: false, name: loc.name, enabled: args.enabled, via: 'noop', requiresReload: false, message: args.enabled ? '扩展本就处于启用状态。' : '扩展本就处于禁用状态。' };
+            }
+            const mod = catalog.mod || await loadExtensionsModule(host);
+            let via = 'direct';
+            let moduleError = null;
+            if (mod) {
+                try {
+                    if (args.enabled === true && typeof mod.enableExtension === 'function') {
+                        await mod.enableExtension(loc.name, args.reload === true);
+                        via = 'module';
+                    } else if (args.enabled === false && typeof mod.disableExtension === 'function') {
+                        await mod.disableExtension(loc.name, args.reload === true);
+                        via = 'module';
+                    }
+                } catch (e) { moduleError = String(e?.message || e); via = 'module-error'; }
+            }
+            if (via !== 'module') {
+                const es = extSettings(host);
+                if (!es) return { ok: false, error: 'ST_EXTENSION_UNAVAILABLE', message: 'getContext 未暴露 extensionSettings/extension_settings，且官方扩展模块不可用。' };
+                es.disabledExtensions = plan.nextDisabled;
+                extSave(host);
+            }
+            const reload = args.reload === true;
+            return {
+                ok: true, changed: true, name: loc.name, enabled: args.enabled, via, moduleError,
+                reload, requiresReload: !reload,
+                note: reload
+                    ? '已按官方通道切换并刷新页面。'
+                    : (via === 'module' ? '已持久化启用状态；刷新页面后完全生效（或传 reload:true 立即刷新）。' : '已直接改写 disabledExtensions 并保存；刷新页面后生效。'),
+            };
+        },
+    })));
+
+    // 83) 安装扩展（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_extension_install',
+        description: '从 Git URL 安装第三方扩展（POST /api/extensions/install，服务端 clone 到用户/全局扩展目录）。global:true 安装到全局目录（需管理员）；branch 指定分支。安装后需刷新页面并在扩展管理中启用。高危写操作（会 clone 远程仓库），需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                url: { type: 'string', description: '扩展 Git 仓库 URL（http/https，必传）。' },
+                global: { type: 'boolean', description: '是否安装到全局扩展目录（默认 false=当前用户目录，需管理员才能 true）。' },
+                branch: { type: 'string', description: '可选 Git 分支名（默认仓库默认分支）。' },
+            },
+            required: ['url'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const norm = normalizeExtensionInstallArgs(args);
+            if (!norm.ok) return norm;
+            if (typeof fetch !== 'function' || typeof host?.getRequestHeaders !== 'function') {
+                return { ok: false, error: 'ST_EXTENSION_HTTP_UNAVAILABLE', message: '宿主无 fetch/请求头，无法安装扩展。' };
+            }
+            let status = 0;
+            let raw = '';
+            let data = null;
+            try {
+                const resp = await fetch('/api/extensions/install', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...(host.getRequestHeaders() || {}) },
+                    body: JSON.stringify(buildInstallRequest(norm)),
+                });
+                status = resp.status;
+                raw = await resp.text();
+                if (resp.ok) { try { data = JSON.parse(raw); } catch { data = null; } }
+            } catch (e) {
+                return { ok: false, error: 'EXTENSION_INSTALL_NETWORK_ERROR', message: String(e?.message || e) };
+            }
+            const result = projectInstallResult(status, data, raw);
+            if (result.ok) result.note = '扩展已安装；刷新页面后在扩展管理中启用。';
+            return result;
+        },
+    })));
+
+    // 84) 更新扩展（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_extension_update',
+        description: '更新已安装的第三方扩展（POST /api/extensions/update，git pull）。用 id/name 定位；仅支持 local/global 第三方扩展（内置 system 扩展受保护）。返回是否已是最新与新 commit 短哈希；更新后需刷新页面生效。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '扩展完整名称（优先）。' },
+                name: { type: 'string', description: '扩展短名或完整名（定位用）。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const catalog = await resolveExtensionCatalog(host);
+            if (catalog.source === 'none') return { ok: false, error: 'ST_EXTENSION_UNAVAILABLE', message: '无法访问扩展目录。' };
+            const loc = extLocate(catalog, args);
+            if (loc.error) return loc.error;
+            let type = extEntryType(catalog, loc.name);
+            if (catalog.source === 'module' && isThirdPartyName(loc.name)) {
+                const disc = await fetchExtensionsDiscover(host);
+                if (disc) {
+                    const hit = disc.find((x) => x && x.name === loc.name);
+                    if (hit && typeof hit.type === 'string') type = hit.type;
+                }
+            }
+            const guard = assertThirdPartyForMutation(loc.name, type);
+            if (!guard.ok) return guard;
+            if (typeof fetch !== 'function' || typeof host?.getRequestHeaders !== 'function') {
+                return { ok: false, error: 'ST_EXTENSION_HTTP_UNAVAILABLE', message: '宿主无 fetch/请求头。' };
+            }
+            const req = buildExtensionActionRequest(loc.name, guard.type);
+            let status = 0;
+            let raw = '';
+            let data = null;
+            try {
+                const resp = await fetch('/api/extensions/update', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...(host.getRequestHeaders() || {}) },
+                    body: JSON.stringify(req),
+                });
+                status = resp.status;
+                raw = await resp.text();
+                if (resp.ok) { try { data = JSON.parse(raw); } catch { data = null; } }
+            } catch (e) {
+                return { ok: false, error: 'EXTENSION_UPDATE_NETWORK_ERROR', message: String(e?.message || e) };
+            }
+            return projectUpdateResult(status, data, raw, loc.name);
+        },
+    })));
+
+    // 85) 删除扩展（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_extension_delete',
+        description: '删除已安装的第三方扩展目录（POST /api/extensions/delete，不可逆 rm -rf）。用 id/name 定位；仅支持 local/global 第三方扩展（内置 system 扩展受保护）。删除后需刷新页面。高危不可逆写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '扩展完整名称（优先）。' },
+                name: { type: 'string', description: '扩展短名或完整名（定位用）。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const catalog = await resolveExtensionCatalog(host);
+            if (catalog.source === 'none') return { ok: false, error: 'ST_EXTENSION_UNAVAILABLE', message: '无法访问扩展目录。' };
+            const loc = extLocate(catalog, args);
+            if (loc.error) return loc.error;
+            let type = extEntryType(catalog, loc.name);
+            if (catalog.source === 'module' && isThirdPartyName(loc.name)) {
+                const disc = await fetchExtensionsDiscover(host);
+                if (disc) {
+                    const hit = disc.find((x) => x && x.name === loc.name);
+                    if (hit && typeof hit.type === 'string') type = hit.type;
+                }
+            }
+            const guard = assertThirdPartyForMutation(loc.name, type);
+            if (!guard.ok) return guard;
+            if (typeof fetch !== 'function' || typeof host?.getRequestHeaders !== 'function') {
+                return { ok: false, error: 'ST_EXTENSION_HTTP_UNAVAILABLE', message: '宿主无 fetch/请求头。' };
+            }
+            const req = buildExtensionActionRequest(loc.name, guard.type);
+            let status = 0;
+            let raw = '';
+            try {
+                const resp = await fetch('/api/extensions/delete', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...(host.getRequestHeaders() || {}) },
+                    body: JSON.stringify(req),
+                });
+                status = resp.status;
+                raw = await resp.text();
+            } catch (e) {
+                return { ok: false, error: 'EXTENSION_DELETE_NETWORK_ERROR', message: String(e?.message || e) };
+            }
+            return projectDeleteResult(status, raw, loc.name);
         },
     })));
 
