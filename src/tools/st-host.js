@@ -1,5 +1,5 @@
 // src/tools/st-host.js
-// 酒馆宿主动作工具集（v0.28.0 为 70 个工具 = 25 low + 45 high；v0.27.0 为 69 = 25+44；v0.26.0 为 62 = 24+38；v0.25.0 为 58 = 23+35；v0.24.0 为 54 = 22+32；v0.23.0 为 52 = 21+31；v0.22.0 为 47 = 20+27；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
+// 酒馆宿主动作工具集（v0.29.0 为 73 个工具 = 26 low + 47 high；v0.28.0 为 70 = 25+45；v0.27.0 为 69 = 25+44；v0.26.0 为 62 = 24+38；v0.25.0 为 58 = 23+35；v0.24.0 为 54 = 22+32；v0.23.0 为 52 = 21+31；v0.22.0 为 47 = 20+27；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
 // 让 dsh agent 在审批管线保护下操控 SillyTavern 四大面：
 //   ① 聊天消息：st_chat_list / st_chat_search / st_chat_export / st_message_delete /
 //               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate /
@@ -28,7 +28,10 @@
 //               settings.tags + settings.tag_map（无独立 /api/tags），getContext().tags/tagMap live 直改
 //               + saveSettingsDebounced；绑定/解绑优先官方 addTagsToEntity/removeTagFromEntity 模块通道。
 //   ⑫ 历史会话导入（v0.28.0）：st_chat_import，multipart POST /api/chats/import（jsonl/五种外部 json），
-//               总是新建带时间戳文件不覆盖，dry_run 预览、open 可选切换，高危审批；群聊会话导入留 v0.29。
+//               总是新建带时间戳文件不覆盖，dry_run 预览、open 可选切换，高危审批。
+//   ⑬ 群聊会话文件（v0.29.0）：st_group_chat_list（low，group.chats + 可选 /group/info）、
+//               st_group_chat_import（multipart /api/chats/group/import，可选关联群 chats + open）、
+//               st_group_chat_delete（/group/delete + 可选移除群引用，allow_missing 容错）。
 // 风险分级：
 //   只读低危（risk=low，默认自动放行）：所有 *_list/*_read/*_search/status/export/macro/context；
 //   写/执行高危（risk=high，经 approval 弹卡，默认拒绝无 UI 场景）：删除/编辑消息、重命名聊天、
@@ -88,6 +91,13 @@ import {
 import {
     planChatImport, buildImportFormData, projectImportResult, projectImportHttpError,
 } from '../dsh/st-chat-import-read.js';
+import {
+    GROUP_CHAT_LIST_INFO_LIMIT,
+    planGroupChatImport, buildGroupChatImportFormData, projectGroupChatImportResult,
+    projectGroupChatImportHttpError, projectGroupChatInfo, projectGroupChatList,
+    mergeGroupChatIntoGroup, removeGroupChatFromGroup, planGroupChatDelete,
+    projectGroupChatDeleteHttpError,
+} from '../dsh/st-group-chat-read.js';
 
 function hostUnavailable() {
     return { ok: false, error: 'ST_HOST_UNAVAILABLE', message: '当前不在 SillyTavern 宿主内或 getContext 不可用，无法操作酒馆。' };
@@ -2052,7 +2062,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             const host = resolveHost();
             if (!host) return hostUnavailable();
             if (host.groupId != null && host.groupId !== '') {
-                return { ok: false, error: 'ST_GROUP_CHAT_UNSUPPORTED', message: '当前是群聊；角色会话导入仅支持单聊角色，群聊会话导入将在后续版本接入（/api/chats/group/import）。' };
+                return { ok: false, error: 'ST_GROUP_CHAT_UNSUPPORTED', message: '当前是群聊；角色会话导入仅支持单聊角色。群聊会话请改用 st_group_chat_import（multipart /api/chats/group/import，可关联群并打开）。' };
             }
             // 先做不依赖宿主角色的内容/格式校验：参数错误优先，避免被 avatar 解析遮蔽
             // （真机当前角色快照可能缺 avatar，此时空 content/坏格式应先返回精准错误码）。
@@ -3680,6 +3690,290 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 warning: chatCount > 0
                     ? `服务端已尝试删除该群关联的 ${chatCount} 个群聊 jsonl 文件，此操作不可逆。`
                     : '该群无关联群聊文件（chats 为空）。',
+            };
+        },
+    })));
+
+    // ======================================================================
+    // v0.29.0 群聊会话文件管理（Group Chat Files）
+    // 官方事实：/api/chats/group/import（multipart 字段 avatar，服务端 humanizedDateTime 命名，
+    //   只落盘 groupChats、不关联群）；/group/get|info|delete（body {id}，groupChats/<id>.jsonl）；
+    //   列表无目录端点，权威来源是 group.chats + 逐个 /group/info；openGroupChat 要求已在 group.chats。
+    // ======================================================================
+
+    // 62) 群聊会话列表（low）：定位群 → group.chats 投影，可选 with_info 逐个 /group/info。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_group_chat_list',
+        description: '列出某个群聊（Group Chat）在酒馆磁盘上的历史会话文件：来源是群配置的 chats 数组（服务端无目录列举端点），返回每个会话的 id/fileName/current；with_info:true 时逐个请求 /api/chats/group/info 补消息数、末条预览与文件大小。id/name 定位群，缺省用当前选中群。只读，不切换、不修改。',
+        risk: 'low',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '群 id（优先于 name）；缺省用当前选中群' },
+                name: { type: 'string', description: '群名（id 缺省时按名称精确匹配）' },
+                with_info: { type: 'boolean', description: '是否逐个请求 /group/info 补元信息，默认 false（仅列 id，更快）' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            let key = groupLocatorKey(args);
+            if (!key) key = String(host.groupId ?? host.selectedGroupId ?? host.selected_group ?? '').trim();
+            if (!key) return { ok: false, error: 'GROUP_LOCATOR_REQUIRED', message: '请传 id/name 定位群，或先在酒馆选中一个群。' };
+            const src = await resolveGroupCatalog(host);
+            if (!src.groups) return { ok: false, error: 'ST_GROUP_UNAVAILABLE', message: '无法访问群聊配置数据源（无 /api/groups/all 且无注入群列表）。' };
+            const loc = locateGroup(src.groups, key);
+            if (loc.status === 'not_found') return { ok: false, error: 'GROUP_NOT_FOUND', message: `未找到群「${key}」。` };
+            if (loc.status === 'ambiguous') return { ok: false, error: 'GROUP_AMBIGUOUS', message: `存在 ${loc.matches} 个同名群，请改用 id 定位。` };
+            const target = loc.group;
+
+            let infosById = {};
+            let infoErrors = 0;
+            if (args.with_info === true && Array.isArray(target.chats) && target.chats.length > 0) {
+                const http = hostFetch(host);
+                if (typeof http === 'function') {
+                    const headers = { 'Content-Type': 'application/json' };
+                    if (typeof host.getRequestHeaders === 'function') Object.assign(headers, host.getRequestHeaders() || {});
+                    const ids = target.chats.slice(0, GROUP_CHAT_LIST_INFO_LIMIT);
+                    const results = await Promise.all(ids.map(async (cid) => {
+                        try {
+                            const resp = await http('/api/chats/group/info', {
+                                method: 'POST', headers, cache: 'no-cache', body: JSON.stringify({ id: String(cid) }),
+                            });
+                            if (!resp.ok) { infoErrors += 1; return [String(cid), null]; }
+                            const data = await resp.json().catch(() => null);
+                            return [String(cid), projectGroupChatInfo(data)];
+                        } catch {
+                            infoErrors += 1;
+                            return [String(cid), null];
+                        }
+                    }));
+                    infosById = Object.fromEntries(results);
+                }
+            }
+            const projected = projectGroupChatList(target, infosById);
+            if (!projected.ok) return projected;
+            return { ...projected, source: src.source, infoErrors };
+        },
+    })));
+
+    // 63) 群聊会话导入（high）：multipart /api/chats/group/import，可选关联群 chats + 打开。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_group_chat_import',
+        description: '把一段群聊会话 jsonl 导入酒馆群聊目录（POST /api/chats/group/import，multipart 字段 avatar）。服务端按时间戳生成文件名、只落盘到 groupChats 目录且不自动关联群；传 group_id/group 可在导入后把会话 id 追加进该群 chats 并写回 /api/groups/edit（复刻官方 importGroupChat），open:true 可在关联后打开（openGroupChat 要求会话已在群 chats 中）。dry_run:true 仅校验预览。高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 60000,
+        parameters: {
+            type: 'object',
+            properties: {
+                content: { type: 'string', description: '群聊 jsonl 会话全文（上限约 2MB；群端点原样落盘，不强制首行头）' },
+                file_name: { type: 'string', description: '原始文件名（可选），默认 group-chat.jsonl；服务端实际按时间戳命名' },
+                group_id: { type: 'string', description: '导入后关联的群 id（优先）；不传则只落盘、不加入任何群' },
+                group: { type: 'string', description: '导入后关联的群名或 id（group_id 缺省时使用）' },
+                open: { type: 'boolean', description: '关联成功后是否立即打开该群聊会话，默认 false' },
+                dry_run: { type: 'boolean', description: 'true 时只做校验与计划预览，不发起上传' },
+            },
+            required: ['content'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            // 内容校验前置（不依赖宿主/群解析），参数错误精准返回，避免被后续网络/群解析遮蔽。
+            const plan = planGroupChatImport(args);
+            if (!plan.ok) return plan;
+            if (args.dry_run === true) {
+                return {
+                    ok: true, dryRun: true, fileName: plan.fileName, byteLength: plan.byteLength, lineCount: plan.lineCount,
+                    groupKey: plan.groupKey || null, open: plan.open,
+                    message: `校验通过（${plan.byteLength} 字节 / ${plan.lineCount} 行）；dry_run 未上传。群端点按服务端时间戳命名，${plan.groupKey ? '导入后会关联到指定群' : '未指定群，仅落盘到 groupChats 目录'}。`,
+                };
+            }
+            const http = hostFetch(host);
+            if (typeof http !== 'function' || typeof FormData === 'undefined' || typeof File === 'undefined') {
+                return { ok: false, error: 'ST_HTTP_UNAVAILABLE', message: '当前宿主环境不支持 FormData/File/fetch，无法调用群聊导入接口。' };
+            }
+            let headers = {};
+            try {
+                if (typeof host.getRequestHeaders === 'function') headers = host.getRequestHeaders({ omitContentType: true }) || {};
+            } catch { headers = {}; }
+            let form;
+            try {
+                form = buildGroupChatImportFormData(plan, { FormDataCtor: FormData, FileCtor: File });
+            } catch (err) {
+                return { ok: false, error: 'ST_HTTP_UNAVAILABLE', message: `构造 multipart 表单失败：${String(err?.message || err)}` };
+            }
+            let resp;
+            try {
+                resp = await http('/api/chats/group/import', { method: 'POST', headers, body: form, cache: 'no-cache' });
+            } catch (err) {
+                return { ok: false, error: 'GROUP_CHAT_IMPORT_HTTP_ERROR', message: String(err?.message || err) };
+            }
+            if (!resp || resp.status === 0) return { ok: false, error: 'ST_HTTP_UNAVAILABLE', message: '无法请求 /api/chats/group/import。' };
+            if (!resp.ok) {
+                const text = await resp.text().catch(() => '');
+                return projectGroupChatImportHttpError(resp.status, text);
+            }
+            const data = await resp.json().catch(() => null);
+            const result = projectGroupChatImportResult(data);
+            if (!result.ok) return result;
+
+            // 可选：关联到群（复刻前端 importGroupChat：group.chats.push(chatId) + editGroup 整覆盖）。
+            let groupId = null;
+            let groupName = null;
+            let linked = false;
+            if (plan.groupKey) {
+                const src = await resolveGroupCatalog(host);
+                if (!src.groups) {
+                    result.warning = '会话已导入，但无法访问群目录（/api/groups/all），未关联到群；文件已落盘 groupChats。';
+                } else {
+                    const loc = locateGroup(src.groups, plan.groupKey);
+                    if (loc.status === 'not_found') {
+                        result.warning = `会话已导入，但未找到群「${plan.groupKey}」，未关联；文件已落盘 groupChats，可稍后用 st_group_chat_list 查看或更新群 chats 关联。`;
+                    } else if (loc.status === 'ambiguous') {
+                        result.warning = `会话已导入，但群名「${plan.groupKey}」重名（${loc.matches} 个），未关联；请改用 group_id。`;
+                    } else {
+                        const target = loc.group;
+                        const merged = mergeGroupChatIntoGroup(target, result.chatId);
+                        groupId = String(target.id);
+                        groupName = String(target.name ?? '');
+                        if (merged.added) {
+                            const saved = await groupPost(host, '/api/groups/edit', { ...target, chats: merged.chats });
+                            if (saved.ok) {
+                                linked = true;
+                            } else {
+                                result.warning = `会话已导入，但写回群 chats 失败（HTTP ${saved.status}）：${String(saved.message || saved.text || '').slice(0, 200)}；可手动在群聊列表关联。`;
+                            }
+                        } else {
+                            linked = true; // 会话 id 已在群 chats 中
+                        }
+                    }
+                }
+            }
+            result.linked = linked;
+            result.groupId = groupId;
+            result.groupName = groupName;
+
+            // 可选：打开（openGroupChat 要求 chatId 已在 group.chats，否则官方直接 return）。
+            if (plan.open) {
+                if (!linked || !groupId) {
+                    result.warning = `${result.warning ? `${result.warning} ` : ''}open:true 需要先成功关联到群（openGroupChat 要求会话在 group.chats 中），本次未自动打开。`;
+                } else {
+                    let opened = false;
+                    if (typeof host.openGroupChat === 'function') {
+                        try {
+                            await host.openGroupChat(groupId, result.chatId);
+                            opened = true;
+                        } catch (err) {
+                            result.warning = `自动打开失败：${String(err?.message || err)}`;
+                        }
+                    } else {
+                        const mod = await loadGroupChatModule();
+                        if (mod && typeof mod.openGroupChat === 'function') {
+                            try {
+                                await mod.openGroupChat(groupId, result.chatId);
+                                opened = true;
+                            } catch (err) {
+                                result.warning = `自动打开失败：${String(err?.message || err)}`;
+                            }
+                        } else {
+                            result.warning = '会话已导入并关联，但宿主未暴露 openGroupChat，未自动打开。';
+                        }
+                    }
+                    if (opened) result.opened = result.chatId;
+                }
+            }
+            return result;
+        },
+    })));
+
+    // 64) 群聊会话删除（high）：POST /api/chats/group/delete，可选从群 chats 移除引用。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_group_chat_delete',
+        description: '删除一个群聊会话文件（POST /api/chats/group/delete，body {id}，删 groupChats/<id>.jsonl）。传 group_id/group 时同时从该群 chats 数组移除引用并写回 /api/groups/edit；allow_missing:true 时文件不存在（HTTP 400）视为幂等成功。若删除的是群当前打开会话，不自动切换视图（仅警告）。高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '群聊会话 id 或文件名（可带 .jsonl）' },
+                group_id: { type: 'string', description: '所属群 id（可选）；传则同时从群 chats 移除' },
+                group: { type: 'string', description: '所属群名或 id（group_id 缺省时使用）' },
+                allow_missing: { type: 'boolean', description: '文件不存在时是否视为成功（幂等），默认 false' },
+            },
+            required: ['id'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const norm = planGroupChatDelete(args);
+            if (!norm.ok) return norm;
+
+            // 显式传 group 却定位失败 → 报错，避免文件已删但群引用残留（不传 group 则只删文件）。
+            let target = null;
+            let groupId = null;
+            let groupName = null;
+            const groupKey = args.group_id ?? args.group ?? '';
+            if (groupKey !== '' && groupKey != null) {
+                const src = await resolveGroupCatalog(host);
+                if (!src.groups) return { ok: false, error: 'ST_GROUP_UNAVAILABLE', message: '无法访问群聊配置数据源，无法移除群引用。' };
+                const loc = locateGroup(src.groups, String(groupKey));
+                if (loc.status === 'not_found') return { ok: false, error: 'GROUP_NOT_FOUND', message: `未找到群「${groupKey}」；如仅删除文件可不传 group。` };
+                if (loc.status === 'ambiguous') return { ok: false, error: 'GROUP_AMBIGUOUS', message: `存在 ${loc.matches} 个同名群，请改用 group_id。` };
+                target = loc.group;
+                groupId = String(target.id);
+                groupName = String(target.name ?? '');
+            }
+
+            const http = hostFetch(host);
+            if (typeof http !== 'function') return { ok: false, error: 'ST_HTTP_UNAVAILABLE', message: '当前宿主不支持 fetch，无法调用群聊删除接口。' };
+            const headers = { 'Content-Type': 'application/json' };
+            if (typeof host.getRequestHeaders === 'function') Object.assign(headers, host.getRequestHeaders() || {});
+            let resp;
+            try {
+                resp = await http('/api/chats/group/delete', {
+                    method: 'POST', headers, cache: 'no-cache', body: JSON.stringify({ id: norm.id }),
+                });
+            } catch (err) {
+                return { ok: false, error: 'GROUP_CHAT_DELETE_HTTP_ERROR', message: String(err?.message || err) };
+            }
+            if (!resp || resp.status === 0) return { ok: false, error: 'ST_HTTP_UNAVAILABLE', message: '无法请求 /api/chats/group/delete。' };
+
+            let deleted = false;
+            let missing = false;
+            if (resp.ok) {
+                deleted = true; // 服务端成功恒为 {ok:true}；失败走 400/500
+            } else {
+                const text = await resp.text().catch(() => '');
+                const projected = projectGroupChatDeleteHttpError(resp.status, text, { allowMissing: norm.allowMissing, id: norm.id });
+                if (!projected.ok) return projected;
+                missing = true; // allowMissing 幂等
+            }
+
+            let removedFromGroup = false;
+            let editWarning = null;
+            if (target) {
+                const removed = removeGroupChatFromGroup(target, norm.id);
+                if (removed.removed) {
+                    const saved = await groupPost(host, '/api/groups/edit', { ...target, chats: removed.chats });
+                    if (saved.ok) {
+                        removedFromGroup = true;
+                    } else {
+                        editWarning = `文件已删除，但写回群 chats 失败（HTTP ${saved.status}）：${String(saved.message || saved.text || '').slice(0, 200)}；可手动从群聊列表移除该会话。`;
+                    }
+                }
+            }
+
+            const warnings = [];
+            if (editWarning) warnings.push(editWarning);
+            if (target && String(target.chat_id ?? '') === norm.id) {
+                warnings.push('该会话是群当前打开的聊天；已删除文件并移除引用，界面可能需手动切换到其他会话（本工具不自动切换视图）。');
+            }
+            return {
+                ok: true, deleted: deleted || missing, missing, id: norm.id, fileName: norm.fileName,
+                removedFromGroup, groupId, groupName,
+                warning: warnings.length ? warnings.join(' ') : undefined,
             };
         },
     })));
