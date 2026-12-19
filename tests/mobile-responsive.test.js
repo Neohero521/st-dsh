@@ -176,7 +176,7 @@ test('ui.js 面板含对话/AI补全/日志三 tab 并挂载 chat 视图，保�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.39.0'",
+        "VERSION = '0.39.1'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少三 tab/导出标记：${missing.join(', ')}`);

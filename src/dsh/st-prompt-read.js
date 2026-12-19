@@ -192,14 +192,19 @@ export function findPromptIndex(prompts, locator) {
         return { ok: true, index: matches[0], prompt: prompts[matches[0]] };
     }
 
-    if (index !== null) {
-        if (index >= prompts.length) {
-            return fail('PROMPT_INDEX_OUT_OF_RANGE', `index ${index} 越界（共 ${prompts.length} 条）。`);
+    // 注意：index 缺省为 undefined，不能用 `index !== null`——undefined !== null 为 true 会误入本分支，
+    // 随后 prompts[undefined] 得到 undefined，projectPromptRead 访问 found.prompt.identifier 即抛 TypeError。
+    if (index !== undefined && index !== null) {
+        const idx = Number(index);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= prompts.length) {
+            return fail('PROMPT_INDEX_OUT_OF_RANGE', `index ${index} 非法或越界（共 ${prompts.length} 条，需为 0..${Math.max(prompts.length - 1, 0)} 的整数）。`);
         }
-        return { ok: true, index, prompt: prompts[index] };
+        return { ok: true, index: idx, prompt: prompts[idx] };
     }
 
-    return fail('INVALID_ARGS', '必须提供 identifier / name / index 之一来定位提示词条目。');
+    return fail('INVALID_ARGS', '必须提供 identifier / name / index 之一来定位提示词条目。', {
+        candidates: prompts.map((p) => p?.identifier).filter(Boolean).slice(0, 60),
+    });
 }
 
 /** 查找 global 策略的 prompt_order 条目（character_id 匹配，数字/字符串兼容）。 */

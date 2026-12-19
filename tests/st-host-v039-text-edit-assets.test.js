@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ToolRegistry } from '../src/dsh/tools.js';
 import { registerStHostTools } from '../src/tools/st-host.js';
+import { findPromptIndex } from '../src/dsh/st-prompt-read.js';
 
 function makeHost(prompts = [], promptOrder = []) {
     const oai = { prompts, prompt_order: promptOrder };
@@ -153,4 +154,40 @@ test('宿主缺失：st_text_view/edit 返回 ST_HOST_UNAVAILABLE', async () => 
         assert.equal(r.ok, false);
         assert.equal(r.error, 'ST_HOST_UNAVAILABLE');
     }
+});
+
+// v0.39.1 真机回归：无定位符时 findPromptIndex 不得把 undefined 当 index 而抛 TypeError（Windows CDP W4c 暴露）。
+test('findPromptIndex：缺省/undefined/null/空串定位均返回 INVALID_ARGS 而非误入 index 分支', () => {
+    const prompts = [makePrompt()];
+    for (const locator of [{}, { index: undefined }, { index: null }, { identifier: '', name: '' }]) {
+        const r = findPromptIndex(prompts, locator);
+        assert.equal(r.ok, false);
+        assert.equal(r.error, 'INVALID_ARGS');
+        assert.ok(Array.isArray(r.candidates) && r.candidates.includes('p1'));
+    }
+});
+
+test('findPromptIndex：非法/越界 index 返回 OUT_OF_RANGE；字符串数字宽松兼容', () => {
+    const prompts = [makePrompt(), makePrompt({ identifier: 'p2' })];
+    assert.equal(findPromptIndex(prompts, { index: -1 }).error, 'PROMPT_INDEX_OUT_OF_RANGE');
+    assert.equal(findPromptIndex(prompts, { index: 99 }).error, 'PROMPT_INDEX_OUT_OF_RANGE');
+    assert.equal(findPromptIndex(prompts, { index: 1.5 }).error, 'PROMPT_INDEX_OUT_OF_RANGE');
+    const ok = findPromptIndex(prompts, { index: '1' });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.index, 1);
+    assert.equal(ok.prompt.identifier, 'p2');
+});
+
+test('st_text_view/edit(prompt)：无定位符返回 INVALID_ARGS 结构化错误；edit 不写不保存', async () => {
+    const host = makeHost([makePrompt()], makeOrder());
+    const v = await exec('st_text_view', host, { asset: 'prompt', max_chars: 1000 });
+    assert.equal(v.ok, false);
+    assert.equal(v.error, 'INVALID_ARGS');
+    assert.ok(Array.isArray(v.candidates) && v.candidates.includes('p1'));
+
+    const e = await exec('st_text_edit', host, { asset: 'prompt', command: 'str_replace', old_str: 'line1', new_str: 'X' });
+    assert.equal(e.ok, false);
+    assert.equal(e.error, 'INVALID_ARGS');
+    assert.equal(host.oai_settings.prompts[0].content, 'line1\nline2');
+    assert.equal(host._saves, undefined);
 });
