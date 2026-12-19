@@ -1,13 +1,14 @@
 // tests/planner-chat-channel.test.js
-// v0.40.0 对话通道三态选择：resolveChatChannel 纯函数 + readCurrentPresetName 官方预设管理器。
+// v0.40.1 对话通道三态选择：resolveChatChannel 纯函数 + readCurrentPresetName 官方预设管理器 +
+// serializeMessagesToQuietPrompt（agent 多轮 → generateQuietPrompt 单字符串）。
 // 背景：用户要求「可以不用酒馆助手，直接在插件里加是否读取预设」。
-//  - native-preset：ST 原生 generateRaw 继承当前 oai_settings（无需 JS-Slash-Runner）；
+//  - native-preset：ST 原生完整预设管线 generateQuietPrompt（Generate('quiet')，真正套用 Prompt Manager，无需 JS-Slash-Runner）；
 //  - tavern-helper：显式开启增强且助手可用时走酒馆助手 generate；
-//  - raw：usePreset=false 的纯净通道。
+//  - raw：usePreset=false 的纯净 generateRaw 通道。
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveChatChannel, readCurrentPresetName } from '../src/dsh/st-ai-generate-read.js';
+import { resolveChatChannel, readCurrentPresetName, serializeMessagesToQuietPrompt } from '../src/dsh/st-ai-generate-read.js';
 
 test('resolveChatChannel：默认（usePreset=false）= raw', () => {
     assert.equal(resolveChatChannel({}), 'raw');
@@ -49,4 +50,26 @@ test('readCurrentPresetName：全部缺失或抛错时返回空串且不抛出',
         readCurrentPresetName({ getPresetManager: () => { throw new Error('boom'); } }, null),
         '',
     );
+});
+
+test('serializeMessagesToQuietPrompt：系统指令置顶、tool 转观察、messages 内 system 去重、末尾当前请求', () => {
+    const out = serializeMessagesToQuietPrompt([
+        { role: 'system', content: 'SYS-MSG' },
+        { role: 'user', content: '你好' },
+        { role: 'assistant', content: '嗨' },
+        { role: 'tool', name: 'weather', content: '晴' },
+    ], 'TOOL-PROTOCOL');
+    assert.ok(out.includes('TOOL-PROTOCOL'));
+    assert.ok(out.includes('你好'));
+    assert.ok(out.includes('嗨'));
+    assert.ok(out.includes('[工具结果 weather]'));
+    assert.ok(!out.includes('SYS-MSG'), 'messages 内 system 角色应被丢弃（由 systemPrompt 统一承载）');
+    assert.ok(out.includes('当前请求'));
+});
+
+test('serializeMessagesToQuietPrompt：无 systemPrompt / 空消息也不抛，且保留用户输入', () => {
+    const out = serializeMessagesToQuietPrompt([{ role: 'user', content: 'hi' }]);
+    assert.ok(out.includes('hi'));
+    assert.doesNotThrow(() => serializeMessagesToQuietPrompt([]));
+    assert.doesNotThrow(() => serializeMessagesToQuietPrompt(null, ''));
 });

@@ -176,7 +176,7 @@ test('ui.js 面板含对话/AI补全/日志三 tab 并挂载 chat 视图，保�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.40.0'",
+        "VERSION = '0.40.1'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少三 tab/导出标记：${missing.join(', ')}`);
@@ -395,7 +395,8 @@ test('v0.38.1 对话主链路：当前预设 + 流式/非流式开关接线契�
     for (const token of [
         'buildChatPresetConfig', 'describeUpstreamGenError', 'ST_PRESET_GEN_FAILED',
         'yield { delta: content, text: content }', 'usePreset', 'stream === true',
-        'resolveChatChannel', 'st-native-preset', 'useTavernHelper',
+        'resolveChatChannel', 'st-native-quiet-preset', 'useTavernHelper',
+        'generateQuietPrompt', 'serializeMessagesToQuietPrompt', 'ST_NATIVE_PRESET_GEN_FAILED',
     ]) {
         assert.ok(planner.includes(token), `planner.js 缺少 v0.38.1 标记：${token}`);
     }
@@ -405,7 +406,7 @@ test('v0.38.1 对话主链路：当前预设 + 流式/非流式开关接线契�
         'stdsh-model-usepreset', 'stdsh-model-stream', 'chatUsePreset', 'chatStream',
         'registerStAdapter', 'modelUsePresetEl', 'modelStreamEl',
         'stdsh-model-tavern-helper', 'chatUseTavernHelper', 'modelTavernHelperEl',
-        'updateTavernHelperEnabled',
+        'updateTavernHelperEnabled', 'readCurrentStPresetName', 'generateQuietPrompt',
     ]) {
         assert.ok(chat.includes(token), `chat.js 缺少对话预设/流式接线：${token}`);
     }

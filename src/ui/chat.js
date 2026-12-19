@@ -1185,14 +1185,40 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
     /* ------------------------------ 生成后端 / 模型选择器（v0.9.0） ------------------------------ */
 
-    /** 尝试读取酒馆当前 API 模型名（不同 ST 版本字段位置有差异，读不到返回空串）。 */
+    /** 安全获取酒馆 getContext 宿主（浏览器内），失败返回 null。 */
+    function readStHost() {
+        try {
+            return (typeof window !== 'undefined'
+                && (window.SillyTavern?.getContext?.() || window.getContext?.())) || null;
+        } catch {
+            return null;
+        }
+    }
+
+    /** 尝试读取酒馆当前 API 模型名（优先官方 getChatCompletionModel，不同版本字段位置有差异，读不到返回空串）。 */
     function readCurrentStModel() {
         try {
-            const host = (typeof window !== 'undefined'
-                && (window.SillyTavern?.getContext?.() || window.getContext?.())) || null;
-            const m = host?.model ?? host?.chatMetadata?.model ?? host?.currentModel ?? null;
+            const host = readStHost();
+            let m = null;
+            if (host && typeof host.getChatCompletionModel === 'function') {
+                m = host.getChatCompletionModel();
+            } else if (host) {
+                m = host.model ?? host.chatMetadata?.model ?? host.currentModel ?? null;
+            }
             if (m && typeof m === 'object') return String(m.name || m.id || m.model || '');
             return m ? String(m) : '';
+        } catch {
+            return '';
+        }
+    }
+
+    /** 读取当前选中的对话补全预设名（官方 getPresetManager），读不到返回空串。 */
+    function readCurrentStPresetName() {
+        try {
+            const host = readStHost();
+            const pm = host && typeof host.getPresetManager === 'function' ? host.getPresetManager() : null;
+            const name = pm && typeof pm.getSelectedPresetName === 'function' ? pm.getSelectedPresetName() : '';
+            return name ? String(name) : '';
         } catch {
             return '';
         }
@@ -1211,8 +1237,11 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         const settings = getSettings();
         if (modelMaxTokensEl) modelMaxTokensEl.value = String(Number(settings.maxTokens) || 4096);
         if (modelCurrentNameEl) {
-            const name = readCurrentStModel();
-            modelCurrentNameEl.textContent = name || '由酒馆「API 连接」当前模型决定';
+            const model = readCurrentStModel();
+            const preset = readCurrentStPresetName();
+            const parts = [model ? `模型：${model}` : '模型：由酒馆「API 连接」当前模型决定'];
+            if (preset) parts.push(`预设：${preset}`);
+            modelCurrentNameEl.textContent = parts.join('　·　');
         }
         if (modelUsePresetEl) modelUsePresetEl.checked = settings.chatUsePreset !== false;
         if (modelTavernHelperEl) modelTavernHelperEl.checked = settings.chatUseTavernHelper === true;
@@ -1285,9 +1314,9 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     }
 
     /**
-     * v0.40.0 按当前设置注册/重注册 st 适配器：
-     * chatUsePreset=ST 原生读取当前预设（generateRaw 继承 oai_settings，无需酒馆助手）；
-     * chatUseTavernHelper=酒馆助手增强通道（可选，需 JS-Slash-Runner）；chatStream=流式总开关。
+     * v0.40.1 按当前设置注册/重注册 st 适配器：
+     * chatUsePreset=ST 原生完整预设管线 generateQuietPrompt（真正套用当前预设 Prompt Manager，无需酒馆助手）；
+     * chatUseTavernHelper=酒馆助手增强通道（可选，需 JS-Slash-Runner，真流式/结构化隔离）；chatStream=流式总开关。
      * 重注册对已创建 agent 立即生效（AgentLoop 每步按 provider 从 llm.adapters 取适配器）。
      */
     function registerStAdapter() {
@@ -1982,21 +2011,21 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                         </label>
                         <label class="stdsh-model-check">
                             <input type="checkbox" id="stdsh-model-usepreset">
-                            <span>读取当前预设（插件原生继承酒馆当前模型 / 采样 / 推理设置，无需酒馆助手）</span>
+                            <span>读取当前预设（原生完整管线：应用当前预设的提示词模板 / 采样 / 角色 / 世界书，无需酒馆助手；请求层非流式）</span>
                         </label>
                         <label class="stdsh-model-check">
                             <input type="checkbox" id="stdsh-model-tavern-helper">
-                            <span>酒馆助手增强通道（可选：需安装 JS-Slash-Runner；开启后走 generate 完整预设 / 真流式，失败可关闭此开关回退原生）</span>
+                            <span>酒馆助手增强通道（可选：需安装 JS-Slash-Runner；真流式 + 结构化隔离，失败可关闭回退原生完整管线）</span>
                         </label>
                         <label class="stdsh-model-check">
                             <input type="checkbox" id="stdsh-model-stream">
-                            <span>流式输出（关闭则一次性返回；酒馆助手通道为真请求流，ST 原生通道仅控制本地逐字动画）</span>
+                            <span>流式输出（酒馆助手通道为真请求流；原生完整 / 纯净通道请求层非流式，此开关仅控制本地逐字动画）</span>
                         </label>
                         <label class="stdsh-model-check">
                             <input type="checkbox" id="stdsh-model-intent">
                             <span>意图先行（回复前先输出「意图分析 / 执行计划」，并在对话中折叠为思考卡）</span>
                         </label>
-                        <p class="stdsh-hint">默认使用 ST 原生通道（generateRaw 继承当前 oai_settings 预设，不依赖酒馆助手）；勾选「酒馆助手增强通道」且已装 JS-Slash-Runner 时改用酒馆助手 generate。若提示 reasoning_content / 模型退役 / Gone，请在酒馆「API 连接」更换模型，或关闭增强通道。</p>
+                        <p class="stdsh-hint">默认「读取当前预设」走 ST 原生完整预设管线 generateQuietPrompt（真正套用当前预设的提示词模板 / 采样 / 角色 / 世界书，不依赖酒馆助手，请求层非流式）；关闭它则走纯净 generateRaw（只发插件协议与历史，不套预设模板）。勾选「酒馆助手增强通道」且已装 JS-Slash-Runner 时改用酒馆助手 generate（真流式 / 结构化隔离）。若提示 reasoning_content / 模型退役 / Gone，请在酒馆「API 连接」更换模型。</p>
                     </div>
                     <div class="stdsh-model-actions">
                         <button type="button" class="stdsh-btn primary" id="stdsh-model-done">完成</button>

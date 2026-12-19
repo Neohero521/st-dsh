@@ -129,31 +129,54 @@ test('createStPlanner usePreset=true 且 TH 抛 410：不静默降级，抛 ST_P
     assert.equal(rawCalled, false);
 });
 
-test('createStPlanner usePreset=true 默认走 ST 原生预设通道（不依赖酒馆助手），meta=st-native-preset', async () => {
+test('createStPlanner usePreset=true 默认走 ST 原生完整预设通道 generateQuietPrompt（不依赖酒馆助手），meta=st-native-quiet-preset', async () => {
     let captured = null;
     let thCalled = false;
+    let rawCalled = false;
     const th = { generate: async () => { thCalled = true; return 'x'; } };
-    const raw = async (req) => { captured = req; return '原生预设回复'; };
-    const plan = createStPlanner({ usePreset: true, tavernHelper: th, generateRaw: raw });
+    const quiet = async (req) => { captured = req; return '原生预设回复'; };
+    const raw = async () => { rawCalled = true; return 'raw'; };
+    const plan = createStPlanner({ usePreset: true, tavernHelper: th, generateQuietPrompt: quiet, generateRaw: raw });
 
-    const res = await plan([{ role: 'user', content: 'hi' }], []);
+    const res = await plan([{ role: 'user', content: 'hi' }], [{ name: 'echo' }]);
     assert.equal(res.content, '原生预设回复');
-    assert.equal(res.meta.channel, 'st-native-preset');
-    assert.equal(res.meta.mode, 'native-preset');
+    assert.equal(res.meta.channel, 'st-native-quiet-preset');
+    assert.equal(res.meta.mode, 'quiet-preset');
     assert.equal(res.meta.streamed, false);
     assert.equal(thCalled, false);
-    assert.ok(Array.isArray(captured.prompt));
+    assert.equal(rawCalled, false);
+    assert.ok(captured, '应调用 generateQuietPrompt');
+    assert.equal(typeof captured.quietPrompt, 'string');
+    assert.ok(captured.quietPrompt.includes('hi'), 'quietPrompt 应包含本轮用户消息');
+    assert.ok(captured.quietPrompt.includes('系统指令'), 'quietPrompt 应包含工具协议系统指令');
+    assert.equal(captured.skipWIAN, false);
+    assert.equal(captured.removeReasoning, true);
     assert.equal(res.meta.warnings.length, 0);
 });
 
-test('createStPlanner 显式开启酒馆助手增强但助手缺失：回退 ST 原生预设并带 TAVERN_HELPER_UNAVAILABLE', async () => {
-    const raw = async () => '回退原生';
-    const plan = createStPlanner({ usePreset: true, useTavernHelper: true, generateRaw: raw });
+test('createStPlanner 显式开启酒馆助手增强但助手缺失：回退 ST 原生完整预设通道并带 TAVERN_HELPER_UNAVAILABLE', async () => {
+    let quietCalled = false;
+    const quiet = async () => { quietCalled = true; return '回退原生'; };
+    const plan = createStPlanner({ usePreset: true, useTavernHelper: true, generateQuietPrompt: quiet });
 
     const res = await plan([{ role: 'user', content: 'hi' }], []);
     assert.equal(res.content, '回退原生');
-    assert.equal(res.meta.channel, 'st-native-preset');
+    assert.equal(res.meta.channel, 'st-native-quiet-preset');
+    assert.equal(quietCalled, true);
     assert.ok(res.meta.warnings.some(w => w.includes('TAVERN_HELPER_UNAVAILABLE')));
+});
+
+test('createStPlanner 原生完整预设通道 generateQuietPrompt 失败：抛 ST_NATIVE_PRESET_GEN_FAILED 且不降级 generateRaw', async () => {
+    let rawCalled = false;
+    const quiet = async () => { throw new Error('HTTP 500 reasoning_content missing'); };
+    const raw = async () => { rawCalled = true; return 'raw'; };
+    const plan = createStPlanner({ usePreset: true, generateQuietPrompt: quiet, generateRaw: raw });
+
+    await assert.rejects(
+        () => plan([{ role: 'user', content: 'hi' }], []),
+        (e) => e.code === 'ST_NATIVE_PRESET_GEN_FAILED' && /reasoning_content/.test(e.message),
+    );
+    assert.equal(rawCalled, false);
 });
 
 test('createStPlanner usePreset=false：走 generateRaw，不调用 TH', async () => {

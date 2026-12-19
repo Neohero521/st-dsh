@@ -151,9 +151,10 @@ export function readCurrentPresetName(host, tavernHelper) {
  * 三态：
  *  - 'tavern-helper'：酒馆助手 JS-Slash-Runner generate 完整预设通道
  *    （需 usePreset + useTavernHelper + 助手可用）；
- *  - 'native-preset'：ST 原生 generateRaw 通道。openai 源经 sendOpenAIRequest('quiet')
- *    继承当前 oai_settings（即酒馆界面当前选中预设的模型 / 采样 / 推理设置），不依赖酒馆助手；
- *  - 'raw'：ST 原生 generateRaw 纯净通道（usePreset=false，仅插件 systemPrompt + 多轮消息）。
+ *  - 'native-preset'：ST 原生完整预设通道 generateQuietPrompt（内部 Generate('quiet')）。
+ *    走当前预设 Prompt Manager 组装（提示词模板 / 采样 / 角色 / 世界书 / 扩展提示），
+ *    不依赖酒馆助手；请求层非流式、不写入酒馆聊天；
+ *  - 'raw'：ST 原生 generateRaw 纯净通道（usePreset=false，仅插件 systemPrompt + 多轮消息，绕过预设模板）。
  *
  * @param {object} p
  * @param {boolean} [p.usePreset]       是否读取 / 应用当前预设（chatUsePreset）
@@ -169,6 +170,49 @@ export function resolveChatChannel({ usePreset = false, useTavernHelper = false,
         return 'native-preset';
     }
     return 'raw';
+}
+
+/**
+ * v0.40.1 把 AgentLoop 多轮消息 + 工具协议系统提示序列化为 generateQuietPrompt 的单个 quietPrompt 字符串。
+ *
+ * 背景（ST 1.19 源码实证）：ST 原生完整预设管线 Generate('quiet') 只接受 quiet_prompt 字符串
+ * （openai 源在 preparePromptsForChatCompletion 中作为 identifier='quietPrompt' 的 system 控制提示，
+ * 经 Prompt Manager 组装进最终 messages），不接受自定义 messages 数组；而 generateRaw 虽接受消息数组，
+ * 却绕过 Prompt Manager（仅继承 oai_settings 采样）。因此无酒馆助手时，要「真正使用当前预设」必须走
+ * generateQuietPrompt，并把 agent 多轮历史与 DSML 工具协议文本化进 quietPrompt；最终回复仍由 parseToolCalls 解析。
+ *
+ * @param {Array<{role:string,content?:string,name?:string}>} [messages] AgentLoop 消息
+ * @param {string} [systemPrompt] 工具协议 + 意图协议 + 额外系统提示（作为 quietPrompt 开头指令）
+ * @returns {string}
+ */
+export function serializeMessagesToQuietPrompt(messages = [], systemPrompt = '') {
+    const list = Array.isArray(messages) ? messages : [];
+    const sections = [];
+
+    const sys = String(systemPrompt ?? '').trim();
+    if (sys) {
+        sections.push(`【插件工作台 · 系统指令 / 工具协议】\n${sys}`);
+    }
+
+    const historyLines = [];
+    for (const m of list) {
+        if (!m || m.role === 'system') continue; // 系统指令已由 systemPrompt 统一承载，避免重复
+        const content = String(m.content ?? '').trim();
+        if (!content) continue;
+        if (m.role === 'tool') {
+            historyLines.push(`[工具结果 ${m.name || ''}]\n${content}`);
+        } else if (m.role === 'assistant') {
+            historyLines.push(`[助手]\n${content}`);
+        } else {
+            historyLines.push(`[用户]\n${content}`);
+        }
+    }
+    if (historyLines.length) {
+        sections.push(`【对话历史】\n${historyLines.join('\n\n')}`);
+    }
+
+    sections.push('【当前请求】\n请严格遵循上方工具协议与对话历史，输出下一条助手回复；若需要调用工具，必须按协议输出工具调用块，不要编造工具结果。');
+    return sections.join('\n\n');
 }
 
 /**

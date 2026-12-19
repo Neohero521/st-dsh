@@ -2,18 +2,21 @@
 // 酒馆当前 API 真实规划器：
 //  - usePreset=false（默认纯净）：通过 generateRaw 调用酒馆「API 连接」里配置的模型，
 //    把 AgentLoop 的消息历史 + 工具表组织成系统提示词，再用 tool-protocol 解析工具调用。
-//  - usePreset=true（v0.40.0）：默认走 ST 原生 generateRaw 通道（openai 源经 sendOpenAIRequest('quiet')
-//    继承当前 oai_settings，即酒馆当前预设的模型 / 采样 / 推理设置），不依赖酒馆助手；
+//  - usePreset=true（v0.40.1 修正）：默认走 ST 原生完整预设通道 generateQuietPrompt（Generate('quiet')），
+//    经当前预设 Prompt Manager 组装提示词模板 / 采样 / 角色 / 世界书，真正「使用当前预设」，不依赖酒馆助手；
+//    agent 多轮历史与工具协议文本化为 quietPrompt；请求层非流式、不写入酒馆聊天。
+//    （v0.40.0 曾误用 generateRaw：它绕过 Prompt Manager 仅继承 oai_settings 采样，勾选预设却不套模板，已修正。）
+//  - usePreset=false：纯净 generateRaw 通道，仅插件 systemPrompt + 多轮消息，绕过预设模板。
 //  - usePreset=true 且 useTavernHelper=true（v0.38.1 增强通道）：优先走酒馆助手 JS-Slash-Runner 的
 //    generate(preset_name='in_use')，完整继承预设文风 / 破限 / 采样 / 提示词模板，工具协议作为 depth=0
-//    inject 注入，agent 多轮历史进 overrides.chat_history；助手缺失时回退原生并带 warning；
+//    inject 注入，agent 多轮历史进 overrides.chat_history；助手缺失时回退原生完整通道并带 warning；
 //    助手存在但调用失败时不静默降级（避免「以为走了预设其实没有」），直接抛带排查建议的错误。
 // 不静态依赖 script.js：不同 SillyTavern 版本目录布局有差异，运行时动态 import 并逐个候选路径尝试
 // （写法对齐 st-agent 的 getGenerateRaw）。
 
 import { parseToolCalls, stripToolMarkup, buildToolSystemPrompt } from './tool-protocol.js';
 import { buildStInjection } from './dsh/st-context.js';
-import { resolveTavernHelper, buildChatPresetConfig, describeUpstreamGenError, resolveChatChannel, readCurrentPresetName } from './dsh/st-ai-generate-read.js';
+import { resolveTavernHelper, buildChatPresetConfig, describeUpstreamGenError, resolveChatChannel, readCurrentPresetName, serializeMessagesToQuietPrompt } from './dsh/st-ai-generate-read.js';
 import { buildIntentProtocolSection } from './dsh/intent-protocol.js';
 
 let cachedGenerateRaw;
@@ -76,6 +79,42 @@ export async function getGenerateRaw() {
     return null;
 }
 
+let cachedGenerateQuietPrompt;
+
+/**
+ * 懒加载酒馆 generateQuietPrompt（ST 原生完整预设管线 Generate('quiet')）。
+ * 与 getGenerateRaw 相同的宿主解析顺序；找不到时缓存 null。
+ */
+export async function getGenerateQuietPrompt() {
+    if (cachedGenerateQuietPrompt !== undefined) return cachedGenerateQuietPrompt;
+
+    const ctx = getHostContext();
+    if (ctx && typeof ctx.generateQuietPrompt === 'function') {
+        cachedGenerateQuietPrompt = ctx.generateQuietPrompt.bind(ctx);
+        return cachedGenerateQuietPrompt;
+    }
+
+    const candidates = [
+        '../../../../st-context.js',
+        '../../../../script.js',
+        '../../../../../script.js',
+        '../../../script.js',
+    ];
+    for (const spec of candidates) {
+        try {
+            const mod = await import(spec);
+            if (typeof mod.generateQuietPrompt === 'function') {
+                cachedGenerateQuietPrompt = mod.generateQuietPrompt;
+                return cachedGenerateQuietPrompt;
+            }
+        } catch {
+            /* 尝试下一个候选路径 */
+        }
+    }
+    cachedGenerateQuietPrompt = null;
+    return null;
+}
+
 /**
  * 把 AgentLoop 消息映射成 generateRaw 接受的 prompt 数组。
  * tool 角色在裸 generateRaw 里没有原生支持，转成带前缀的 user 观察消息；system 由规划器统一注入。
@@ -135,6 +174,7 @@ export function createStPlanner({
     presetName = 'in_use',
     tavernHelper = null,
     generateRaw = null,
+    generateQuietPrompt = null,
     intentProtocol = true,
 } = {}) {
     return async function plan(messages, tools = [], signal) {
@@ -156,11 +196,14 @@ export function createStPlanner({
             hasHelper: !!th,
         });
         const helperPreset = channel === 'tavern-helper';
+        // v0.40.1：native-preset 走 generateQuietPrompt 完整预设管线，ST 自行组装角色/世界书/预设提示，
+        // 同样跳过插件重复注入；仅 raw 纯净通道（generateRaw 绕过 PM）需要 v0.12.0 只读上下文补全。
+        const useQuietPreset = channel === 'native-preset';
 
-        // 酒馆助手预设通道由预设全权接管角色 / 世界书 / 聊天，跳过 stContext 重复注入；
-        // ST 原生通道（native-preset / raw）保留 v0.12.0 的只读上下文注入以补全角色 / 世界书。
+        // 酒馆助手 / 原生完整预设通道由 ST 预设管线全权接管角色 / 世界书 / 聊天，跳过 stContext 重复注入；
+        // 仅 raw 纯净通道保留 v0.12.0 的只读上下文注入以补全角色 / 世界书。
         let stContextAddition = '';
-        if (!helperPreset && stContext && stContext.enabled !== false) {
+        if (!helperPreset && !useQuietPreset && stContext && stContext.enabled !== false) {
             try {
                 const host = typeof stContext.getHost === 'function' ? stContext.getHost() : null;
                 const injection = await buildStInjection(host, stContext);
@@ -215,27 +258,86 @@ export function createStPlanner({
             return { content: stripToolMarkup(text), meta };
         }
 
-        // ---------- ST 原生通道：generateRaw（native-preset 或 raw） ----------
-        // native-preset：openai 源经 sendOpenAIRequest('quiet') 继承当前 oai_settings（当前预设），
-        //   不依赖酒馆助手；raw：usePreset=false 的纯净隔离通道。
+        // ---------- 原生完整预设通道：generateQuietPrompt（Generate('quiet')，v0.40.1） ----------
+        // usePreset=true 且未启用酒馆助手增强时走此通道：真正应用当前预设的 Prompt Manager
+        // （提示词模板 / 采样 / 角色 / 世界书 / 扩展提示）。generateRaw 绕过 PM，仅继承 oai_settings 采样，
+        // 不能作为「读取当前预设」的实现，故 v0.40.1 起 native-preset 改走 generateQuietPrompt。
+        const warnings = [];
+        if (helperWanted && !th) {
+            warnings.push('TAVERN_HELPER_UNAVAILABLE：已开启「酒馆助手增强通道」但未检测到 JS-Slash-Runner，已改用 ST 原生完整预设通道（generateQuietPrompt）；安装并启用酒馆助手后可获得真流式与结构化隔离。');
+        }
+
+        // best-effort 读取当前预设名 / 模型，写入 meta 便于 UI / 日志核对「确实走了当前预设」。
+        let nativePresetName = '';
+        let nativeModel = '';
+        if (channel === 'native-preset') {
+            try {
+                const host = getHostContext();
+                nativePresetName = readCurrentPresetName(host, null) || '';
+                let model = null;
+                if (host && typeof host.getChatCompletionModel === 'function') {
+                    model = host.getChatCompletionModel();
+                } else if (host) {
+                    model = host.model ?? host.currentModel ?? null;
+                }
+                if (model && typeof model === 'object') model = model.name || model.id || model.model || '';
+                nativeModel = String(model || '');
+            } catch { /* 预设名 / 模型读取失败不影响生成 */ }
+        }
+
+        if (channel === 'native-preset') {
+            const quietFn = generateQuietPrompt || await getGenerateQuietPrompt();
+            if (!quietFn) {
+                throw new Error('当前酒馆未暴露 generateQuietPrompt（需 SillyTavern 1.12+ 且在酒馆页面内运行），无法使用原生完整预设通道；可关闭「读取当前预设」改用纯净通道，或启用酒馆助手增强。');
+            }
+
+            // agent 多轮 + 工具协议文本化为单个 quietPrompt（ST quiet 管线只接受字符串）。
+            const quietPrompt = serializeMessagesToQuietPrompt(messages, systemPrompt);
+
+            let quietReply;
+            try {
+                quietReply = await quietFn({
+                    quietPrompt,
+                    skipWIAN: false,
+                    responseLength,
+                    removeReasoning: true,
+                });
+            } catch (err) {
+                if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+                // 不静默降级到 generateRaw：否则用户会误以为走了预设。
+                const wrapped = new Error(`预设通道（ST 原生 generateQuietPrompt 完整预设管线）调用失败：${describeUpstreamGenError(err)}`);
+                wrapped.code = 'ST_NATIVE_PRESET_GEN_FAILED';
+                wrapped.cause = err;
+                throw wrapped;
+            }
+            if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+            const quietText = extractReplyText(quietReply);
+            const quietCalls = parseToolCalls(quietText);
+            const quietMeta = {
+                channel: 'st-native-quiet-preset',
+                mode: 'quiet-preset',
+                streamed: false,
+                presetName: nativePresetName,
+                model: nativeModel,
+                warnings,
+            };
+            if (quietCalls.length > 0) {
+                return {
+                    toolCalls: quietCalls.map(c => ({ name: c.name, arguments: c.args || {} })),
+                    meta: quietMeta,
+                };
+            }
+            return { content: stripToolMarkup(quietText), meta: quietMeta };
+        }
+
+        // ---------- 纯净通道：generateRaw（usePreset=false，绕过预设模板） ----------
         const generateRawFn = generateRaw || await getGenerateRaw();
         if (!generateRawFn) {
             throw new Error('当前酒馆版本未暴露 generateRaw，无法使用真实规划；请确认酒馆为 ST 1.19+ 且已在「API 连接」配置可用模型。');
         }
 
         const prompt = serializeMessages(messages);
-        const warnings = [];
-        if (helperWanted && !th) {
-            warnings.push('TAVERN_HELPER_UNAVAILABLE：已开启「酒馆助手增强通道」但未检测到 JS-Slash-Runner，已改用 ST 原生预设通道（generateRaw 继承当前 oai_settings）；安装并启用酒馆助手后可获得真流式与完整预设模板。');
-        }
-
-        // native-preset 模式 best-effort 读取当前预设名，写入 meta 便于 UI / 日志核对。
-        let nativePresetName = '';
-        if (channel === 'native-preset') {
-            try {
-                nativePresetName = readCurrentPresetName(getHostContext(), null) || '';
-            } catch { /* 预设名读取失败不影响生成 */ }
-        }
 
         let reply;
         try {
@@ -258,10 +360,10 @@ export function createStPlanner({
         const text = extractReplyText(reply);
         const calls = parseToolCalls(text);
         const meta = {
-            channel: channel === 'native-preset' ? 'st-native-preset' : 'st-native-raw',
-            mode: channel === 'native-preset' ? 'native-preset' : 'raw',
+            channel: 'st-native-raw',
+            mode: 'raw',
             streamed: false,
-            presetName: nativePresetName,
+            presetName: '',
             warnings,
         };
         if (calls.length > 0) {
@@ -297,6 +399,7 @@ export function createStLlmAdapter({
     presetName = 'in_use',
     tavernHelper = null,
     generateRaw = null,
+    generateQuietPrompt = null,
     intentProtocol = true,
 } = {}) {
     const plan = createStPlanner({
@@ -309,6 +412,7 @@ export function createStLlmAdapter({
         presetName,
         tavernHelper,
         generateRaw,
+        generateQuietPrompt,
         intentProtocol,
     });
     const chunkSize = Math.max(1, Number(streamChunkSize) || 3);

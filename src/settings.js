@@ -34,7 +34,7 @@ export const DEFAULT_SETTINGS = {
     aiGenReturnReasoning: false, // 结果是否带回模型思考 reasoning
     aiGenMaxTokens: 0,        // 0=不覆盖（沿用预设/模型上限）；否则 1-32768
     // v0.38.1 对话工作台主回复生成开关（对话 tab「模型与生成设置」弹窗）
-    chatUsePreset: true,       // 对话是否读取当前预设：true=ST 原生 generateRaw 继承当前 oai_settings（无需酒馆助手）；false=纯净 generateRaw
+    chatUsePreset: true,       // 对话是否读取当前预设：true=ST 原生 generateQuietPrompt 完整预设管线（Prompt Manager 套模板/采样/角色/世界书，无需酒馆助手）；false=纯净 generateRaw
     chatUseTavernHelper: false, // v0.40.0 酒馆助手增强通道：true 且已装 JS-Slash-Runner 时走 th.generate 完整预设/真流式；false=默认 ST 原生通道
     chatStream: false,         // 对话回复流式总开关：true=请求 should_stream + 逐字动画；false=非流式一次性返回
     chatIntentFirst: true,      // v0.39.2 意图先行：回复前先输出【意图分析/执行计划】，UI 折叠为思考卡；false=关闭协议注入
