@@ -8,7 +8,7 @@ import {
     normalizePersonaGlobalArgs, buildPersonaGlobalPlan,
     buildPersonaBackup, normalizePersonaRestoreBackup, buildPersonaRestorePlan,
     projectPersonaStats, projectPersonaLockStates, buildPersonaDuplicatePlan,
-    parsePersonaAvatarInput, buildPersonaCreatePlan,
+    parsePersonaAvatarInput, buildPersonaCreatePlan, buildPersonaAvatarSourceUrls,
 } from '../src/dsh/st-persona-read.js';
 
 // ---------- 宿主 mock ----------
@@ -326,6 +326,34 @@ test('st_persona_duplicate copy_avatar:false 不上传', async () => {
     assert.equal(uploadCalls.length, 0);
 });
 
+test('st_persona_duplicate copy_avatar 走官方 thumbnail 端点读取源头像', async () => {
+    const host = makeHost();
+    const downloadUrls = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts = {}) => {
+        const u = String(url);
+        if (u.includes('/api/avatars/upload')) {
+            uploadCalls.push({ url: u, opts });
+            return new Response(JSON.stringify({ path: 'uploaded.png' }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (u.includes('/api/avatars/get')) {
+            return new Response(JSON.stringify(['a.png', 'b.png']), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        downloadUrls.push(u);
+        return new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { 'content-type': 'image/png' } });
+    };
+    let r;
+    try {
+        r = await exec('st_persona_duplicate', host, { id: 'b.png', new_name: '阿乙副本' });
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+    assert.equal(r.ok, true);
+    assert.equal(r.avatar.uploaded, true);
+    assert.ok(String(r.avatar.sourceUrl).includes('/thumbnail?type=persona&file=b.png'), `sourceUrl=${r.avatar.sourceUrl}`);
+    assert.ok(downloadUrls.some((u) => u.includes('/thumbnail?type=persona&file=b.png')), `downloads=${downloadUrls.join(',')}`);
+});
+
 // ================= 工具层：set_avatar =================
 test('st_persona_set_avatar multipart 覆盖且不带 Content-Type', async () => {
     const host = makeHost();
@@ -459,4 +487,18 @@ test('st_persona_read 附带 locks 状态', async () => {
     const r = await exec('st_persona_read', host, { id: 'b.png' });
     assert.equal(r.ok, true);
     assert.equal(r.persona.locks.character, true);
+});
+
+test('buildPersonaAvatarSourceUrls 宿主优先 + ST thumbnail 兜底 + 过滤内部标识', () => {
+    assert.deepEqual(buildPersonaAvatarSourceUrls('b.png'), ['/thumbnail?type=persona&file=b.png']);
+    assert.deepEqual(buildPersonaAvatarSourceUrls('b.png', 'https://cdn.example.com/b.png'),
+        ['https://cdn.example.com/b.png', '/thumbnail?type=persona&file=b.png']);
+    assert.deepEqual(buildPersonaAvatarSourceUrls('b.png', '/user/avatars/b.png'),
+        ['/user/avatars/b.png', '/thumbnail?type=persona&file=b.png']);
+    // ST 内部相对标识 User Avatars/ 非 HTTP/同源路径，被过滤并回退 thumbnail
+    assert.deepEqual(buildPersonaAvatarSourceUrls('b.png', 'User Avatars/b.png'),
+        ['/thumbnail?type=persona&file=b.png']);
+    // 与 thumbnail 相同的宿主值去重
+    assert.deepEqual(buildPersonaAvatarSourceUrls('b.png', '/thumbnail?type=persona&file=b.png'),
+        ['/thumbnail?type=persona&file=b.png']);
 });

@@ -732,3 +732,27 @@ export function parsePersonaAvatarInput(input = {}) {
     }
     return { ok: false, error: 'PERSONA_AVATAR_REQUIRED', message: '请提供 avatar_data / base64 / avatar_url 之一。' };
 }
+
+/**
+ * 构造「复制人设时读取源头像」的候选 URL（按优先级、去重）。
+ * ST 1.19 头像文件位于 data/default-user/avatars，浏览器可读端点为
+ * `GET /thumbnail/?type=persona&file=<id>`（publicRouter，缩略图缺失时回退原图）；
+ * 而 `User Avatars/<id>`（USER_AVATAR_PATH）只是前端内部相对标识，并非 HTTP 静态路径，直接 fetch 会 404。
+ * @param {string} sourceId 源人设头像 id（文件名）
+ * @param {string} [hostUserAvatar] 宿主 getUserAvatar 注入值（仅采纳 http(s)/同源绝对路径）
+ * @returns {string[]} 候选 URL 列表
+ */
+export function buildPersonaAvatarSourceUrls(sourceId, hostUserAvatar) {
+    const candidates = [];
+    const push = (u) => {
+        if (typeof u !== 'string') return;
+        const t = u.trim();
+        if (!t) return;
+        const isHttp = /^https?:\/\//i.test(t);
+        const isSameOrigin = t.startsWith('/') && !t.startsWith('//');
+        if ((isHttp || isSameOrigin) && !candidates.includes(t)) candidates.push(t);
+    };
+    push(hostUserAvatar);
+    push(`/thumbnail?type=persona&file=${encodeURIComponent(String(sourceId ?? ''))}`);
+    return candidates;
+}

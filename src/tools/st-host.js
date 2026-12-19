@@ -105,7 +105,7 @@ import {
     buildPersonaCreatePlan, normalizePersonaGlobalArgs, buildPersonaGlobalPlan,
     buildPersonaBackup, normalizePersonaRestoreBackup, buildPersonaRestorePlan,
     projectPersonaStats, projectPersonaLockStates, buildPersonaDuplicatePlan,
-    parsePersonaAvatarInput,
+    parsePersonaAvatarInput, buildPersonaAvatarSourceUrls,
 } from '../dsh/st-persona-read.js';
 import {
     findExtension, resolveExtensionType, isThirdPartyName, projectExtensionList, projectExtensionRead,
@@ -5438,10 +5438,19 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             const avatar = { attempted: false, uploaded: false };
             if (plan.copyAvatar) {
                 avatar.attempted = true;
-                const srcUrl = (typeof host?.getUserAvatar === 'function' && host.getUserAvatar(plan.sourceId)) || `/user/avatars/${encodeURIComponent(plan.sourceId)}`;
-                const up = await personaUploadAvatar(host, plan.newId, { avatar_url: srcUrl });
-                if (up.ok) { avatar.uploaded = true; avatar.path = up.path; }
-                else { avatar.error = up.error; avatar.message = up.message; }
+                let hostAvatar = null;
+                try {
+                    if (typeof host?.getUserAvatar === 'function') hostAvatar = host.getUserAvatar(plan.sourceId);
+                } catch { /* 宿主注入失败则走官方 thumbnail 端点 */ }
+                const candidates = buildPersonaAvatarSourceUrls(plan.sourceId, hostAvatar);
+                let up = null;
+                let usedUrl = null;
+                for (const srcUrl of candidates) {
+                    up = await personaUploadAvatar(host, plan.newId, { avatar_url: srcUrl });
+                    if (up.ok) { usedUrl = srcUrl; break; }
+                }
+                if (up?.ok) { avatar.uploaded = true; avatar.path = up.path; avatar.sourceUrl = usedUrl; }
+                else { avatar.error = up?.error; avatar.message = up?.message; }
             }
             let selected = false;
             let via = 'none';
