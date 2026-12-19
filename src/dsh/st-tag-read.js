@@ -369,7 +369,9 @@ export function planTagDelete(tags, tagMap, { id = null, name = null, mergeInto 
             after.push(mergeTarget.id);
             added = [mergeTarget.id];
         }
-        removedRefCount += before.length - after.length - added.length;
+        // removedRefCount 只统计被删除的 target 引用次数；merge 追加的 mergeTarget 是独立新增动作，
+        // 不能从删除数里扣减（旧公式 before-after-added 在「仅 target 引用 + merge 追加」时会算出 -1，真机 D1 回归）。
+        removedRefCount += before.filter((x) => x === target.tag.id).length;
         affected.push({ key, removed: [target.tag.id], added, before, after });
     }
 

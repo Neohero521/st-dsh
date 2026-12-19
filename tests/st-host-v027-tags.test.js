@@ -191,6 +191,29 @@ test('planTagDelete：移除引用 + 合并追加去重 + merge self/target 校�
 
     const noRef = planTagDelete(sampleTags, sampleMap, { id: 'tag-unused-0001' });
     assert.equal(noRef.affectedKeys, 1); // ghost.png 引用了它
+    assert.equal(plan.removedRefCount, 1); // merge 追加不扣减删除数（真机 D1 回归）
+});
+
+test('planTagDelete：removedRefCount 只计被删引用（merge 追加不扣减；目标已存在不重复追加）', () => {
+    // 仅 target 一个引用 + merge 追加：旧公式算出 -1，正确应为 1（真机 D1 回归）
+    const only = planTagDelete(sampleTags, { k1: ['tag-a1b2c3d4'] }, { id: 'tag-a1b2c3d4', mergeInto: 'tag-e5f6g7h8' });
+    assert.equal(only.removedRefCount, 1);
+    assert.deepEqual(only.affected[0].after, ['tag-e5f6g7h8']);
+
+    // target 与其他标签共存：删除 1 个、保留其他，merge 追加到末尾
+    const mixed = planTagDelete(sampleTags, { k2: ['tag-a1b2c3d4', 'tag-unused-0001'] }, { id: 'tag-a1b2c3d4', mergeInto: 'tag-e5f6g7h8' });
+    assert.equal(mixed.removedRefCount, 1);
+    assert.deepEqual(mixed.affected[0].after, ['tag-unused-0001', 'tag-e5f6g7h8']);
+
+    // merge 目标已在数组中：不重复 push，removed 仍为 1
+    const exists = planTagDelete(sampleTags, { k3: ['tag-a1b2c3d4', 'tag-e5f6g7h8'] }, { id: 'tag-a1b2c3d4', mergeInto: 'tag-e5f6g7h8' });
+    assert.equal(exists.removedRefCount, 1);
+    assert.deepEqual(exists.affected[0].after, ['tag-e5f6g7h8']);
+
+    // 普通删除（无 merge）：统计被删引用
+    const plain = planTagDelete(sampleTags, { k4: ['tag-a1b2c3d4', 'tag-e5f6g7h8'] }, { id: 'tag-a1b2c3d4' });
+    assert.equal(plain.removedRefCount, 1);
+    assert.deepEqual(plain.affected[0].after, ['tag-e5f6g7h8']);
 });
 
 test('planTagBind：新 key 初始化/已存在 noop/追加/缺标签/needsCreate', () => {
@@ -340,6 +363,7 @@ test('delete：移除引用 + splice + save；merge_into 合并；self 拦截', 
     assert.equal(host.tagMap['alice.png'].includes('tag-a1b2c3d4'), false);
     assert.equal(host._saves, 1);
     assert.equal(r.affectedKeys, 1);
+    assert.equal(r.removedRefCount, 1); // merge 替换 1 处引用，删除计数不为负
 
     const self = await exec('st_tag_delete', host, { tag_id: 'tag-e5f6g7h8', merge_into: 'tag-e5f6g7h8' });
     assert.equal(self.error, 'TAG_MERGE_SELF');
