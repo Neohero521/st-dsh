@@ -73,6 +73,10 @@ import {
     projectPowerUserList, projectPowerUserRead,
     buildPowerUserSetPlan, applyPowerUserChanges, buildPowerUserResetPlan,
 } from '../dsh/st-poweruser-read.js';
+import {
+    normalizeUiQueryArgs, projectUiQuery,
+    buildUiActionPlan, applyUiAction,
+} from '../dsh/st-ui-dom-read.js';
 import { normalizeApiRequestArgs, projectApiResponse } from '../dsh/st-api-read.js';
 import {
     normalizeRegexScope, buildRegexScript, locateRegexScript, projectRegexScripts,
@@ -3074,6 +3078,77 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 };
             } catch (err) {
                 return { ok: false, error: 'ST_POWERUSER_RESET_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // ============ v0.36.0 运行时 UI/DOM 操控（只读查询 + 受控 UI 动作） ============
+    const resolveUiDocument = (host) => {
+        if (host && host.document && typeof host.document.querySelectorAll === 'function') return host.document;
+        if (typeof document !== 'undefined' && document && typeof document.querySelectorAll === 'function') return document;
+        return null;
+    };
+
+    // 60) 页面 DOM 只读查询（low）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_ui_query',
+        description: '只读查询 SillyTavern 页面 DOM（对应 public/index.html 各设置面板）：按 CSS 选择器读取元素存在性、文本、表单值、勾选/禁用、可见性、位置尺寸、白名单属性或截断 outerHTML。mode=exists/summary/full/text/value/rect/visible/html，可选 root 根选择器与 limit。不执行脚本、不返回 cookie/存储、密码框值脱敏。只读，不修改界面。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                selector: { type: 'string', description: 'CSS 选择器，如 #send_textarea、#left-nav-panel、.drawer' },
+                mode: { type: 'string', enum: ['exists', 'summary', 'full', 'text', 'value', 'rect', 'visible', 'html'], description: '投影模式，默认 summary' },
+                limit: { type: 'integer', description: '最多返回元素数，默认 20，最大 100' },
+                root: { type: 'string', description: '可选根选择器，在其内部查询' },
+            },
+            required: ['selector'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const doc = resolveUiDocument(host);
+            if (!doc) return { ok: false, error: 'UI_DOCUMENT_UNAVAILABLE', message: '当前环境无 document，无法查询页面 DOM。' };
+            const norm = normalizeUiQueryArgs(args);
+            if (!norm.ok) return norm;
+            try {
+                return projectUiQuery(doc, norm.value);
+            } catch (err) {
+                return { ok: false, error: 'ST_UI_QUERY_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 61) 受控 UI 动作（高危审批）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_ui_action',
+        description: '在 SillyTavern 页面执行受控 UI 动作（高危，需审批）：click 点击、set_value 填 input/textarea/select（原生 setter + input/change 事件，兼容 jQuery/ST 监听）、set_checked 勾选 checkbox/radio、select_option 按值或文本选下拉、focus/blur、scroll_into_view、dispatch_event 派发白名单 UI 事件、submit 提交表单。multiple 批量（最多 10 个），逐目标返回 before/after 审计。明确不支持 eval、innerHTML/outerHTML 写、remove、页面跳转、任意属性写（属后续高权限注入层）。建议先用 st_ui_query 精确定位；不要对发送/删除/保存类危险按钮盲目 click。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                selector: { type: 'string', description: '目标 CSS 选择器' },
+                action: { type: 'string', enum: ['click', 'set_value', 'set_checked', 'select_option', 'focus', 'blur', 'scroll_into_view', 'dispatch_event', 'submit'], description: '动作类型' },
+                value: { type: ['string', 'boolean', 'number'], description: 'set_value 的值（清空传 ""）；set_checked 的布尔；select_option 的 option value/文本' },
+                event: { type: 'string', description: 'dispatch_event 事件类型（白名单：click/input/change/submit/keydown/keyup/keypress/focus/blur/mousedown/mouseup/touchstart/touchend/scroll/select）' },
+                multiple: { type: 'boolean', description: '是否对所有匹配执行，默认 false（仅第一个）' },
+                max_matches: { type: 'integer', description: 'multiple 时上限，默认 10' },
+                root: { type: 'string', description: '可选根选择器' },
+            },
+            required: ['selector', 'action'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const doc = resolveUiDocument(host);
+            if (!doc) return { ok: false, error: 'UI_DOCUMENT_UNAVAILABLE', message: '当前环境无 document，无法操作页面 DOM。' };
+            const plan = buildUiActionPlan(args);
+            if (!plan.ok) return plan;
+            try {
+                return applyUiAction(doc, plan);
+            } catch (err) {
+                return { ok: false, error: 'ST_UI_ACTION_ERROR', message: String(err?.message || err) };
             }
         },
     })));
