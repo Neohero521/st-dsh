@@ -411,6 +411,41 @@ test('st_persona_restore 默认上传缺头像', async () => {
     assert.equal(uploadCalls[0].opts.body.get('overwrite_name'), 'c.png');
 });
 
+test('st_persona_delete 头像 404 视为已删除并幂等清元数据', async () => {
+    const host = makeHost({ getRequestHeaders: () => ({}) });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: false, status: 404 });
+    const r = await exec('st_persona_delete', host, { id: 'a.png' });
+    globalThis.fetch = originalFetch;
+    assert.equal(r.ok, true);
+    assert.equal(r.deleted, true);
+    assert.equal(r.avatarMissing, true);
+    assert.equal(host.powerUser.personas['a.png'], undefined);
+    assert.equal(host.powerUser.persona_descriptions['a.png'], undefined);
+});
+
+test('st_persona_restore 缺头像优先 /img/user-default.png（ST1.19）', async () => {
+    const host = makeHost();
+    const downloadUrls = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+        const u = String(url);
+        if (u.includes('/api/avatars/upload')) {
+            return new Response(JSON.stringify({ path: 'uploaded.png' }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (u.includes('/api/avatars/get')) {
+            return new Response(JSON.stringify(['a.png', 'b.png']), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        downloadUrls.push(u);
+        return new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { 'content-type': 'image/png' } });
+    };
+    const backup = { personas: { 'c.png': '阿丙' }, persona_descriptions: {} };
+    const r = await exec('st_persona_restore', host, { backup });
+    globalThis.fetch = originalFetch;
+    assert.equal(r.ok, true);
+    assert.ok(downloadUrls.includes('/img/user-default.png'), `应使用 ST1.19 默认头像，实际下载: ${downloadUrls.join(',')}`);
+});
+
 test('st_persona_stats 只读汇总', async () => {
     const host = makeHost();
     const r = await exec('st_persona_stats', host, {});

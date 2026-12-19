@@ -4936,6 +4936,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             if (loc.error) return loc.error;
             const plan = planPersonaDelete(state.powerUser, loc.id, { chatPersona: state.chatMetadata?.persona });
             if (!plan.ok) return plan;
+            let avatarMissing = false;
             if (typeof fetch === 'function' && typeof host?.getRequestHeaders === 'function') {
                 let httpDeleted = false;
                 let httpError = null;
@@ -4945,8 +4946,15 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                         headers: host.getRequestHeaders(),
                         body: JSON.stringify({ avatar: loc.id }),
                     });
-                    httpDeleted = resp.ok;
-                    if (!resp.ok) httpError = `HTTP ${resp.status}`;
+                    if (resp.ok) {
+                        httpDeleted = true;
+                    } else if (resp.status === 404) {
+                        // 头像文件本就不存在：删除目标已达成，幂等继续清理本地元数据。
+                        httpDeleted = true;
+                        avatarMissing = true;
+                    } else {
+                        httpError = `HTTP ${resp.status}`;
+                    }
                 } catch (e) { httpError = String(e?.message || e); }
                 if (!httpDeleted) {
                     return { ok: false, error: 'PERSONA_AVATAR_DELETE_FAILED', message: `头像文件删除失败（${httpError}），已保留本地元数据。`, id: loc.id };
@@ -4957,7 +4965,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             if (plan.clearDefault) state.powerUser.default_persona = null;
             if (plan.clearChatLock && state.chatMetadata) { delete state.chatMetadata.persona; personaSaveMetadata(host); }
             personaSave(host);
-            return { ok: true, deleted: true, id: loc.id, name: plan.name, clearedDefault: plan.clearDefault, clearedChatLock: plan.clearChatLock };
+            return { ok: true, deleted: true, id: loc.id, name: plan.name, clearedDefault: plan.clearDefault, clearedChatLock: plan.clearChatLock, avatarMissing };
         },
     })));
 
@@ -5569,10 +5577,20 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             if (plan.setDefault) state.powerUser.default_persona = plan.setDefault;
             const avatarUploads = [];
             if (args.upload_missing_avatars !== false && plan.missingAvatars.length) {
-                const defUrl = host?.defaultUserAvatar || host?.default_user_avatar || '/img/default-avatar.png';
+                // ST 1.19 默认头像为 /img/user-default.png；旧版为 /img/default-avatar.png，按候选依次尝试。
+                const defaultCandidates = [
+                    host?.defaultUserAvatar,
+                    host?.default_user_avatar,
+                    '/img/user-default.png',
+                    '/img/default-avatar.png',
+                ].filter((u, i, arr) => typeof u === 'string' && u && arr.indexOf(u) === i);
                 for (const id of plan.missingAvatars) {
-                    const up = await personaUploadAvatar(host, id, { avatar_url: defUrl });
-                    avatarUploads.push({ id, ok: !!up.ok, path: up.path || null, error: up.error || null });
+                    let up = null;
+                    for (const defUrl of defaultCandidates) {
+                        up = await personaUploadAvatar(host, id, { avatar_url: defUrl });
+                        if (up.ok) break;
+                    }
+                    avatarUploads.push({ id, ok: !!up?.ok, path: up?.path || null, error: up?.error || null });
                 }
             }
             personaSave(host);
