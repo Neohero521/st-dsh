@@ -3390,16 +3390,37 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
     // ======================================================================
 
     let groupModuleCache = null;
-    const loadGroupChatModule = async () => {
+    const loadGroupChatModule = async (host) => {
+        // Node 单测可经 host.groupModule 注入 mock（与 tags/regex 模块注入同构）。
+        if (host && host.groupModule) return host.groupModule;
         if (groupModuleCache) return groupModuleCache;
+        const candidates = [];
         try {
-            if (typeof import.meta === 'undefined' || !import.meta.url) return null;
-            const url = new URL('../../../../group-chats.js', import.meta.url);
-            groupModuleCache = await import(url.href);
-            return groupModuleCache;
-        } catch {
-            return null;
+            if (typeof import.meta !== 'undefined' && import.meta.url) {
+                // 浏览器中扩展位于 /scripts/extensions/third-party/st-dsh/src/tools/，
+                // 官方模块在 /scripts/group-chats.js：绝对 pathname 最稳，相对五级兜底，旧四级保留兼容。
+                candidates.push(new URL('/scripts/group-chats.js', import.meta.url).href);
+                candidates.push(new URL('../../../../../group-chats.js', import.meta.url).href);
+                candidates.push(new URL('../../../../group-chats.js', import.meta.url).href);
+            }
+        } catch { /* import.meta.url 不可用 */ }
+        for (const href of candidates) {
+            try {
+                groupModuleCache = await import(href);
+                return groupModuleCache;
+            } catch { /* 尝试下一候选 */ }
         }
+        return null;
+    };
+
+    // HTTP 直写盘（/api/groups/edit）后，官方 group-chats.js 模块内存 groups 不会自动刷新；
+    // openGroupChat 对 !group.chats.includes(chatId) 静默 return，故打开前先 getGroups() 同步内存。
+    const refreshGroupChatMemory = async (host) => {
+        const mod = await loadGroupChatModule(host);
+        if (mod && typeof mod.getGroups === 'function') {
+            try { await mod.getGroups(); return true; } catch { return false; }
+        }
+        return false;
     };
 
     const fetchGroupCatalog = async (host) => {
@@ -3431,7 +3452,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 if (Array.isArray(s)) return { groups: s, source: 'injected' };
             } catch { /* fall through */ }
         }
-        const mod = await loadGroupChatModule();
+        const mod = await loadGroupChatModule(host);
         if (mod && Array.isArray(mod.groups) && mod.groups.length > 0) return { groups: mod.groups, source: 'client' };
         return { groups: null, source: 'none' };
     };
@@ -3855,33 +3876,41 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             result.groupId = groupId;
             result.groupName = groupName;
 
-            // 可选：打开（openGroupChat 要求 chatId 已在 group.chats，否则官方直接 return）。
+            // 可选：打开。官方 openGroupChat 要求 chatId 已在【前端内存】group.chats，否则静默 return；
+            // 插件经 HTTP 直写盘后内存 groups 不刷新，故先 getGroups() 同步，再打开并读盘校验 chat_id。
             if (plan.open) {
                 if (!linked || !groupId) {
                     result.warning = `${result.warning ? `${result.warning} ` : ''}open:true 需要先成功关联到群（openGroupChat 要求会话在 group.chats 中），本次未自动打开。`;
                 } else {
-                    let opened = false;
-                    if (typeof host.openGroupChat === 'function') {
+                    await refreshGroupChatMemory(host);
+                    let openFn = typeof host.openGroupChat === 'function' ? host.openGroupChat : null;
+                    if (!openFn) {
+                        const mod = await loadGroupChatModule(host);
+                        openFn = mod && typeof mod.openGroupChat === 'function' ? mod.openGroupChat : null;
+                    }
+                    let invoked = false;
+                    if (openFn) {
                         try {
-                            await host.openGroupChat(groupId, result.chatId);
-                            opened = true;
+                            await openFn(groupId, result.chatId);
+                            invoked = true;
                         } catch (err) {
                             result.warning = `自动打开失败：${String(err?.message || err)}`;
                         }
                     } else {
-                        const mod = await loadGroupChatModule();
-                        if (mod && typeof mod.openGroupChat === 'function') {
-                            try {
-                                await mod.openGroupChat(groupId, result.chatId);
-                                opened = true;
-                            } catch (err) {
-                                result.warning = `自动打开失败：${String(err?.message || err)}`;
-                            }
+                        result.warning = '会话已导入并关联，但宿主未暴露 openGroupChat，未自动打开。';
+                    }
+                    if (invoked) {
+                        // openGroupChat 无返回值；成功时内部 editGroup 把 group.chat_id 写盘，读盘确认。
+                        const afterCatalog = await fetchGroupCatalog(host);
+                        const afterLoc = afterCatalog ? locateGroup(afterCatalog, groupId) : null;
+                        const currentOnDisk = afterLoc && afterLoc.status === 'found'
+                            && String(afterLoc.group.chat_id ?? '') === result.chatId;
+                        if (currentOnDisk) {
+                            result.opened = result.chatId;
                         } else {
-                            result.warning = '会话已导入并关联，但宿主未暴露 openGroupChat，未自动打开。';
+                            result.warning = `${result.warning ? `${result.warning} ` : ''}已调用打开，但群当前 chat_id 未切换（前端内存可能未同步或会话未加载）；可在酒馆群聊列表手动打开该会话。`;
                         }
                     }
-                    if (opened) result.opened = result.chatId;
                 }
             }
             return result;

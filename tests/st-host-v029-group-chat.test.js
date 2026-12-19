@@ -37,7 +37,13 @@ function makeHost(overrides = {}) {
     const host = {
         groupId: null,
         getRequestHeaders: (opts) => ({ 'X-CSRF-Token': 'tok', ...(opts?.omitContentType ? {} : { 'Content-Type': 'application/json' }) }),
-        openGroupChat: async (groupId, chatId) => { calls.push(['openGroupChat', groupId, chatId]); return true; },
+        openGroupChat: async (groupId, chatId) => {
+            calls.push(['openGroupChat', groupId, chatId]);
+            // 模拟官方 openGroupChat 成功后 editGroup 把 chat_id 写盘（供执行器读盘校验）。
+            const target = (host._groups || []).find((x) => String(x.id) === String(groupId));
+            if (target) target.chat_id = chatId;
+            return true;
+        },
         fetch: async (url, init) => {
             calls.push(['fetch', url, init]);
             const body = init?.body;
@@ -64,7 +70,8 @@ function makeHost(overrides = {}) {
         _calls: calls,
         _lastForm: null,
         _lastJsonBody: null,
-        _groups: GROUPS,
+        // 每个 host 独立深拷贝，避免 open mock 写 chat_id 污染共享 GROUPS 影响后续 delete 用例。
+        _groups: GROUPS.map((g) => ({ ...g, chats: [...(g.chats || [])] })),
         ...overrides,
     };
     return host;
@@ -333,6 +340,44 @@ test('st_group_chat_import：open:true 但未关联群 → warning 不打开', a
     assert.equal(r.ok, true);
     assert.match(r.warning || '', /open:true/);
     assert.ok(!host._calls.some((c) => c[0] === 'openGroupChat'));
+});
+
+test('st_group_chat_import：open 调用但 chat_id 未写盘（守卫静默 return）→ 不谎报 opened 并 warning', async () => {
+    const host = makeHost({
+        openGroupChat: async () => true, // 模拟官方 !includes 守卫静默 return，不写 chat_id
+        _route: (url) => {
+            if (url === '/api/groups/all') return jsonResp(GROUPS); // 固定 chat_id=c1
+            if (url === '/api/chats/group/import') return jsonResp({ res: 'chat-open-2' });
+            if (url === '/api/groups/edit') return jsonResp({ ok: true });
+            return jsonResp({ ok: true });
+        },
+    });
+    const r = await exec('st_group_chat_import', host, { content: GROUP_JSONL, group_id: 'g1', open: true });
+    assert.equal(r.ok, true);
+    assert.equal(r.linked, true);
+    assert.equal(r.opened, undefined);
+    assert.match(r.warning || '', /chat_id 未切换/);
+});
+
+test('st_group_chat_import：无 host.openGroupChat 时经 groupModule 先 getGroups 刷新再打开', async () => {
+    const modCalls = [];
+    const host = makeHost({
+        openGroupChat: undefined, // 强制走动态模块分支
+        groupModule: {
+            getGroups: async () => { modCalls.push('getGroups'); return true; },
+            openGroupChat: async (groupId, chatId) => {
+                modCalls.push(['modOpen', groupId, chatId]);
+                const target = (host._groups || []).find((x) => String(x.id) === String(groupId));
+                if (target) target.chat_id = chatId;
+                return true;
+            },
+        },
+    });
+    const r = await exec('st_group_chat_import', host, { content: GROUP_JSONL, group_id: 'g1', open: true });
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.opened, '2026-12-19@12h00m00s000ms');
+    assert.ok(modCalls.includes('getGroups'));
+    assert.ok(modCalls.some((c) => Array.isArray(c) && c[0] === 'modOpen' && c[2] === r.opened));
 });
 
 test('st_group_chat_import：服务端 error:true / HTTP 400 拒绝', async () => {
