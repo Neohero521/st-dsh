@@ -1,5 +1,5 @@
 // src/tools/st-host.js
-// 酒馆宿主动作工具集（v0.20.0 为 41 个工具 = 18 low + 23 high；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
+// 酒馆宿主动作工具集（v0.21.0 为 46 个工具 = 20 low + 26 high；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
 // 让 dsh agent 在审批管线保护下操控 SillyTavern 四大面：
 //   ① 聊天消息：st_chat_list / st_chat_search / st_chat_export / st_message_delete /
 //               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate /
@@ -12,6 +12,8 @@
 //               st_model_list / st_model_select / st_api_source_switch
 //   ④ STscript 与设置/变量：st_slash / st_slash_commands / st_macro / st_settings_read /
 //               st_settings_write / st_mvu_read / st_mvu_write / st_get_context
+//   ⑤ 生成预设（v0.21.0）：st_preset_list / st_preset_read / st_preset_select /
+//               st_preset_write / st_preset_delete（走官方 PresetManager，按 apiId 分域）
 // 风险分级：
 //   只读低危（risk=low，默认自动放行）：所有 *_list/*_read/*_search/status/export/macro/context；
 //   写/执行高危（risk=high，经 approval 弹卡，默认拒绝无 UI 场景）：删除/编辑消息、重命名聊天、
@@ -39,6 +41,11 @@ import {
     normalizeChatOpenArgs, normalizeChatDeleteArgs, normalizeSystemMessageArgs, buildSystemChatMessage,
     isSameChatFile,
 } from '../dsh/st-host-read.js';
+import {
+    normalizePresetApiId, normalizePresetName, findPresetEntry, projectPresetList,
+    projectPresetValues, normalizePresetWriteArgs, planPresetMerge, summarizeChanges,
+    normalizePresetDeleteArgs, normalizePresetSelectArgs, presetNameEquals,
+} from '../dsh/st-preset-read.js';
 
 function hostUnavailable() {
     return { ok: false, error: 'ST_HOST_UNAVAILABLE', message: '当前不在 SillyTavern 宿主内或 getContext 不可用，无法操作酒馆。' };
@@ -227,6 +234,44 @@ function requireString(value, field, max = 4000) {
     const s = String(value ?? '').trim();
     if (!s) throw new Error(`参数 ${field} 必填且为非空字符串`);
     return truncateChars(s, max);
+}
+
+/**
+ * 解析官方 PresetManager（v0.21.0）。
+ * apiId 传 null/空时由官方 getPresetManager('') 回退当前 main_api；
+ * 对应域的管理器未在 DOM 注册（如某类生成源面板未初始化）返回结构化不可用错误。
+ */
+function resolvePresetManager(host, apiId) {
+    if (!host || typeof host.getPresetManager !== 'function') {
+        return {
+            error: {
+                ok: false,
+                error: 'ST_PRESET_MANAGER_UNAVAILABLE',
+                message: '当前酒馆上下文未暴露 getPresetManager（需要 SillyTavern 1.12+，且在酒馆页面内运行）。',
+            },
+        };
+    }
+    let mgr = null;
+    try { mgr = host.getPresetManager(apiId || '') || null; }
+    catch (e) {
+        return {
+            error: {
+                ok: false,
+                error: 'ST_PRESET_MANAGER_ERROR',
+                message: `获取预设管理器失败：${String(e?.message || e)}`,
+            },
+        };
+    }
+    if (!mgr) {
+        return {
+            error: {
+                ok: false,
+                error: 'ST_PRESET_API_UNAVAILABLE',
+                message: `当前酒馆没有为 apiId「${apiId || '(当前)'}」注册预设管理器（该生成源可能未启用/面板未初始化）。`,
+            },
+        };
+    }
+    return { mgr };
 }
 
 /** 注册 ST 宿主工具到 dsh 工具注册表；返回注销函数。 */
@@ -1952,6 +1997,359 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 };
             } catch (err) {
                 return { ok: false, error: 'ST_SYSTEM_MESSAGE_ERROR', message: String(err?.message || err), index };
+            }
+        },
+    })));
+
+    // ===== v0.21.0 生成预设管理（官方 PresetManager；2 low + 3 high） =====
+
+    // 42) 预设列表（只读）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_preset_list',
+        description: '列出指定生成源（apiId，如 openai 聊天补全 / textgenerationwebui / kobold / novel / context 上下文模板 / instruct 指令模板 / sysprompt 系统提示词 / reasoning 推理模板）下的全部预设名与当前选中项。只读。apiId 省略时使用酒馆当前生成源。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                apiId: {
+                    type: 'string',
+                    enum: ['openai', 'textgenerationwebui', 'kobold', 'koboldhorde', 'novel', 'context', 'instruct', 'sysprompt', 'reasoning'],
+                    description: '预设域；省略=当前主 API。koboldhorde 自动按 kobold 处理。',
+                },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const normApi = normalizePresetApiId(args.apiId);
+            if (!normApi.ok) return normApi;
+            const mr = resolvePresetManager(host, normApi.apiId);
+            if (mr.error) return mr.error;
+            const mgr = mr.mgr;
+            try {
+                const list = mgr.getPresetList() || {};
+                let selected = '';
+                try { selected = mgr.getSelectedPresetName() || ''; } catch { /* 旧版本无此方法 */ }
+                const effectiveApi = mgr.apiId || normApi.apiId || null;
+                return { ok: true, ...projectPresetList(effectiveApi, list, selected) };
+            } catch (err) {
+                return { ok: false, error: 'ST_PRESET_LIST_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 43) 读取单个预设内容（只读；默认只回键名，fields 指定字段/点路径）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_preset_read',
+        description: '读取某个预设的配置。为避免一次返回超大对象，不传 fields 时只返回顶层字段名与数量；传 fields（顶层键或点路径，如 ["temperature","prompts.0.name"]）时返回对应值，缺失路径标记 __missing。name 省略时读当前选中预设。只读。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                apiId: { type: 'string', enum: ['openai', 'textgenerationwebui', 'kobold', 'koboldhorde', 'novel', 'context', 'instruct', 'sysprompt', 'reasoning'], description: '预设域；省略=当前主 API。' },
+                name: { type: 'string', description: '预设显示名；省略=当前选中预设。' },
+                fields: { type: 'array', items: { type: 'string' }, description: '要读取的顶层键或点路径；省略则只返回键名清单。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const normApi = normalizePresetApiId(args.apiId);
+            if (!normApi.ok) return normApi;
+            const mr = resolvePresetManager(host, normApi.apiId);
+            if (mr.error) return mr.error;
+            const mgr = mr.mgr;
+            try {
+                const list = mgr.getPresetList() || {};
+                const effectiveApi = mgr.apiId || normApi.apiId;
+                let wanted = args.name;
+                if (!String(wanted ?? '').trim()) {
+                    try { wanted = mgr.getSelectedPresetName(); } catch { wanted = ''; }
+                }
+                const found = findPresetEntry(effectiveApi, list, wanted);
+                if (!found.ok) return found;
+                if (!found.preset || typeof found.preset !== 'object') {
+                    return {
+                        ok: false,
+                        error: 'ST_PRESET_BODY_UNAVAILABLE',
+                        message: `预设「${wanted}」的内容未在内存预设列表中就绪，可先 st_preset_select 切换一次再读。`,
+                        names: found.names,
+                    };
+                }
+                const fields = Array.isArray(args.fields) ? args.fields.map((f) => String(f)) : null;
+                return {
+                    ok: true,
+                    apiId: effectiveApi,
+                    name: found.preset.name || String(wanted),
+                    ...projectPresetValues(found.preset, fields),
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_PRESET_READ_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 44) 切换当前预设（高危：改变后续生成参数）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_preset_select',
+        description: '把指定生成源的当前预设切换为 name（等价于在预设下拉框选择它，会立即加载该预设的全部生成参数/提示词配置）。高危，需要用户审批；不会修改预设文件本身。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                apiId: { type: 'string', enum: ['openai', 'textgenerationwebui', 'kobold', 'koboldhorde', 'novel', 'context', 'instruct', 'sysprompt', 'reasoning'], description: '预设域；省略=当前主 API。' },
+                name: { type: 'string', description: '要切换到的预设名（必填）。' },
+            },
+            required: ['name'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const normApi = normalizePresetApiId(args.apiId);
+            if (!normApi.ok) return normApi;
+            const normName = normalizePresetSelectArgs(args);
+            if (!normName.ok) return normName;
+            const mr = resolvePresetManager(host, normApi.apiId);
+            if (mr.error) return mr.error;
+            const mgr = mr.mgr;
+            try {
+                const list = mgr.getPresetList() || {};
+                const effectiveApi = mgr.apiId || normApi.apiId;
+                const found = findPresetEntry(effectiveApi, list, normName.name);
+                if (!found.ok) return found;
+
+                // 官方 selectPreset 接收 option value；优先用官方 findPreset 解析。
+                let value = found.value ?? found.index;
+                try {
+                    if (typeof mgr.findPreset === 'function') {
+                        const official = mgr.findPreset(normName.name);
+                        if (official !== undefined && official !== null) value = official;
+                    }
+                } catch { /* 用本地解析值 */ }
+
+                if (typeof mgr.selectPreset !== 'function') {
+                    return { ok: false, error: 'ST_PRESET_SELECT_UNAVAILABLE', message: '该预设管理器不支持 selectPreset。' };
+                }
+                await mgr.selectPreset(value);
+                let selected = normName.name;
+                try { selected = mgr.getSelectedPresetName() || selected; } catch { /* ignore */ }
+                return { ok: true, apiId: effectiveApi, selected, value };
+            } catch (err) {
+                return { ok: false, error: 'ST_PRESET_SELECT_FAILED', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 45) 写入/新建预设字段（高危：深合并落盘）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_preset_write',
+        description: '深合并修改并保存一个预设：values 为嵌套对象或点路径键值（数组/标量整体替换，普通对象递归合并），经官方 PresetManager.savePreset 落盘。目标不存在时需显式 createIfMissing=true 且 createFromCurrent=true（以当前生成设置为基底另存）。apply=true 时保存后立即切换到该预设使其生效，否则只改文件、不影响当前会话。高危，需要审批；禁止写入疑似密钥字段与原型路径。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                apiId: { type: 'string', enum: ['openai', 'textgenerationwebui', 'kobold', 'koboldhorde', 'novel', 'context', 'instruct', 'sysprompt', 'reasoning'], description: '预设域；省略=当前主 API。' },
+                name: { type: 'string', description: '目标预设名；省略=当前选中预设（新建时必须显式提供）。' },
+                values: { type: 'object', description: '要深合并的字段，如 {"temperature":0.8,"top_p":0.9} 或点路径 {"prompts.0.enabled":false}。' },
+                createIfMissing: { type: 'boolean', description: '目标不存在时允许新建，默认 false。' },
+                createFromCurrent: { type: 'boolean', description: '新建时以当前内存生成设置为基底（等价“另存为”），默认 false。' },
+                apply: { type: 'boolean', description: '保存后是否立即切换选中使其生效，默认 false（仅写文件）。' },
+            },
+            required: ['values'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const normApi = normalizePresetApiId(args.apiId);
+            if (!normApi.ok) return normApi;
+            const normWrite = normalizePresetWriteArgs(args);
+            if (!normWrite.ok) return normWrite;
+
+            const mr = resolvePresetManager(host, normApi.apiId);
+            if (mr.error) return mr.error;
+            const mgr = mr.mgr;
+            const effectiveApi = mgr.apiId || normApi.apiId;
+
+            let target = String(args.name ?? '').trim();
+            if (!target) {
+                try { target = mgr.getSelectedPresetName() || ''; } catch { target = ''; }
+            }
+            const normTarget = normalizePresetName(target);
+            if (!normTarget.ok) return normTarget;
+            if (!normTarget.name) {
+                return { ok: false, error: 'INVALID_ARGS', message: '无法确定写入的预设名：当前没有选中预设时必须显式传 name（新建也需提供）。' };
+            }
+            target = normTarget.name;
+
+            try {
+                const list = mgr.getPresetList() || {};
+                const found = findPresetEntry(effectiveApi, list, target);
+                const exists = found.ok && found.preset && typeof found.preset === 'object';
+                let base = null;
+                let created = false;
+
+                if (exists) {
+                    base = found.preset;
+                } else {
+                    if (!normWrite.createIfMissing) {
+                        return {
+                            ok: false,
+                            error: 'ST_PRESET_NOT_FOUND',
+                            message: `预设「${target}」不存在；如要以当前生成设置另存为新预设，请同时传 createIfMissing=true 与 createFromCurrent=true。`,
+                            names: found.names,
+                        };
+                    }
+                    if (!normWrite.createFromCurrent || typeof mgr.getPresetSettings !== 'function') {
+                        return {
+                            ok: false,
+                            error: 'ST_PRESET_CREATE_BASE_UNAVAILABLE',
+                            message: '新建预设需要 createFromCurrent=true，且管理器支持 getPresetSettings（以当前设置为基底）。',
+                        };
+                    }
+                    try { base = mgr.getPresetSettings() || {}; }
+                    catch (e) {
+                        return { ok: false, error: 'ST_PRESET_CREATE_BASE_FAILED', message: String(e?.message || e) };
+                    }
+                    if (typeof base !== 'object' || Array.isArray(base)) base = {};
+                    created = true;
+                }
+
+                const plan = planPresetMerge(base, normWrite.leaves);
+                if (!plan.ok) return plan;
+
+                // 高级格式域靠 preset.name 标识对象，落盘前强制对齐目标名。
+                if (['context', 'instruct', 'sysprompt', 'reasoning'].includes(effectiveApi)) {
+                    plan.merged.name = target;
+                }
+
+                if (!created && plan.changedCount === 0) {
+                    return {
+                        ok: true, noop: true, saved: false, applied: false,
+                        apiId: effectiveApi, name: target, changedCount: 0,
+                        message: '所有字段与现值相同，未触发保存。',
+                    };
+                }
+
+                if (typeof mgr.savePreset !== 'function') {
+                    return { ok: false, error: 'ST_PRESET_SAVE_UNAVAILABLE', message: '该预设管理器不支持 savePreset。' };
+                }
+                try {
+                    await mgr.savePreset(target, plan.merged);
+                } catch (e) {
+                    return { ok: false, error: 'ST_PRESET_SAVE_FAILED', message: String(e?.message || e), apiId: effectiveApi, name: target };
+                }
+
+                let applied = false;
+                let selected = null;
+                if (normWrite.apply) {
+                    try {
+                        let value = target;
+                        if (typeof mgr.findPreset === 'function') {
+                            const v = mgr.findPreset(target);
+                            if (v !== undefined && v !== null) value = v;
+                        }
+                        await mgr.selectPreset(value);
+                        applied = true;
+                        try { selected = mgr.getSelectedPresetName() || target; } catch { selected = target; }
+                    } catch (e) {
+                        return {
+                            ok: true,
+                            saved: true,
+                            applied: false,
+                            apiId: effectiveApi,
+                            name: target,
+                            created,
+                            changedCount: plan.changedCount,
+                            changes: summarizeChanges(plan.changed),
+                            selectWarning: `预设已保存，但切换生效失败：${String(e?.message || e)}`,
+                        };
+                    }
+                }
+
+                return {
+                    ok: true,
+                    saved: true,
+                    applied,
+                    selected,
+                    apiId: effectiveApi,
+                    name: target,
+                    created,
+                    changedCount: plan.changedCount,
+                    changes: summarizeChanges(plan.changed),
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_PRESET_WRITE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 46) 删除预设（高危；删当前选中需显式 allowCurrent）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_preset_delete',
+        description: '删除指定生成源下的一个预设文件（不可恢复）。若它正是当前选中预设，必须显式传 allowCurrent=true（删除后酒馆会自动改选其他预设）；内置 GUI 占位项禁止删除。高危，需要审批。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                apiId: { type: 'string', enum: ['openai', 'textgenerationwebui', 'kobold', 'koboldhorde', 'novel', 'context', 'instruct', 'sysprompt', 'reasoning'], description: '预设域；省略=当前主 API。' },
+                name: { type: 'string', description: '要删除的预设名（必填，不允许按“当前选中”歧义删除）。' },
+                allowCurrent: { type: 'boolean', description: '当目标正是当前选中预设时，必须为 true 才允许删除，默认 false。' },
+            },
+            required: ['name'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const normApi = normalizePresetApiId(args.apiId);
+            if (!normApi.ok) return normApi;
+            const normDel = normalizePresetDeleteArgs(args);
+            if (!normDel.ok) return normDel;
+            const mr = resolvePresetManager(host, normApi.apiId);
+            if (mr.error) return mr.error;
+            const mgr = mr.mgr;
+            const effectiveApi = mgr.apiId || normApi.apiId;
+            try {
+                const list = mgr.getPresetList() || {};
+                const found = findPresetEntry(effectiveApi, list, normDel.name);
+                if (!found.ok) return found;
+
+                let selected = '';
+                try { selected = mgr.getSelectedPresetName() || ''; } catch { selected = ''; }
+                if (selected && presetNameEquals(selected, normDel.name) && !normDel.allowCurrent) {
+                    return {
+                        ok: false,
+                        error: 'ST_PRESET_DELETE_CURRENT_FORBIDDEN',
+                        message: `「${normDel.name}」是当前选中预设；删除后酒馆会自动改选其他预设。确认要删请传 allowCurrent=true。`,
+                        selected,
+                    };
+                }
+
+                if (typeof mgr.deletePreset !== 'function') {
+                    return { ok: false, error: 'ST_PRESET_DELETE_UNAVAILABLE', message: '该预设管理器不支持 deletePreset。' };
+                }
+                try {
+                    await mgr.deletePreset(normDel.name);
+                } catch (e) {
+                    return { ok: false, error: 'ST_PRESET_DELETE_FAILED', message: String(e?.message || e) };
+                }
+
+                // 删除后复查（官方 deletePreset 会 updateList）；仍存在则提示可能被拒。
+                let stillExists = false;
+                try {
+                    const after = mgr.getPresetList() || {};
+                    stillExists = findPresetEntry(effectiveApi, after, normDel.name).ok;
+                } catch { /* ignore */ }
+                if (stillExists) {
+                    return { ok: false, error: 'ST_PRESET_DELETE_FAILED', message: `酒馆未删除预设「${normDel.name}」（可能为受保护内置项或删除被取消）。` };
+                }
+                return { ok: true, deleted: normDel.name, apiId: effectiveApi, wasSelected: selected === normDel.name };
+            } catch (err) {
+                return { ok: false, error: 'ST_PRESET_DELETE_ERROR', message: String(err?.message || err) };
             }
         },
     })));
