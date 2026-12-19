@@ -1,5 +1,5 @@
 // src/tools/st-host.js
-// 酒馆宿主动作工具集（v0.25.0 为 58 个工具 = 23 low + 35 high；v0.24.0 为 54 = 22+32；v0.23.0 为 52 = 21+31；v0.22.0 为 47 = 20+27；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
+// 酒馆宿主动作工具集（v0.26.0 为 62 个工具 = 24 low + 38 high；v0.25.0 为 58 = 23+35；v0.24.0 为 54 = 22+32；v0.23.0 为 52 = 21+31；v0.22.0 为 47 = 20+27；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
 // 让 dsh agent 在审批管线保护下操控 SillyTavern 四大面：
 //   ① 聊天消息：st_chat_list / st_chat_search / st_chat_export / st_message_delete /
 //               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate /
@@ -22,6 +22,8 @@
 //               经 getContext().variables 官方适配器 get/set/add/inc/dec/delete。
 //   ⑨ 快速回复 QR（v0.25.0）：st_qr_set_read/create/update/delete，整组经
 //               /api/quick-replies/save|delete 原子写，读走 /api/settings/get 的 quickReplyPresets。
+//   ⑩ 群聊配置（v0.26.0）：st_group_config_read/create/update/delete，经 /api/groups/all 实时读、
+//               /create 建、/edit 先 merge 整覆盖、/delete 删群（连带群聊 jsonl，高危审批）。
 // 风险分级：
 //   只读低危（risk=low，默认自动放行）：所有 *_list/*_read/*_search/status/export/macro/context；
 //   写/执行高危（risk=high，经 approval 弹卡，默认拒绝无 UI 场景）：删除/编辑消息、重命名聊天、
@@ -68,6 +70,11 @@ import {
     normalizeQrSetName, buildQrSet, mergeQrEntries,
     projectQrSetList, projectQrSetFull, projectQrSetSummary, locateQrSet,
 } from '../dsh/st-qr-read.js';
+import {
+    normalizeGroupId, normalizeGroupName, normalizeGroupMembers,
+    normalizeActivationStrategy, normalizeGenerationMode, normalizeAutoModeDelay,
+    buildGroupCreate, mergeGroupUpdate, projectGroupSummary, projectGroupFull, locateGroup,
+} from '../dsh/st-group-read.js';
 
 function hostUnavailable() {
     return { ok: false, error: 'ST_HOST_UNAVAILABLE', message: '当前不在 SillyTavern 宿主内或 getContext 不可用，无法操作酒馆。' };
@@ -3241,6 +3248,314 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 return { ok: false, error: 'ST_QR_DELETE_ERROR', status: del.status, message: del.message || `删除失败 HTTP ${del.status}：${String(del.text || '').slice(0, 300)}` };
             }
             return { ok: true, deleted: true, name: nameNorm.name };
+        },
+    })));
+
+    // ======================================================================
+    // v0.26.0 群聊配置（Group Chat）整组 CRUD
+    // 读：host.groups 注入 → POST /api/groups/all 实时 → 客户端 group-chats.js groups 降级
+    // 写：host.groupCreate/groupEdit/groupDelete 注入 → /api/groups/create|edit|delete
+    // 关键：/edit 整 body 覆盖，必须先 /all 取 existing merge；chats/chat_id 不开放写。
+    // ======================================================================
+
+    let groupModuleCache = null;
+    const loadGroupChatModule = async () => {
+        if (groupModuleCache) return groupModuleCache;
+        try {
+            if (typeof import.meta === 'undefined' || !import.meta.url) return null;
+            const url = new URL('../../../../group-chats.js', import.meta.url);
+            groupModuleCache = await import(url.href);
+            return groupModuleCache;
+        } catch {
+            return null;
+        }
+    };
+
+    const fetchGroupCatalog = async (host) => {
+        const http = hostFetch(host);
+        if (typeof http !== 'function') return null;
+        try {
+            const headers = {};
+            if (typeof host.getRequestHeaders === 'function') Object.assign(headers, host.getRequestHeaders() || {});
+            const resp = await http('/api/groups/all', { method: 'POST', headers, cache: 'no-cache' });
+            if (!resp.ok) return null;
+            const data = await resp.json().catch(() => null);
+            return Array.isArray(data) ? data : null;
+        } catch {
+            return null;
+        }
+    };
+
+    const resolveGroupCatalog = async (host) => {
+        if (Array.isArray(host?.groups)) return { groups: host.groups, source: 'injected' };
+        if (typeof host?.groups === 'function') {
+            try {
+                const s = await host.groups();
+                if (Array.isArray(s)) return { groups: s, source: 'injected' };
+            } catch { /* fall through */ }
+        }
+        const catalog = await fetchGroupCatalog(host);
+        if (catalog) return { groups: catalog, source: 'groups-all' };
+        const mod = await loadGroupChatModule();
+        if (mod && Array.isArray(mod.groups) && mod.groups.length > 0) return { groups: mod.groups, source: 'client' };
+        return { groups: null, source: 'none' };
+    };
+
+    const groupPost = async (host, path, bodyObj) => {
+        if (path === '/api/groups/create' && typeof host?.groupCreate === 'function') {
+            const result = await host.groupCreate(bodyObj);
+            return { ok: true, status: 200, injected: true, result };
+        }
+        if (path === '/api/groups/edit' && typeof host?.groupEdit === 'function') {
+            const result = await host.groupEdit(bodyObj);
+            return { ok: true, status: 200, injected: true, result };
+        }
+        if (path === '/api/groups/delete' && typeof host?.groupDelete === 'function') {
+            const result = await host.groupDelete(bodyObj.id);
+            return { ok: true, status: 200, injected: true, result };
+        }
+        const http = hostFetch(host);
+        if (typeof http !== 'function') return { ok: false, status: 0, error: 'ST_HTTP_UNAVAILABLE' };
+        const headers = { 'Content-Type': 'application/json' };
+        if (typeof host.getRequestHeaders === 'function') Object.assign(headers, host.getRequestHeaders() || {});
+        let resp;
+        try {
+            resp = await http(path, { method: 'POST', headers, cache: 'no-cache', body: JSON.stringify(bodyObj) });
+        } catch (err) {
+            return { ok: false, status: 0, error: 'ST_GROUP_REQUEST_ERROR', message: String(err?.message || err) };
+        }
+        const text = await resp.text().catch(() => '');
+        let data = null;
+        try { data = JSON.parse(text); } catch { /* 非 JSON 响应 */ }
+        return { ok: resp.ok, status: resp.status, text, data };
+    };
+
+    const readBackGroup = async (host, id) => {
+        const catalog = await fetchGroupCatalog(host);
+        if (catalog) {
+            const loc = locateGroup(catalog, id);
+            if (loc.status === 'found') return loc.group;
+        }
+        const src = await resolveGroupCatalog(host);
+        if (!src.groups) return null;
+        const loc = locateGroup(src.groups, id);
+        return loc.status === 'found' ? loc.group : null;
+    };
+
+    const groupCharacters = (host) => (Array.isArray(host?.characters) ? host.characters : []);
+
+    const groupLocatorKey = (args) => {
+        const key = args.id !== undefined && args.id !== null && String(args.id).trim() !== '' ? args.id : args.name;
+        return key === undefined || key === null ? '' : String(key).trim();
+    };
+
+    // 59) 群聊配置读取（low）：无 id/name 列摘要；带 id 或 name 读全文。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_group_config_read',
+        description: '读取 SillyTavern 群聊（Group Chat）配置：不带 id/name 列出全部群摘要（id/群名/成员数/激活策略/生成模式/收藏/自动回复/群聊数/头像）；带 id 或 name 返回该群完整配置（members/disabled_members、activation_strategy、generation_mode、auto_mode_delay、join 前后缀、chats、avatar_url 等）。只读，不修改。注意与 st_group_list（运行时群列表）/st_group_select（切换当前群）区分。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '群 id（服务端 Date.now() 数字串）；优先于 name。' },
+                name: { type: 'string', description: '群名（id 缺省时按名称精确匹配，重名会返回 ambiguous）。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const src = await resolveGroupCatalog(host);
+            if (!src.groups) {
+                return { ok: false, error: 'ST_GROUP_UNAVAILABLE', message: '无法访问群聊配置：无注入数据源、group-chats 未加载且宿主无可用 fetch。' };
+            }
+            const key = groupLocatorKey(args);
+            if (!key) {
+                const groups = src.groups
+                    .map((g) => projectGroupSummary(g))
+                    .filter(Boolean)
+                    .sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh'));
+                return { ok: true, source: src.source, count: groups.length, groups };
+            }
+            const loc = locateGroup(src.groups, key);
+            if (loc.status === 'not_found') return { ok: false, error: 'GROUP_NOT_FOUND', message: `未找到群「${key}」。` };
+            if (loc.status === 'ambiguous') return { ok: false, error: 'GROUP_AMBIGUOUS', message: `存在 ${loc.matches} 个同名群，请改用 id 定位。` };
+            return { ok: true, source: src.source, ...projectGroupFull(loc.group, { characters: groupCharacters(host) }) };
+        },
+    })));
+
+    // 60) 群聊配置新建（high）。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_group_config_create',
+        description: '新建一个 SillyTavern 群聊（POST /api/groups/create，服务端生成 id 与默认 chat_id/chats）。可提供 name、members（角色 avatar 文件名或角色名数组，角色名会按宿主角色表解析为 avatar）、avatar_url、allow_self_responses、activation_strategy（0 自然/1 列表/2 手动/3 池化）、generation_mode（0 轮流/1 追加/2 追加含禁用）、disabled_members、fav、auto_mode_delay（秒 1-3600）、generation_mode_join_prefix/suffix。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: '群名（1..100 字符；省略时服务端用 New Group）。' },
+                members: { type: 'array', items: { type: 'string' }, description: '成员 avatar 文件名或角色名数组；角色名自动解析为 avatar。' },
+                avatar_url: { type: 'string', description: '群头像 URL/相对路径，可空。' },
+                allow_self_responses: { type: 'boolean', description: '是否允许群成员自我回复，默认 false。' },
+                activation_strategy: { type: 'string', description: '激活策略：NATURAL/LIST/MANUAL/POOLED 或 0/1/2/3，默认 NATURAL。' },
+                generation_mode: { type: 'string', description: '生成模式：SWAP/APPEND/APPEND_DISABLED 或 0/1/2，默认 SWAP。' },
+                disabled_members: { type: 'array', items: { type: 'string' }, description: '被禁用成员 avatar/角色名数组。' },
+                fav: { type: 'boolean', description: '是否收藏，默认 false。' },
+                auto_mode_delay: { type: 'number', description: '自动模式延迟秒数（1-3600），默认 5。' },
+                generation_mode_join_prefix: { type: 'string', description: 'APPEND 模式成员拼接前缀模板。' },
+                generation_mode_join_suffix: { type: 'string', description: 'APPEND 模式成员拼接后缀模板。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const built = buildGroupCreate(args, { characters: groupCharacters(host) });
+            if (!built.ok) return built;
+
+            const saved = await groupPost(host, '/api/groups/create', built.group);
+            if (!saved.ok) {
+                return { ok: false, error: 'ST_GROUP_CREATE_ERROR', status: saved.status, message: saved.message || `创建失败 HTTP ${saved.status}：${String(saved.text || '').slice(0, 300)}` };
+            }
+            const createdId = saved.data?.id || saved.result?.id || null;
+            const readback = createdId ? await readBackGroup(host, createdId) : null;
+            return {
+                ok: true, created: true, id: createdId, name: built.group.name,
+                memberCount: built.group.members.length, disabledCount: built.group.disabled_members.length,
+                unresolvedMembers: built.unresolved,
+                readback: readback ? projectGroupSummary(readback) : null,
+            };
+        },
+    })));
+
+    // 61) 群聊配置更新（high）：先 /all merge 整覆盖；members/disabled_members 支持 replace/add/remove。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_group_config_update',
+        description: '更新已有 SillyTavern 群聊配置：先读取 /api/groups/all 取全量对象 merge，再整体 POST /api/groups/edit（避免整 body 覆盖丢失 chats/chat_id）。标量字段仅覆盖显式传入项；members/disabled_members 配合 memberOp/disabledOp：replace（默认整体替换）、add（追加去重）、remove（按 avatar/角色名移除）。chats/chat_id 为高危关联键，本工具不开放修改。不存在时默认报错，createIfMissing:true 可新建。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '目标群 id（优先于 name）。' },
+                name: { type: 'string', description: '目标群名（id 缺省时按名称定位）。' },
+                members: { type: 'array', items: { type: 'string' }, description: '成员数组（avatar/角色名）。' },
+                memberOp: { type: 'string', enum: ['replace', 'add', 'remove'], description: 'members 操作，默认 replace。' },
+                disabled_members: { type: 'array', items: { type: 'string' }, description: '禁用成员数组。' },
+                disabledOp: { type: 'string', enum: ['replace', 'add', 'remove'], description: 'disabled_members 操作，默认 replace。' },
+                avatar_url: { type: 'string', description: '群头像 URL/相对路径。' },
+                allow_self_responses: { type: 'boolean', description: '允许自我回复。' },
+                activation_strategy: { type: 'string', description: 'NATURAL/LIST/MANUAL/POOLED 或 0-3。' },
+                generation_mode: { type: 'string', description: 'SWAP/APPEND/APPEND_DISABLED 或 0-2。' },
+                fav: { type: 'boolean', description: '收藏。' },
+                auto_mode_delay: { type: 'number', description: '自动模式延迟秒数（1-3600）。' },
+                generation_mode_join_prefix: { type: 'string', description: '拼接前缀模板。' },
+                generation_mode_join_suffix: { type: 'string', description: '拼接后缀模板。' },
+                createIfMissing: { type: 'boolean', description: '群不存在时是否新建，默认 false。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const key = groupLocatorKey(args);
+            if (!key) return { ok: false, error: 'GROUP_LOCATOR_REQUIRED', message: '请提供 id 或 name 定位目标群。' };
+
+            const src = await resolveGroupCatalog(host);
+            if (!src.groups) return { ok: false, error: 'ST_GROUP_UNAVAILABLE', message: '无法访问群聊配置数据源。' };
+            const loc = locateGroup(src.groups, key);
+            if (loc.status === 'ambiguous') return { ok: false, error: 'GROUP_AMBIGUOUS', message: `存在 ${loc.matches} 个同名群，请改用 id 定位。` };
+
+            if (loc.status === 'not_found') {
+                if (args.createIfMissing !== true) {
+                    return { ok: false, error: 'GROUP_NOT_FOUND', message: `群「${key}」不存在；可传 createIfMissing:true 新建，或改用 st_group_config_create。` };
+                }
+                const createArgs = { ...args, name: args.name !== undefined ? args.name : key };
+                const built = buildGroupCreate(createArgs, { characters: groupCharacters(host) });
+                if (!built.ok) return built;
+                const saved = await groupPost(host, '/api/groups/create', built.group);
+                if (!saved.ok) return { ok: false, error: 'ST_GROUP_CREATE_ERROR', status: saved.status, message: `新建失败 HTTP ${saved.status}：${String(saved.text || '').slice(0, 300)}` };
+                const createdId = saved.data?.id || saved.result?.id || null;
+                const readback = createdId ? await readBackGroup(host, createdId) : null;
+                return { ok: true, created: true, id: createdId, name: built.group.name, memberCount: built.group.members.length, readback: readback ? projectGroupSummary(readback) : null };
+            }
+
+            const patch = {};
+            for (const f of ['name', 'members', 'avatar_url', 'allow_self_responses', 'activation_strategy', 'generation_mode', 'disabled_members', 'fav', 'auto_mode_delay', 'generation_mode_join_prefix', 'generation_mode_join_suffix']) {
+                if (Object.prototype.hasOwnProperty.call(args, f)) patch[f] = args[f];
+            }
+            if (Object.keys(patch).length === 0) {
+                return { ok: false, error: 'GROUP_UPDATE_NOOP', message: '未提供任何要更新的字段。' };
+            }
+
+            const merged = mergeGroupUpdate(loc.group, patch, {
+                characters: groupCharacters(host),
+                memberOp: ['replace', 'add', 'remove'].includes(args.memberOp) ? args.memberOp : 'replace',
+                disabledOp: ['replace', 'add', 'remove'].includes(args.disabledOp) ? args.disabledOp : 'replace',
+            });
+            if (!merged.ok) return merged;
+            if (merged.noop) {
+                return { ok: false, error: 'GROUP_UPDATE_NOOP', message: '提供的字段与现值一致，无实际变更，未写入。' };
+            }
+
+            const saved = await groupPost(host, '/api/groups/edit', merged.group);
+            if (!saved.ok) {
+                return { ok: false, error: 'ST_GROUP_EDIT_ERROR', status: saved.status, message: `更新失败 HTTP ${saved.status}：${String(saved.text || '').slice(0, 300)}` };
+            }
+            const readback = await readBackGroup(host, merged.group.id);
+            return {
+                ok: true, updated: true, id: merged.group.id, name: merged.group.name,
+                changes: merged.changes,
+                readback: readback ? projectGroupSummary(readback) : null,
+            };
+        },
+    })));
+
+    // 62) 群聊配置删除（high）：服务端会连带删除 group.chats 对应的群聊 jsonl。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_group_config_delete',
+        description: '删除一个 SillyTavern 群聊（POST /api/groups/delete）。服务端会先遍历 group.chats 删除对应群聊 jsonl 文件，再删除群配置 json，操作不可逆。群不存在时默认报错，allowMissing:true 可幂等返回。高危操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '目标群 id（优先于 name）。' },
+                name: { type: 'string', description: '目标群名（id 缺省时按名称定位）。' },
+                allowMissing: { type: 'boolean', description: '群不存在时是否视为成功（幂等），默认 false。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const key = groupLocatorKey(args);
+            if (!key) return { ok: false, error: 'GROUP_LOCATOR_REQUIRED', message: '请提供 id 或 name 定位目标群。' };
+
+            const src = await resolveGroupCatalog(host);
+            if (!src.groups) return { ok: false, error: 'ST_GROUP_UNAVAILABLE', message: '无法访问群聊配置数据源。' };
+            const loc = locateGroup(src.groups, key);
+            if (loc.status === 'ambiguous') return { ok: false, error: 'GROUP_AMBIGUOUS', message: `存在 ${loc.matches} 个同名群，请改用 id 定位。` };
+
+            if (loc.status === 'not_found') {
+                if (args.allowMissing !== true) {
+                    return { ok: false, error: 'GROUP_NOT_FOUND', message: `群「${key}」不存在；如确认幂等删除请传 allowMissing:true。` };
+                }
+                return { ok: true, deleted: true, id: key, missing: true, note: '未找到匹配群，allowMissing 幂等返回，未调用删除端点。' };
+            }
+
+            const target = loc.group;
+            const idNorm = normalizeGroupId(target.id);
+            if (!idNorm.ok) return idNorm;
+            const chatCount = Array.isArray(target.chats) ? target.chats.length : 0;
+
+            const saved = await groupPost(host, '/api/groups/delete', { id: idNorm.id });
+            if (!saved.ok) {
+                return { ok: false, error: 'ST_GROUP_DELETE_ERROR', status: saved.status, message: `删除失败 HTTP ${saved.status}：${String(saved.text || '').slice(0, 300)}` };
+            }
+            return {
+                ok: true, deleted: true, id: idNorm.id, name: target.name ?? '', chatCount,
+                warning: chatCount > 0
+                    ? `服务端已尝试删除该群关联的 ${chatCount} 个群聊 jsonl 文件，此操作不可逆。`
+                    : '该群无关联群聊文件（chats 为空）。',
+            };
         },
     })));
 
