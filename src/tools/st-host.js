@@ -69,6 +69,10 @@ import {
     buildPromptTogglePlan, buildPromptDeletePlan, buildPromptReorderPlan, buildPromptResetPlan,
     GLOBAL_PROMPT_ORDER_CHARACTER_ID,
 } from '../dsh/st-prompt-read.js';
+import {
+    projectPowerUserList, projectPowerUserRead,
+    buildPowerUserSetPlan, applyPowerUserChanges, buildPowerUserResetPlan,
+} from '../dsh/st-poweruser-read.js';
 import { normalizeApiRequestArgs, projectApiResponse } from '../dsh/st-api-read.js';
 import {
     normalizeRegexScope, buildRegexScript, locateRegexScript, projectRegexScripts,
@@ -2914,6 +2918,163 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 reset: { name: plan.reset.name, contentLength: plan.reset.content.length, contentPreview: truncateChars(plan.reset.content, 200) },
                 before: { name: plan.before.name, contentLength: String(plan.before.content ?? '').length },
             };
+        },
+    })));
+
+    // ============ v0.35.0 power_user 用户设置结构化读写（schema 校验 + 批量审计） ============
+    const resolvePowerUserStore = (host) => {
+        if (!host) return null;
+        const root = host.powerUserSettings || host.power_user || null;
+        return (root && typeof root === 'object' && !Array.isArray(root)) ? root : null;
+    };
+    const persistPowerUserSettings = (host) => {
+        try { if (typeof host.saveSettingsDebounced === 'function') host.saveSettingsDebounced(); } catch { /* 落盘失败不阻断内存写回 */ }
+    };
+    const powerUserStoreError = () => ({ ok: false, error: 'ST_POWERUSER_SETTINGS_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user，无法读写用户设置。' });
+    const auditPowerValue = (value) => {
+        if (typeof value === 'string' && value.length > 200) {
+            return { __preview: true, length: value.length, preview: `${value.slice(0, 200)}…` };
+        }
+        return value;
+    };
+    const auditPowerChanges = (changes) => changes.map((c) => ({
+        key: c.key, label: c.label, group: c.group, type: c.type,
+        before: auditPowerValue(c.before), after: auditPowerValue(c.after), reload: c.reload,
+    }));
+
+    // 56) power_user 用户设置列表（只读 low）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_poweruser_list',
+        description: '列出 SillyTavern 用户设置（power_user）受支持的结构化字段：按外观主题/聊天消息/生成行为/STscript 自动补全/媒体/提示音/排序分组，返回 key、中文名、类型、当前值、默认值、取值范围/枚举与是否建议刷新。只读，不修改设置。可选 group 只看某组、filter 按 key/中文名过滤、include_values=false 仅看 schema 元数据、grouped=true 按分组嵌套返回。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                group: { type: 'string', description: '分组 id：appearance/chat/behavior/stscript/media/sound/sort' },
+                filter: { type: 'string', description: '按字段 key 或中文名子串过滤' },
+                include_values: { type: 'boolean', description: '是否带当前值，默认 true' },
+                grouped: { type: 'boolean', description: '是否按分组嵌套返回，默认 false（扁平 fields）' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const root = resolvePowerUserStore(host);
+            if (!root) return powerUserStoreError();
+            try {
+                return projectPowerUserList(root, {
+                    group: args.group,
+                    filter: args.filter,
+                    includeValues: args.include_values !== false,
+                    grouped: args.grouped === true,
+                });
+            } catch (err) {
+                return { ok: false, error: 'ST_POWERUSER_LIST_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 57) power_user 单字段/整组读取（只读 low）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_poweruser_read',
+        description: '读取单个 power_user 字段（点路径 key，如 font_scale、auto_continue.enabled、stscript.autocomplete.state）或整个分组（group，如 stscript）。返回 schema（类型/范围/枚举/默认值）与当前值。只读。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                key: { type: 'string', description: '字段点路径，如 send_on_enter、stscript.matching' },
+                group: { type: 'string', description: '分组 id（与 key 二选一）：appearance/chat/behavior/stscript/media/sound/sort' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const root = resolvePowerUserStore(host);
+            if (!root) return powerUserStoreError();
+            try {
+                return projectPowerUserRead(root, { key: args.key, group: args.group });
+            } catch (err) {
+                return { ok: false, error: 'ST_POWERUSER_READ_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 58) power_user 批量结构化写（高危审批）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_poweruser_set',
+        description: '结构化批量修改 SillyTavern 用户设置（power_user）并防抖保存（saveSettingsDebounced）。values 为对象，键为受支持字段的点路径（如 {"font_scale":1.1,"send_on_enter":1,"auto_continue.enabled":true,"stscript.autocomplete.state":2}），也支持嵌套对象（{"auto_continue":{"enabled":true}}）。写入前按 schema 全量校验类型/布尔/数字范围/枚举/颜色/字符串长度，任一非法则整批零写入；通过后返回每项 before→after 审计。覆盖外观主题、聊天消息、生成行为、STscript 自动补全、媒体、提示音、排序共 100+ 字段；persona_* 请用 st_persona_*，instruct/context/sysprompt/reasoning 高级模板与 servers 等复杂对象本版不支持（可用 st_settings_write namespace=power 写 schema 外字段）。高危，需用户审批。外观/主题/部分开关写入后可能需刷新页面或在用户设置面板切换才完全生效。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                values: { type: 'object', description: '要写入的字段键值（点路径或嵌套对象），如 {"font_scale":1.1,"send_on_enter":1}' },
+            },
+            required: ['values'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const root = resolvePowerUserStore(host);
+            if (!root) return powerUserStoreError();
+            const plan = buildPowerUserSetPlan(root, args.values ?? args.fields ?? args.updates);
+            if (!plan.ok) return plan;
+            if (plan.noop) {
+                return { ok: true, saved: false, noop: true, changedCount: 0, noopCount: plan.noopCount, changes: [], message: '所有目标字段当前值与传入值一致，未写入。' };
+            }
+            try {
+                applyPowerUserChanges(root, plan);
+                persistPowerUserSettings(host);
+                return {
+                    ok: true, saved: true, persisted: 'saveSettingsDebounced',
+                    changedCount: plan.changedCount, noopCount: plan.noopCount,
+                    changes: auditPowerChanges(plan.changes.filter((c) => c.changed)),
+                    reloadHint: '外观/主题/部分开关可能需要刷新页面或在「用户设置」面板切换后完全生效；连接源/密钥类设置不在本工具范围。',
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_POWERUSER_WRITE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 59) power_user 字段重置为默认（高危审批）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_poweruser_reset',
+        description: '把指定 power_user 字段恢复为酒馆静态默认值（keys 数组或单个 key）。仅支持有静态默认值的布尔/数字/枚举/字符串字段；10 个主题色默认值由当前主题动态计算，不支持一键重置（请在主题面板恢复）。写入并防抖保存，高危需审批。',
+        risk: 'high',
+        timeoutMs: 30000,
+        parameters: {
+            type: 'object',
+            properties: {
+                keys: { type: 'array', items: { type: 'string' }, description: '要重置的字段 key 数组，如 ["font_scale","send_on_enter"]' },
+                key: { type: 'string', description: '单个字段 key（与 keys 二选一）' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const root = resolvePowerUserStore(host);
+            if (!root) return powerUserStoreError();
+            const keys = Array.isArray(args.keys) ? args.keys : (args.key ? [args.key] : []);
+            const plan = buildPowerUserResetPlan(root, keys);
+            if (!plan.ok) return plan;
+            if (plan.noop) {
+                return { ok: true, saved: false, noop: true, changedCount: 0, noopCount: plan.noopCount, changes: [], message: '目标字段已是默认值，未写入。' };
+            }
+            try {
+                applyPowerUserChanges(root, plan);
+                persistPowerUserSettings(host);
+                return {
+                    ok: true, saved: true, persisted: 'saveSettingsDebounced',
+                    changedCount: plan.changedCount, noopCount: plan.noopCount,
+                    changes: auditPowerChanges(plan.changes.filter((c) => c.changed)),
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_POWERUSER_RESET_ERROR', message: String(err?.message || err) };
+            }
         },
     })));
 
