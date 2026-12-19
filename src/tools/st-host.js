@@ -98,6 +98,11 @@ import {
     mergeGroupChatIntoGroup, removeGroupChatFromGroup, planGroupChatDelete,
     projectGroupChatDeleteHttpError,
 } from '../dsh/st-group-chat-read.js';
+import {
+    projectPersonaList, projectPersonaRead, findPersona,
+    normalizePersonaUpdateArgs, buildPersonaUpdatePlan, buildPersonaSnapshot,
+    planPersonaBind, planPersonaUnbind, planPersonaDelete,
+} from '../dsh/st-persona-read.js';
 
 function hostUnavailable() {
     return { ok: false, error: 'ST_HOST_UNAVAILABLE', message: '当前不在 SillyTavern 宿主内或 getContext 不可用，无法操作酒馆。' };
@@ -4477,6 +4482,413 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 removedTags: plan.unusedTags, removedMapKeys: plan.orphanKeys,
                 removedTagCount: plan.unusedCount, removedMapKeyCount: plan.orphanCount,
             };
+        },
+    })));
+
+    // ============ v0.31.0 用户设定 Persona 管理（3 low + 6 high） ============
+    const personaPowerUser = (host) => host?.powerUserSettings || host?.power_user || null;
+    const personaChatMetadata = (host) => host?.chatMetadata || host?.chat_metadata || null;
+    const personaSave = (host) => { try { host?.saveSettingsDebounced?.(); return true; } catch { return false; } };
+    const personaSaveMetadata = (host) => { try { host?.saveMetadataDebounced?.(); return true; } catch { return false; } };
+
+    let personasModuleCache = null;
+    const loadPersonasModule = async (host) => {
+        if (host && host.personasModule) return host.personasModule;
+        if (personasModuleCache) return personasModuleCache;
+        const candidates = [];
+        try {
+            if (typeof import.meta !== 'undefined' && import.meta.url) {
+                candidates.push(new URL('/scripts/personas.js', import.meta.url).href);
+                candidates.push(new URL('../../../../../personas.js', import.meta.url).href);
+            }
+        } catch { /* import.meta.url 不可用 */ }
+        for (const href of candidates) {
+            try { personasModuleCache = await import(href); return personasModuleCache; } catch { /* 下一候选 */ }
+        }
+        return null;
+    };
+
+    const fetchPersonaAvatars = async (host) => {
+        if (typeof host?.fetchPersonaAvatars === 'function') {
+            try { const r = await host.fetchPersonaAvatars(); return Array.isArray(r) ? r : null; } catch { return null; }
+        }
+        if (typeof host?.getRequestHeaders !== 'function' || typeof fetch !== 'function') return null;
+        try {
+            const resp = await fetch('/api/avatars/get', { method: 'POST', headers: host.getRequestHeaders({ omitContentType: true }) });
+            if (!resp.ok) return null;
+            const data = await resp.json();
+            return Array.isArray(data) ? data : null;
+        } catch { return null; }
+    };
+
+    const personaCurrentId = (host, pu, cm) => cm?.persona || host?.userAvatar || host?.user_avatar || pu?.default_persona || null;
+
+    const resolvePersonaState = async (host) => {
+        const powerUser = personaPowerUser(host);
+        const chatMetadata = personaChatMetadata(host);
+        const avatars = await fetchPersonaAvatars(host);
+        return {
+            powerUser,
+            chatMetadata,
+            avatars,
+            characters: Array.isArray(host?.characters) ? host.characters : [],
+            groups: Array.isArray(host?.groups) ? host.groups : [],
+            currentCharacterAvatar: host?.characters?.[Number(host.this_chid)]?.avatar || null,
+            currentGroupId: host?.selected_group || null,
+            currentId: personaCurrentId(host, powerUser, chatMetadata),
+        };
+    };
+
+    const personaLocate = (pu, args) => {
+        const loc = findPersona(pu, { id: args.id ?? args.persona_id, name: args.name ?? args.persona_name });
+        if (loc.status === 'not_found') return { error: { ok: false, error: 'PERSONA_NOT_FOUND', message: `未找到人设「${args.id || args.name || ''}」。` } };
+        if (loc.status === 'ambiguous') return { error: { ok: false, error: 'PERSONA_AMBIGUOUS', message: `存在 ${loc.matches.length} 个同名人设，请改用 id。`, matches: loc.matches } };
+        if (loc.status === 'invalid') return { error: { ok: false, error: loc.error, message: loc.message } };
+        if (loc.status === 'missing_locator') return { error: { ok: false, error: 'PERSONA_LOCATOR_REQUIRED', message: '请提供 id 或 name 定位目标人设。' } };
+        return { id: loc.id };
+    };
+
+    // 70) 人设列表（low）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_list',
+        description: '列出 SillyTavern 用户设定（Persona）：合并 /api/avatars/get 头像文件与 power_user.personas 元数据，返回 id/名称/标题/描述预览/插入位置/默认/当前/聊天锁/绑定数。只读。include_connections:true 时附带角色/群绑定明细。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                include_connections: { type: 'boolean', description: '是否附带 connections 明细，默认 false。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user，无法访问人设系统。' };
+            const result = projectPersonaList(state.avatars, state.powerUser, {
+                currentId: state.currentId,
+                chatPersona: state.chatMetadata?.persona,
+                source: state.avatars ? 'avatars+power_user' : 'power_user',
+            });
+            if (args.include_connections !== true) {
+                result.personas = result.personas.map(({ connections, ...rest }) => rest);
+            }
+            result.currentId = state.currentId;
+            result.defaultPersona = state.powerUser.default_persona || null;
+            return result;
+        },
+    })));
+
+    // 71) 人设详情（low）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_read',
+        description: '读取单个用户设定（Persona）完整元数据：描述/标题/插入位置/深度/角色/绑定世界书/角色与群绑定明细（附名称）/是否默认/当前/聊天锁。用 id 或 name 定位。只读。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '人设头像 id（如 笑笑.png），优先于 name。' },
+                name: { type: 'string', description: '人设显示名（id 缺省时按名称匹配，重名返回 ambiguous）。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            const loc = personaLocate(state.powerUser, args);
+            if (loc.error) return loc.error;
+            const read = projectPersonaRead(loc.id, state.powerUser, { currentId: state.currentId, chatPersona: state.chatMetadata?.persona });
+            if (!read.ok) return read;
+            read.persona.connections = (read.persona.connections || []).map((c) => {
+                let label = '';
+                if (c.type === 'character') label = state.characters.find((x) => String(x.avatar) === String(c.id))?.name || '';
+                else if (c.type === 'group') label = state.groups.find((x) => String(x.id) === String(c.id))?.name || '';
+                return { ...c, label };
+            });
+            return read;
+        },
+    })));
+
+    // 72) 当前激活人设（low）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_current',
+        description: '读取当前激活的用户设定（Persona）：优先聊天锁 chat_metadata.persona，其次宿主 userAvatar，再次皇冠默认人设；返回完整摘要与注入快照。只读。',
+        risk: 'low',
+        parameters: { type: 'object', properties: {}, required: [] },
+        execute: async () => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            const id = state.currentId;
+            if (!id) return { ok: true, currentId: null, defaultPersona: state.powerUser.default_persona || null, message: '当前没有激活的人设（可能使用默认 {{user}} 头像）。' };
+            const read = projectPersonaRead(id, state.powerUser, { currentId: id, chatPersona: state.chatMetadata?.persona });
+            if (!read.ok) return { ok: true, currentId: id, persona: null, warning: read.message, defaultPersona: state.powerUser.default_persona || null };
+            return { ok: true, currentId: id, persona: read.persona, defaultPersona: state.powerUser.default_persona || null };
+        },
+    })));
+
+    // 73) 更新人设元数据（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_update',
+        description: '更新指定人设的元数据（power_user.personas 名称 + persona_descriptions 描述/标题/插入位置/深度/角色/绑定世界书）。用 id 或 name 定位；仅覆盖显式传入字段；无变化返回 noop。若更新的是当前激活人设，同步 power_user.persona_description* 注入快照。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '人设头像 id（优先）。' },
+                name: { type: 'string', description: '人设显示名（定位用；若要改名请同时传 new_name）。' },
+                new_name: { type: 'string', description: '新的显示名（写入 power_user.personas[id]）。' },
+                description: { type: 'string', description: '人设描述（用户设定描述）。' },
+                title: { type: 'string', description: '人设标题（仅展示）。' },
+                position: { type: 'integer', enum: [0, 1, 2, 3, 4, 9], description: '插入位置：0 提示词管理器/1 角色后(弃用)/2 顶部作者注/3 底部作者注/4 指定深度/9 不插入。' },
+                depth: { type: 'integer', description: 'AT_DEPTH 时的深度（0-999）。' },
+                role: { type: 'integer', description: '描述角色（0-3）。' },
+                lorebook: { type: 'string', description: '绑定的世界书名（空串解除）。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            const norm = normalizePersonaUpdateArgs(args);
+            if (!norm.ok) return norm;
+            const loc = personaLocate(state.powerUser, norm.locator);
+            if (loc.error) return loc.error;
+            const plan = buildPersonaUpdatePlan(state.powerUser, loc.id, norm.patch);
+            if (!plan.ok) return plan;
+            if (plan.noop) return { ok: false, error: 'PERSONA_UPDATE_NOOP', message: '提供的字段与现值一致，无实际变更。' };
+            if (plan.nextName) state.powerUser.personas[loc.id] = plan.nextName;
+            const d = state.powerUser.persona_descriptions[loc.id] || {};
+            Object.assign(d, plan.nextDesc);
+            state.powerUser.persona_descriptions[loc.id] = d;
+            if (state.currentId === loc.id) Object.assign(state.powerUser, buildPersonaSnapshot(d));
+            personaSave(host);
+            const read = projectPersonaRead(loc.id, state.powerUser, { currentId: state.currentId, chatPersona: state.chatMetadata?.persona });
+            return { ok: true, updated: true, changes: plan.changes, persona: read.ok ? read.persona : null, saved: true };
+        },
+    })));
+
+    // 74) 切换当前人设（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_select',
+        description: '切换当前激活人设（等价在用户设定管理中点选）。优先调用官方 /scripts/personas.js 的 setUserAvatar 通道（同步用户名/注入快照/UI）；受限环境降级为写 power_user 注入快照并提示刷新。高危，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '人设头像 id（优先）。' },
+                name: { type: 'string', description: '人设显示名。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            const loc = personaLocate(state.powerUser, args);
+            if (loc.error) return loc.error;
+            const d = state.powerUser.persona_descriptions[loc.id] || {};
+            let via = 'direct';
+            let moduleError = null;
+            const mod = await loadPersonasModule(host);
+            if (mod && typeof mod.setUserAvatar === 'function') {
+                try { await mod.setUserAvatar(loc.id, { toastPersonaNameChange: false }); via = 'module'; }
+                catch (e) { moduleError = String(e?.message || e); via = 'module-error'; }
+            }
+            Object.assign(state.powerUser, buildPersonaSnapshot(d));
+            personaSave(host);
+            const read = projectPersonaRead(loc.id, state.powerUser, { currentId: loc.id, chatPersona: state.chatMetadata?.persona });
+            return {
+                ok: true, selected: true, via, moduleError, id: loc.id,
+                name: state.powerUser.personas[loc.id] || loc.id,
+                persona: read.ok ? read.persona : null,
+                note: via === 'module' ? '已通过官方人设模块切换。' : '已更新人设注入快照；若面板当前人设未切换，请在「用户设定管理」点选或刷新页面。',
+            };
+        },
+    })));
+
+    // 75) 设置/取消皇冠默认人设（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_set_default',
+        description: '设置或取消皇冠默认人设（power_user.default_persona）。传 id/name 设为默认；clear:true 取消默认。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '人设头像 id（优先）。' },
+                name: { type: 'string', description: '人设显示名。' },
+                clear: { type: 'boolean', description: 'true 时取消默认人设，默认 false。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            if (args.clear === true) {
+                if (state.powerUser.default_persona) {
+                    const previous = state.powerUser.default_persona;
+                    state.powerUser.default_persona = null;
+                    personaSave(host);
+                    return { ok: true, cleared: true, previous };
+                }
+                return { ok: true, noop: true, message: '当前没有默认人设。' };
+            }
+            const loc = personaLocate(state.powerUser, args);
+            if (loc.error) return loc.error;
+            state.powerUser.default_persona = loc.id;
+            personaSave(host);
+            return { ok: true, defaultSet: true, id: loc.id, name: state.powerUser.personas[loc.id] || loc.id };
+        },
+    })));
+
+    // 76) 绑定人设到 默认/聊天/角色/群（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_bind',
+        description: '把人设绑定到 default（皇冠默认）/chat（当前聊天锁）/character（角色）/group（群）。character/group 写入 persona_descriptions.connections，entity_id 缺省用当前角色/群；未开启「允许每个角色与多个人设绑定」时自动从其他人设移除同一实体绑定（复刻官方互斥）。chat 写 chat_metadata.persona 并保存元数据。高危，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '人设头像 id（优先）。' },
+                name: { type: 'string', description: '人设显示名。' },
+                bind_type: { type: 'string', enum: ['default', 'chat', 'character', 'group'], description: '绑定类型。' },
+                entity_id: { type: 'string', description: 'character 头像文件名或 group id；缺省用当前打开的角色/群。' },
+            },
+            required: ['bind_type'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            const loc = personaLocate(state.powerUser, args);
+            if (loc.error) return loc.error;
+            let entityId = String(args.entity_id ?? '').trim();
+            if ((args.bind_type === 'character' || args.bind_type === 'group') && !entityId) {
+                entityId = args.bind_type === 'character' ? state.currentCharacterAvatar : state.currentGroupId;
+            }
+            const plan = planPersonaBind(state.powerUser, loc.id, { bind_type: args.bind_type, entity_id: entityId });
+            if (!plan.ok) return plan;
+            if (plan.kind === 'default') {
+                state.powerUser.default_persona = loc.id;
+                personaSave(host);
+                return { ok: true, bound: true, kind: 'default', id: loc.id };
+            }
+            if (plan.kind === 'chat') {
+                if (!state.chatMetadata) return { ok: false, error: 'ST_CHAT_METADATA_UNAVAILABLE', message: '无法访问 chat_metadata，不能写聊天锁。' };
+                state.chatMetadata.persona = loc.id;
+                personaSaveMetadata(host);
+                personaSave(host);
+                return { ok: true, bound: true, kind: 'chat', id: loc.id };
+            }
+            const d = state.powerUser.persona_descriptions[loc.id] || {};
+            d.connections = plan.connections;
+            state.powerUser.persona_descriptions[loc.id] = d;
+            personaSave(host);
+            return { ok: true, bound: true, kind: 'connection', noop: plan.noop, added: plan.added, removedFromOthers: plan.removedFromOthers, connections: plan.connections };
+        },
+    })));
+
+    // 77) 解除人设绑定（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_unbind',
+        description: '解除人设绑定：default 清皇冠、chat 清聊天锁、character/group 从 connections 移除指定实体（entity_id 缺省当前）。未绑定返回 noop。高危，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '人设头像 id（优先）。' },
+                name: { type: 'string', description: '人设显示名。' },
+                bind_type: { type: 'string', enum: ['default', 'chat', 'character', 'group'], description: '解绑类型。' },
+                entity_id: { type: 'string', description: 'character 头像文件名或 group id；缺省用当前角色/群。' },
+            },
+            required: ['bind_type'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            const loc = personaLocate(state.powerUser, args);
+            if (loc.error) return loc.error;
+            let entityId = String(args.entity_id ?? '').trim();
+            if ((args.bind_type === 'character' || args.bind_type === 'group') && !entityId) {
+                entityId = args.bind_type === 'character' ? state.currentCharacterAvatar : state.currentGroupId;
+            }
+            const plan = planPersonaUnbind(state.powerUser, loc.id, {
+                bind_type: args.bind_type,
+                entity_id: entityId,
+                chat_persona: state.chatMetadata?.persona,
+            });
+            if (!plan.ok) return plan;
+            if (plan.kind === 'default') {
+                if (plan.clearDefault) { state.powerUser.default_persona = null; personaSave(host); }
+                return { ok: true, unbound: true, kind: 'default', noop: plan.noop };
+            }
+            if (plan.kind === 'chat') {
+                if (plan.clearChat && state.chatMetadata) { delete state.chatMetadata.persona; personaSaveMetadata(host); }
+                return { ok: true, unbound: true, kind: 'chat', noop: plan.noop };
+            }
+            const d = state.powerUser.persona_descriptions[loc.id] || {};
+            d.connections = plan.connections;
+            state.powerUser.persona_descriptions[loc.id] = d;
+            personaSave(host);
+            return { ok: true, unbound: true, kind: 'connection', noop: plan.noop, removed: plan.removed, connections: plan.connections };
+        },
+    })));
+
+    // 78) 删除人设（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_delete',
+        description: '删除人设：先 POST /api/avatars/delete 删除头像文件，再清 power_user.personas/persona_descriptions；若为默认人设清 default_persona，若为当前聊天锁清 chat_metadata.persona。不可逆，高危，需审批。Node/受限宿主无 fetch 时仅清本地元数据。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '人设头像 id（优先）。' },
+                name: { type: 'string', description: '人设显示名。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            const loc = personaLocate(state.powerUser, args);
+            if (loc.error) return loc.error;
+            const plan = planPersonaDelete(state.powerUser, loc.id, { chatPersona: state.chatMetadata?.persona });
+            if (!plan.ok) return plan;
+            if (typeof fetch === 'function' && typeof host?.getRequestHeaders === 'function') {
+                let httpDeleted = false;
+                let httpError = null;
+                try {
+                    const resp = await fetch('/api/avatars/delete', {
+                        method: 'POST',
+                        headers: host.getRequestHeaders(),
+                        body: JSON.stringify({ avatar: loc.id }),
+                    });
+                    httpDeleted = resp.ok;
+                    if (!resp.ok) httpError = `HTTP ${resp.status}`;
+                } catch (e) { httpError = String(e?.message || e); }
+                if (!httpDeleted) {
+                    return { ok: false, error: 'PERSONA_AVATAR_DELETE_FAILED', message: `头像文件删除失败（${httpError}），已保留本地元数据。`, id: loc.id };
+                }
+            }
+            delete state.powerUser.personas[loc.id];
+            delete state.powerUser.persona_descriptions[loc.id];
+            if (plan.clearDefault) state.powerUser.default_persona = null;
+            if (plan.clearChatLock && state.chatMetadata) { delete state.chatMetadata.persona; personaSaveMetadata(host); }
+            personaSave(host);
+            return { ok: true, deleted: true, id: loc.id, name: plan.name, clearedDefault: plan.clearDefault, clearedChatLock: plan.clearChatLock };
         },
     })));
 
