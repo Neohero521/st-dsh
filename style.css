@@ -2393,60 +2393,9 @@ body.stdsh-lock {
     touch-action: manipulation;
 }
 .stdsh-icon-btn:hover { background: var(--stdsh-surface-2); color: var(--stdsh-text-1); }
-.stdsh-model-options { display: flex; flex-direction: column; gap: 9px; }
-.stdsh-model-option {
-    appearance: none;
-    width: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    text-align: left;
-    background: var(--stdsh-surface-2);
-    border: 1px solid var(--stdsh-border);
-    border-radius: 13px;
-    padding: 12px 13px;
-    cursor: pointer;
-    color: var(--stdsh-text-1);
-    font-family: var(--stdsh-font);
-    touch-action: manipulation;
-    transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
-}
-.stdsh-model-option:hover { border-color: rgba(65, 118, 230, 0.5); background: var(--stdsh-surface-3); }
-.stdsh-model-option.is-active {
-    border-color: rgba(65, 118, 230, 0.7);
-    background: var(--stdsh-primary-soft);
-    box-shadow: 0 0 0 3px rgba(65, 118, 230, 0.14);
-}
-.stdsh-model-option-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.stdsh-model-option-title { display: flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 700; }
-.stdsh-model-tag {
-    font-size: 10px;
-    font-weight: 800;
-    letter-spacing: 0.03em;
-    color: var(--stdsh-primary);
-    background: rgba(65, 118, 230, 0.14);
-    border-radius: 6px;
-    padding: 1px 6px;
-    line-height: 1.5;
-}
-.stdsh-model-option-desc { font-size: 12px; line-height: 1.55; color: var(--stdsh-text-3); }
-.stdsh-model-check {
-    flex: 0 0 auto;
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 12px;
-    font-weight: 800;
-    color: transparent;
-    border: 1.5px solid var(--stdsh-border-strong);
-}
-.stdsh-model-option.is-active .stdsh-model-check { color: #fff; background: var(--stdsh-primary); border-color: var(--stdsh-primary); }
 .stdsh-model-field { display: flex; flex-direction: column; gap: 10px; margin-top: 13px; }
 .stdsh-model-field[hidden] { display: none; }
+.stdsh-model-field .stdsh-hint { margin: 2px 0 0; font-size: 12px; line-height: 1.6; color: var(--stdsh-text-3); }
 .stdsh-model-field-label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--stdsh-text-2); }
 .stdsh-model-current { font-size: 12px; font-weight: 500; color: var(--stdsh-primary); line-height: 1.5; word-break: break-all; }
 .stdsh-model-input {
@@ -2513,9 +2462,6 @@ select.stdsh-model-input { appearance: auto; }
         padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
         animation: stdsh-sheet-up 0.22s cubic-bezier(0.22, 1, 0.36, 1);
     }
-    .stdsh-model-option { min-height: 48px; padding: 13px 14px; }
-    .stdsh-model-option-title { font-size: 14px; }
-    .stdsh-model-option-desc { font-size: 12.5px; }
     .stdsh-model-input { font-size: 16px; min-height: 44px; }
     .stdsh-model-actions .stdsh-btn { min-height: 44px; flex: 1; font-size: 14px; }
 }
@@ -2523,7 +2469,6 @@ select.stdsh-model-input { appearance: auto; }
 /* 横屏小高度：模型 sheet 限高可滚，避免溢出 */
 @media (max-height: 500px) and (orientation: landscape) {
     .stdsh-model-sheet { max-height: 92dvh; border-radius: 14px; }
-    .stdsh-model-option { min-height: 40px; padding: 9px 12px; }
 }
 
 /* ============================================================

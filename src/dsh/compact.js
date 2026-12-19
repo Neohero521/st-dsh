@@ -6,8 +6,8 @@
 // 跳过 throughSeq 及之前的 surface 事件，并把摘要作为 system 消息注入模型上下文。
 // 完整事件日志仍保留在 session.events 中，可导出/审计/在 UI 展开查看。
 //
-// 真实 st 后端走 ctx.llm.complete 生成摘要；demo 适配器不是真模型，直接用启发式抽取兜底，
-// 保证离线 /compact 也有可用结果；LLM 调用失败同样回退启发式，不阻断用户操作。
+// 真实 st 后端走 ctx.llm.complete 生成摘要；未配置模型或 LLM 调用失败时回退启发式抽取兜底，
+// 保证 /compact 始终有可用结果，不阻断用户操作。
 
 import { SESSION_EVENTS } from './events.js';
 
@@ -42,7 +42,7 @@ export function serializeEventsForSummary(events = []) {
     return lines.join('\n');
 }
 
-/** 离线启发式摘要：抽取最近用户诉求、助手要点与已执行工具（无 LLM 时兜底）。 */
+/** 启发式摘要：抽取最近用户诉求、助手要点与已执行工具（无 LLM 或模型调用失败时兜底）。 */
 export function heuristicSummary(events = []) {
     const users = [];
     const assistants = [];
@@ -105,8 +105,8 @@ export async function compactSession(session, options = {}) {
     let usedLlm = false;
     const llm = options.llm;
     const provider = options.provider || 'st';
-    // demo 是离线规则适配器，不产出真实摘要，直接走启发式；st 等真实后端才调用 LLM。
-    const useLlm = !!llm && provider !== 'demo' && typeof llm.complete === 'function';
+    // 仅在注入了可用 LLM 服务时调用模型生成摘要；否则走启发式兜底。
+    const useLlm = !!llm && typeof llm.complete === 'function';
     if (useLlm) {
         try {
             const resp = await llm.complete({

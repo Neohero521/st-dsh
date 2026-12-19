@@ -12,9 +12,7 @@ export const MODULE = 'st-dsh';
 
 export const DEFAULT_SETTINGS = {
     enabled: true,         // 启动时是否构建魔法棒入口与面板
-    useRealGenerate: false, // 用酒馆当前 API（generateRaw）做真实规划；关闭时走内置 Demo 规划器
-    maxTokens: 4096,       // 真实规划单次生成上限
-    demoStreamDelay: 14,   // Demo 流式分片间隔 ms（0=最快，越大打字机越明显）
+    maxTokens: 4096,       // 酒馆真实规划（generateRaw）单次生成上限
     maxSteps: 8,            // AgentLoop 最大步数
     autoBoot: false,        // 预留：酒馆启动后自动运行任务
     autoApproveLow: true,   // 低危工具（risk=low，如 echo）自动放行；中高危弹审批卡片

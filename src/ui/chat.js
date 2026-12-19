@@ -6,7 +6,7 @@
 
 import { SESSION_EVENTS, APPROVAL_EVENTS, TODO_EVENTS, AGENT_EVENTS, STREAM_PHASE } from '../dsh/events.js';
 import { getSettings, saveSettings } from '../settings.js';
-import { createStLlmAdapter, createDemoLlmAdapter } from '../planner.js';
+import { createStLlmAdapter } from '../planner.js';
 import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel, reduceTodos } from './chat-model.js';
 import { renderMarkdown } from './markdown.js';
 import { createCommandRegistry, matchCommands, matchCommandParams, commandArgHint, parseCommand } from './commands.js';
@@ -81,14 +81,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let drawerQuery = '';
     let drawerShowArchived = false;
     let searchTimer = null;
-    // v0.9.0 生成后端/模型选择器
+    // 模型与生成设置弹窗（恒走酒馆真实 st 模型）
     let modelModalEl = null;
-    let modelProviderBtns = [];
     let modelMaxTokensEl = null;
-    let modelSpeedEl = null;
     let modelCurrentNameEl = null;
-    let modelStFieldEl = null;
-    let modelDemoFieldEl = null;
     let modelComposerBtn = null;
 
     // v0.10.0 @ 引用弹层
@@ -546,7 +542,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         const matches = matchCommands(query, catalog);
         cmdItems = matches;
         cmdActiveIndex = 0;
-        // 命令名候选为空时：优先参数枚举（/model d → demo/st），否则退回 usage 提示
+        // 命令名候选为空时：优先参数枚举（如 /approve o → on/off），否则退回 usage 提示
         if (matches.length === 0) {
             const param = matchCommandParams(query, catalog);
             if (param && param.candidates.length) {
@@ -1142,70 +1138,26 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
     function updateModelComposerButton() {
         if (!modelComposerBtn) return;
-        const settings = getSettings();
-        const label = settings.useRealGenerate ? 'st' : 'demo';
         modelComposerBtn.innerHTML =
-            `<span class="stdsh-model-pill">${label}</span>` +
+            '<span class="stdsh-model-pill">st</span>' +
             '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
-        modelComposerBtn.title = `生成后端：${settings.useRealGenerate ? '酒馆真实模型 st' : '离线 Demo'}（点击切换）`;
+        modelComposerBtn.title = '酒馆真实模型 st（点击查看模型与生成设置）';
     }
 
     function openModelPicker() {
         if (!modelModalEl) return;
         const settings = getSettings();
-        const useReal = !!settings.useRealGenerate;
-        modelProviderBtns.forEach((b) => b.classList.toggle('is-active', b.dataset.provider === (useReal ? 'st' : 'demo')));
         if (modelMaxTokensEl) modelMaxTokensEl.value = String(Number(settings.maxTokens) || 4096);
-        if (modelSpeedEl) modelSpeedEl.value = String(Number(settings.demoStreamDelay ?? 14));
         if (modelCurrentNameEl) {
             const name = readCurrentStModel();
             modelCurrentNameEl.textContent = name || '由酒馆「API 连接」当前模型决定';
         }
-        if (modelStFieldEl) modelStFieldEl.hidden = !useReal;
-        if (modelDemoFieldEl) modelDemoFieldEl.hidden = useReal;
         modelModalEl.removeAttribute('hidden');
-        setTimeout(() => {
-            const active = modelProviderBtns.find((b) => b.classList.contains('is-active'));
-            try { active?.focus?.(); } catch { /* ignore */ }
-        }, 40);
+        setTimeout(() => { try { modelMaxTokensEl?.focus?.(); } catch { /* ignore */ } }, 40);
     }
 
     function closeModelPicker() {
         modelModalEl?.setAttribute('hidden', '');
-    }
-
-    /**
-     * 即时切换生成后端并注册适配器（/model 命令与弹层共用）。
-     * @param {'st'|'demo'} provider
-     * @param {{maxTokens?:number, demoStreamDelay?:number}} [opts]
-     */
-    function setProvider(provider, opts = {}) {
-        const settings = getSettings();
-        const useReal = provider === 'st';
-        settings.useRealGenerate = useReal;
-        if (opts.maxTokens != null) {
-            const n = Number(opts.maxTokens);
-            if (Number.isFinite(n) && n >= 256) settings.maxTokens = n;
-        }
-        if (opts.demoStreamDelay != null) {
-            const n = Number(opts.demoStreamDelay);
-            if (Number.isFinite(n) && n >= 0) settings.demoStreamDelay = n;
-        }
-        saveSettings();
-        try {
-            if (useReal) {
-                ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096, streamDelay: Number(settings.stStreamDelay ?? 12) }));
-            } else {
-                ctx.llm.registerAdapter('demo', createDemoLlmAdapter({ streamDelay: Number(settings.demoStreamDelay ?? 14) }));
-            }
-        } catch { /* 适配器注册失败不阻断 UI */ }
-        // 切换后端后中止当前 agent，下次 send 经 ensureAgent 用新 provider 重建
-        abortCurrentAgent();
-        updateModelComposerButton();
-        const label = useReal ? '酒馆真实模型（st）' : '离线 Demo';
-        appendMessage({ kind: 'system', tone: 'info', content: `生成后端已切换为「${label}」，下一条消息生效。` });
-        // 不返回 message：callView 会据此再追加一条，而本函数已自行 appendMessage，避免重复
-        return { ok: true };
     }
 
     /** 清空当前会话事件（保留会话 id 与持久化索引），供 /clear 命令调用。 */
@@ -1260,31 +1212,25 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     async function ensureAgent(sessionId) {
         if (currentAgent && currentAgent.session?.id === sessionId) return currentAgent;
         const settings = getSettings();
-        const provider = settings.useRealGenerate ? 'st' : 'demo';
-        if (settings.useRealGenerate) {
-            // v0.12.0：真实生成时注入当前酒馆角色卡/激活世界书/最近聊天/宏（只读，失败降级）
-            const recentRaw = Number(settings.stContextRecent);
-            const stContext = {
-                enabled: settings.stInjectContext !== false,
-                recent: Number.isFinite(recentRaw) && recentRaw >= 0 ? recentRaw : 12,
-                injectCharacter: settings.stInjectCharacter !== false,
-                injectWorldInfo: settings.stInjectWorldInfo !== false,
-                substituteMacros: settings.stSubstituteMacros !== false,
-                getHost: getStHostSafe,
-            };
-            ctx.llm.registerAdapter('st', createStLlmAdapter({
-                maxTokens: Number(settings.maxTokens) || 4096,
-                streamDelay: Number(settings.stStreamDelay ?? 12),
-                stContext,
-            }));
-        } else {
-            // demo 流式分片间隔可在模型选择器配置（settings.demoStreamDelay，默认 14ms 形成打字机，0=最快）
-            ctx.llm.registerAdapter('demo', createDemoLlmAdapter({ streamDelay: Number(settings.demoStreamDelay ?? 14) }));
-        }
+        // 恒走酒馆当前 API（generateRaw → ctx.llm.st），注入角色卡/世界书/最近聊天/宏（只读，失败降级）
+        const recentRaw = Number(settings.stContextRecent);
+        const stContext = {
+            enabled: settings.stInjectContext !== false,
+            recent: Number.isFinite(recentRaw) && recentRaw >= 0 ? recentRaw : 12,
+            injectCharacter: settings.stInjectCharacter !== false,
+            injectWorldInfo: settings.stInjectWorldInfo !== false,
+            substituteMacros: settings.stSubstituteMacros !== false,
+            getHost: getStHostSafe,
+        };
+        ctx.llm.registerAdapter('st', createStLlmAdapter({
+            maxTokens: Number(settings.maxTokens) || 4096,
+            streamDelay: Number(settings.stStreamDelay ?? 12),
+            stContext,
+        }));
         const agent = await ctx.agents.create({
             sessionId,
             agentOptions: {
-                provider,
+                provider: 'st',
                 maxTokens: Number(settings.maxTokens) || 4096,
                 maxSteps: Number(settings.maxSteps) || 8,
             },
@@ -1436,7 +1382,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         try {
             const result = await compactSession(session, {
                 llm: ctx.llm,
-                provider: settings.useRealGenerate ? 'st' : 'demo',
+                provider: 'st',
                 keepRecent: Number(settings.compactKeepRecent) || 6,
             });
             if (!result.ok) {
@@ -1452,7 +1398,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             refreshSessionList(currentSessionId);
             appendMessage({
                 kind: 'system', tone: 'info',
-                content: `已压缩 ${result.compressedCount} 条历史事件（${result.usedLlm ? 'LLM 摘要' : '离线启发式摘要'}），摘要已注入后续上下文。`,
+                content: `已压缩 ${result.compressedCount} 条历史事件（${result.usedLlm ? 'LLM 摘要' : '启发式摘要（模型不可用兜底）'}），摘要已注入后续上下文。`,
             });
         } catch (err) {
             appendMessage({ kind: 'system', tone: 'error', content: `压缩失败：${String(err?.message || err)}` });
@@ -1930,26 +1876,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 </div>
             </div>
             <div class="stdsh-modal-mask" id="stdsh-model-modal" hidden>
-                <div class="stdsh-model-sheet" role="dialog" aria-modal="true" aria-label="生成后端与模型">
+                <div class="stdsh-model-sheet" role="dialog" aria-modal="true" aria-label="模型与生成设置">
                     <div class="stdsh-model-head">
-                        <span class="stdsh-model-title">生成后端 / 模型</span>
-                        <button type="button" class="stdsh-icon-btn" id="stdsh-model-close" title="关闭" aria-label="关闭模型选择">✕</button>
-                    </div>
-                    <div class="stdsh-model-options">
-                        <button type="button" class="stdsh-model-option" data-provider="st">
-                            <span class="stdsh-model-option-main">
-                                <span class="stdsh-model-option-title">酒馆真实模型 <span class="stdsh-model-tag">st</span></span>
-                                <span class="stdsh-model-option-desc">使用酒馆「API 连接」中配置的模型（generateRaw）</span>
-                            </span>
-                            <span class="stdsh-model-check" aria-hidden="true">✓</span>
-                        </button>
-                        <button type="button" class="stdsh-model-option" data-provider="demo">
-                            <span class="stdsh-model-option-main">
-                                <span class="stdsh-model-option-title">离线 Demo <span class="stdsh-model-tag">demo</span></span>
-                                <span class="stdsh-model-option-desc">无需配置，内置 calculator / datetime / todo 演示工具</span>
-                            </span>
-                            <span class="stdsh-model-check" aria-hidden="true">✓</span>
-                        </button>
+                        <span class="stdsh-model-title">模型与生成设置</span>
+                        <button type="button" class="stdsh-icon-btn" id="stdsh-model-close" title="关闭" aria-label="关闭模型设置">✕</button>
                     </div>
                     <div class="stdsh-model-field" id="stdsh-model-st-field">
                         <label class="stdsh-model-field-label">当前酒馆模型
@@ -1958,15 +1888,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                         <label class="stdsh-model-field-label">单次生成上限 maxTokens
                             <input type="number" class="stdsh-model-input" id="stdsh-model-maxtokens" min="256" max="65536" step="256" inputmode="numeric">
                         </label>
-                    </div>
-                    <div class="stdsh-model-field" id="stdsh-model-demo-field" hidden>
-                        <label class="stdsh-model-field-label">Demo 流式速度
-                            <select class="stdsh-model-input" id="stdsh-model-demo-speed">
-                                <option value="30">慢速（打字机明显）</option>
-                                <option value="14">标准</option>
-                                <option value="0">最快</option>
-                            </select>
-                        </label>
+                        <p class="stdsh-hint">生成恒使用酒馆「API 连接」中配置的当前模型（generateRaw）；此处仅调整单次生成上限。</p>
                     </div>
                     <div class="stdsh-model-actions">
                         <button type="button" class="stdsh-btn primary" id="stdsh-model-done">完成</button>
@@ -2015,8 +1937,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                         <div class="stdsh-composer-tools">
                             <button type="button" class="stdsh-composer-tool" id="stdsh-chat-command" title="斜杠命令" aria-label="斜杠命令">/</button>
                             <button type="button" class="stdsh-composer-tool" id="stdsh-chat-mention" title="引用角色卡 / 世界书（@）" aria-label="引用角色卡或世界书">@</button>
-                            <button type="button" class="stdsh-composer-tool stdsh-composer-model" id="stdsh-chat-model" title="生成后端 / 模型" aria-label="生成后端与模型选择">
-                                <span class="stdsh-model-pill">demo</span>
+                            <button type="button" class="stdsh-composer-tool stdsh-composer-model" id="stdsh-chat-model" title="模型与生成设置" aria-label="模型与生成设置">
+                                <span class="stdsh-model-pill">st</span>
                                 <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
                             </button>
                             <button type="button" class="stdsh-composer-tool" id="stdsh-chat-tools" title="查看可用工具" aria-label="查看可用工具">
@@ -2057,12 +1979,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         renameModalEl = root.querySelector('#stdsh-rename-modal');
         renameInputEl = root.querySelector('#stdsh-rename-input');
         modelModalEl = root.querySelector('#stdsh-model-modal');
-        modelProviderBtns = [...root.querySelectorAll('.stdsh-model-option')];
         modelMaxTokensEl = root.querySelector('#stdsh-model-maxtokens');
-        modelSpeedEl = root.querySelector('#stdsh-model-demo-speed');
         modelCurrentNameEl = root.querySelector('#stdsh-model-current-name');
-        modelStFieldEl = root.querySelector('#stdsh-model-st-field');
-        modelDemoFieldEl = root.querySelector('#stdsh-model-demo-field');
         modelComposerBtn = root.querySelector('#stdsh-chat-model');
         todoPanelEl = root.querySelector('#stdsh-todo-panel');
         todoListEl = root.querySelector('#stdsh-todo-list');
@@ -2148,7 +2066,6 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 forkCurrent,
                 exportCurrent,
                 openModelPicker,
-                setProvider,
                 regenerateLast,
                 editLastUser,
                 compactCurrent,
@@ -2252,7 +2169,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             else if (e.key === 'Escape') { e.preventDefault(); closeRenameModal(); }
         });
 
-        // v0.9.0 生成后端 / 模型选择器
+        // 模型与生成设置弹窗（恒 st）
         modelComposerBtn?.addEventListener('click', () => openModelPicker());
         root.querySelector('#stdsh-model-close')?.addEventListener('click', closeModelPicker);
         root.querySelector('#stdsh-model-done')?.addEventListener('click', closeModelPicker);
@@ -2260,31 +2177,13 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         root.addEventListener('keydown', (e) => {
             if (e.key === 'Escape' && modelModalEl && !modelModalEl.hidden) { e.preventDefault(); closeModelPicker(); }
         });
-        modelProviderBtns.forEach((b) => b.addEventListener('click', () => {
-            const p = b.dataset.provider;
-            setProvider(p);
-            modelProviderBtns.forEach((x) => x.classList.toggle('is-active', x === b));
-            if (modelStFieldEl) modelStFieldEl.hidden = p !== 'st';
-            if (modelDemoFieldEl) modelDemoFieldEl.hidden = p !== 'demo';
-            if (modelCurrentNameEl && p === 'st') {
-                const name = readCurrentStModel();
-                modelCurrentNameEl.textContent = name || '由酒馆「API 连接」当前模型决定';
-            }
-        }));
         modelMaxTokensEl?.addEventListener('change', () => {
             const n = Number(modelMaxTokensEl.value);
             if (!Number.isFinite(n) || n < 256) return;
             const s = getSettings();
             s.maxTokens = n;
             saveSettings();
-            if (s.useRealGenerate) ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: n, streamDelay: Number(s.stStreamDelay ?? 12) }));
-        });
-        modelSpeedEl?.addEventListener('change', () => {
-            const n = Number(modelSpeedEl.value);
-            const s = getSettings();
-            s.demoStreamDelay = Number.isFinite(n) && n >= 0 ? n : 14;
-            saveSettings();
-            if (!s.useRealGenerate) ctx.llm.registerAdapter('demo', createDemoLlmAdapter({ streamDelay: s.demoStreamDelay }));
+            ctx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: n, streamDelay: Number(s.stStreamDelay ?? 12) }));
         });
 
         inputEl.addEventListener('keydown', (e) => {
@@ -2615,7 +2514,6 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         searchSessions,
         openModelPicker,
         closeModelPicker,
-        setProvider,
         regenerateLast,
         editLastUser,
         resendUserMessage,

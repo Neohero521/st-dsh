@@ -119,9 +119,9 @@ test('deriveMessages：无摘要时保持原有投影', () => {
     assert.equal(msgs.length, 3); // user + assistant + tool
 });
 
-test('compactSession：demo 后端走启发式摘要并追加事件', async () => {
+test('compactSession：未注入 LLM 时走启发式摘要并追加事件', async () => {
     const s = buildConversation(6);
-    const result = await compactSession(s, { provider: 'demo', keepRecent: 2 });
+    const result = await compactSession(s, { provider: 'st', keepRecent: 2 });
     assert.equal(result.ok, true);
     assert.equal(result.usedLlm, false);
     assert.match(result.summary, /用户诉求/);
@@ -170,7 +170,7 @@ test('compactSession：LLM 抛错时回退启发式且不阻断', async () => {
 
 test('compactSession：无可压缩内容返回 nothing-to-compact', async () => {
     const s = buildConversation(1);
-    const result = await compactSession(s, { provider: 'demo', keepRecent: 6 });
+    const result = await compactSession(s, { provider: 'st', keepRecent: 6 });
     assert.equal(result.ok, false);
     assert.equal(result.reason, 'nothing-to-compact');
     assert.equal(s.events.filter(e => e.type === SESSION_EVENTS.COMPACTION_SUMMARY).length, 0);

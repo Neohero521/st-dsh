@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mountDsh } from '../src/dsh/index.js';
-import { createDemoLlmAdapter } from '../src/planner.js';
+import { createDemoLlmAdapter } from './helpers/fake-llm.js';
 import { AGENT_EVENTS } from '../src/dsh/events.js';
 
 function setup() {

@@ -1,4 +1,4 @@
-// index.js — st-dsh 入口（v0.4.1：修复对话工具卡重复渲染、demo echo 回显用户输入）
+// index.js — st-dsh 入口（纯前端 ESM，酒馆内 dsh 内核；生成恒走酒馆真实模型 st）
 // SillyTavern 第三方扩展（纯前端 ESM，零服务端改动）。
 // 启动方式对齐 st-agent：原生 DOM ready + 酒馆上下文就绪重试，不依赖全局 jQuery。
 try { document.documentElement.dataset.stdshMod = String(Date.now()); } catch (e) { /* 标记失败不影响启动 */ }
@@ -6,10 +6,10 @@ try { document.documentElement.dataset.stdshMod = String(Date.now()); } catch (e
 import { getContext } from '../../../extensions.js';
 import { loadSettings, getSettings } from './src/settings.js';
 import { createContext, mountDsh } from './src/dsh/index.js';
-import { createStLlmAdapter, createDemoLlmAdapter } from './src/planner.js';
+import { createStLlmAdapter } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.29.2';
+const VERSION = '0.29.3';
 
 function initialize() {
     loadSettings();
@@ -23,9 +23,8 @@ function initialize() {
         persistence: { enabled: settings.persistSessions !== false },
     });
 
-    // 2) 注册模型适配器：酒馆 generateRaw（真实）+ 离线 Demo（自检）
+    // 2) 注册模型适配器：恒走酒馆 generateRaw（真实模型）；运行时 ensureAgent 会带酒馆上下文注入重新注册
     dshCtx.llm.registerAdapter('st', createStLlmAdapter({ maxTokens: Number(settings.maxTokens) || 4096 }));
-    dshCtx.llm.registerAdapter('demo', createDemoLlmAdapter());
 
     // 3) 构建设置卡片 / 魔法棒入口 / 事件流面板
     initUI(dshCtx);
@@ -49,7 +48,7 @@ function initialize() {
             const agent = await dshCtx.agents.create({
                 sessionId: opts.sessionId,
                 agentOptions: {
-                    provider: opts.real ? 'st' : 'demo',
+                provider: 'st',
                     maxTokens: opts.maxTokens || Number(settings.maxTokens) || 4096,
                     maxSteps: opts.maxSteps || Number(settings.maxSteps) || 8,
                 },

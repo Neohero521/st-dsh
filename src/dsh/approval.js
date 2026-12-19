@@ -32,7 +32,7 @@ function normalizeRisk(risk) {
 /**
  * 审批服务。注册为 ctx.approval。
  * 配置：
- *   autoApproveLow  boolean  低危工具是否自动放行（默认 true，保证 demo/自检流畅）
+ *   autoApproveLow  boolean  低危工具是否自动放行（默认 true，保证自检与常用工具流畅）
  *   defaultDenyHigh boolean  无 UI 时中高危是否拒绝（默认 true，安全优先）
  */
 export class ApprovalService {

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mountDsh } from '../src/dsh/index.js';
 import { AGENT_EVENTS, STREAM_PHASE } from '../src/dsh/events.js';
-import { createDemoLlmAdapter } from '../src/planner.js';
+import { createDemoLlmAdapter } from './helpers/fake-llm.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 

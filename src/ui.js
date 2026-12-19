@@ -4,13 +4,13 @@
 // v0.13.0：入口收进酒馆官方魔法棒菜单（#extensionsMenu），移除右下角悬浮球；
 // 面板仍为双 tab——「对话」（chat.js 工作台：消息流/输入/审批/会话持久化）与「日志」。
 import { getSettings, saveSettings } from './settings.js';
-import { createStLlmAdapter, createDemoLlmAdapter } from './planner.js';
+import { createStLlmAdapter } from './planner.js';
 import { SESSION_EVENTS, AGENT_EVENTS } from './dsh/events.js';
 import { createChatView } from './ui/chat.js';
 import { getStHost } from './dsh/st-context.js';
 import { mountWandEntry, setWandEntryVisible } from './ui/wand-entry.js';
 
-const VERSION = '0.29.2';
+const VERSION = '0.29.3';
 
 let panelEl = null;
 let overlayEl = null;
@@ -124,9 +124,8 @@ export function buildSettingsCard() {
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
-                <p class="stdsh-hint">高保真移植 DeepSeek Harness（dsh）内核：Cordis 风格 Context/Service/Events、Session 追加日志、Tools 防护管线、Agent turn/step 状态机、工具审批与会话持久化。点击输入框左侧魔法棒中的「ST DSH · 打开工作台」进入对话；不勾「真实生成」时走离线 Demo 适配器。</p>
+                <p class="stdsh-hint">高保真移植 DeepSeek Harness（dsh）内核：Cordis 风格 Context/Service/Events、Session 追加日志、Tools 防护管线、Agent turn/step 状态机、工具审批与会话持久化。点击输入框左侧魔法棒中的「ST DSH · 打开工作台」进入对话；生成恒走酒馆「API 连接」里配置的当前模型。</p>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="enabled"> 启用扩展（魔法棒入口与对话工作台）</label>
-                <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="useRealGenerate"> 真实生成（用酒馆当前 API 规划，需已配置模型）</label>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="autoApproveLow"> 低危工具自动放行（中高危弹审批卡片）</label>
                 <label class="stdsh-row stdsh-row-check"><input type="checkbox" data-key="persistSessions"> 会话持久化（刷新后可恢复历史对话）</label>
                 <div class="stdsh-settings-subtitle">酒馆深度桥接 · v0.13</div>
@@ -322,34 +321,28 @@ export async function runSelfTest(ctx) {
     const abortBtn = panelEl?.querySelector('#stdsh-abort');
     if (abortBtn) abortBtn.disabled = false;
 
-    const provider = settings.useRealGenerate ? 'st' : 'demo';
-    if (settings.useRealGenerate) {
-        const recentRaw = Number(settings.stContextRecent);
-        const stContext = {
-            enabled: settings.stInjectContext !== false,
-            recent: Number.isFinite(recentRaw) && recentRaw >= 0 ? recentRaw : 12,
-            injectCharacter: settings.stInjectCharacter !== false,
-            injectWorldInfo: settings.stInjectWorldInfo !== false,
-            substituteMacros: settings.stSubstituteMacros !== false,
-            getHost: () => getStHost(null),
-        };
-        ctx.llm.registerAdapter('st', createStLlmAdapter({
-            maxTokens: Number(settings.maxTokens) || 4096,
-            streamDelay: Number(settings.stStreamDelay ?? 12),
-            stContext,
-        }));
-        appendLog('info', '已启用酒馆当前 API 真实规划（generateRaw → ctx.llm.st，含 v0.12 酒馆上下文注入）');
-    } else {
-        ctx.llm.registerAdapter('demo', createDemoLlmAdapter());
-        appendLog('info', '使用离线 Demo 适配器（ctx.llm.demo）验证内核闭环');
-    }
+    const recentRaw = Number(settings.stContextRecent);
+    const stContext = {
+        enabled: settings.stInjectContext !== false,
+        recent: Number.isFinite(recentRaw) && recentRaw >= 0 ? recentRaw : 12,
+        injectCharacter: settings.stInjectCharacter !== false,
+        injectWorldInfo: settings.stInjectWorldInfo !== false,
+        substituteMacros: settings.stSubstituteMacros !== false,
+        getHost: () => getStHost(null),
+    };
+    ctx.llm.registerAdapter('st', createStLlmAdapter({
+        maxTokens: Number(settings.maxTokens) || 4096,
+        streamDelay: Number(settings.stStreamDelay ?? 12),
+        stContext,
+    }));
+    appendLog('info', '使用酒馆当前 API 真实规划（generateRaw → ctx.llm.st，含酒馆上下文注入）');
 
     const sessionId = `selftest_${Date.now()}`;
     try {
         const agent = await ctx.agents.create({
             sessionId,
             agentOptions: {
-                provider,
+                provider: 'st',
                 maxTokens: Number(settings.maxTokens) || 4096,
                 maxSteps: Number(settings.maxSteps) || 8,
             },

@@ -67,7 +67,7 @@ export function commandArgHint(query, commands) {
 }
 
 /**
- * 参数阶段枚举补全：输入形如 "/model d"（正在输入第 1 个参数）时返回候选值。
+ * 参数阶段枚举补全：输入形如 "/approve o"（正在输入第 1 个参数）时返回候选值。
  * 与 commandArgHint（仅 usage 文本提示）互补：本函数给出可点选 / Tab 补全的枚举候选。
  * 光标假定在输入末尾（composer 仅在 input 事件触发，不处理中间光标）。
  * @param {string} query 输入框当前文本
@@ -268,23 +268,9 @@ export function createCommandRegistry(deps) {
         {
             name: 'model',
             aliases: ['模型'],
-            description: '打开生成后端选择器；或直接切换 demo（离线）/ st（酒馆真实模型）',
-            usage: '/model [demo|st]',
-            params: [{
-                name: 'provider',
-                values: ['demo', 'st'],
-                labels: { demo: '离线 Demo（内置演示工具）', st: '酒馆真实模型（generateRaw）' },
-                description: '生成后端',
-            }],
-            run: (args) => {
-                if (args[0] === 'demo' || args[0] === 'st') {
-                    return callView('setProvider', args[0]);
-                }
-                // 无参：打开可视化选择器（弹层），并在系统消息里给出当前状态
-                const settings = getSettings();
-                appendSystem(`当前生成后端：${settings.useRealGenerate ? 'st（酒馆真实模型）' : 'demo（离线自检）'}。已打开选择器，也可直接输入 /model demo 或 /model st。`, 'info');
-                return callView('openModelPicker');
-            },
+            description: '打开模型与生成设置（当前酒馆模型、单次生成上限 maxTokens）',
+            usage: '/model',
+            run: () => callView('openModelPicker'),
         },
         {
             name: 'regenerate',

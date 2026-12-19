@@ -29,7 +29,7 @@ test('matchCommands：仅命令名阶段补全，支持前缀与空查询', () =
 
 function makeDeps(overrides = {}) {
     const systems = [];
-    const settings = { autoApproveLow: true, useRealGenerate: false };
+    const settings = { autoApproveLow: true };
     const chatView = {
         currentSessionId: 's1',
         newSessionCalls: 0,
@@ -44,7 +44,6 @@ function makeDeps(overrides = {}) {
         forkCalls: [],
         exportCalls: [],
         openModelPickerCalls: 0,
-        setProviderCalls: [],
         regenerateCalls: 0,
         editCalls: 0,
         compactCalls: 0,
@@ -60,13 +59,6 @@ function makeDeps(overrides = {}) {
         forkCurrent(t) { this.forkCalls.push(t); return { ok: true }; },
         exportCurrent(f) { this.exportCalls.push(f); return { ok: true }; },
         openModelPicker() { this.openModelPickerCalls += 1; },
-        // 模拟真实 chatView.setProvider 的副作用（写 settings + 系统反馈）
-        setProvider(p) {
-            this.setProviderCalls.push(p);
-            settings.useRealGenerate = p === 'st';
-            systems.push({ text: `生成后端已切换为「${p === 'st' ? '酒馆真实模型（st）' : '离线 Demo'}」`, tone: 'info' });
-            return { ok: true };
-        },
         regenerateLast() { this.regenerateCalls += 1; return { ok: true, message: '正在重新生成…' }; },
         editLastUser() { this.editCalls += 1; return { ok: true, message: '已进入编辑态。' }; },
         compactCurrent() { this.compactCalls += 1; return { ok: true }; },
@@ -107,25 +99,19 @@ test('new/abort 命令调用视图句柄', () => {
     assert.equal(deps.chatView.abortCalls, 1);
 });
 
-test('approve/model 切换设置并保存', () => {
+test('approve 切换低危自动批准并保存', () => {
     const deps = makeDeps();
     const reg = createCommandRegistry(deps);
     reg.execute('/approve off');
     assert.equal(deps.settings.autoApproveLow, false);
     assert.equal(deps.settings.saved, true);
-    reg.execute('/model st');
-    // /model 带参委托 chatView.setProvider，由视图层写 settings 并反馈
-    assert.deepEqual(deps.chatView.setProviderCalls, ['st']);
-    assert.equal(deps.settings.useRealGenerate, true);
-    assert.match(deps.systems.at(-1).text, /真实模型/);
 });
 
-test('v0.9.0 /model 无参打开选择器；/regenerate、/edit 委托视图', () => {
+test('v0.9.0 /model 无参打开模型设置；/regenerate、/edit 委托视图', () => {
     const deps = makeDeps();
     const reg = createCommandRegistry(deps);
     reg.execute('/model');
     assert.equal(deps.chatView.openModelPickerCalls, 1);
-    assert.match(deps.systems.at(-1).text, /生成后端/);
     reg.execute('/regenerate');
     assert.equal(deps.chatView.regenerateCalls, 1);
     reg.execute('/edit');
@@ -134,13 +120,13 @@ test('v0.9.0 /model 无参打开选择器；/regenerate、/edit 委托视图', (
 
 test('commandArgHint：参数阶段返回 usage 提示，命令名阶段返回 null', () => {
     const cmds = [
-        { name: 'model', aliases: ['模型'], description: '切换后端', usage: '/model [demo|st]' },
+        { name: 'model', aliases: ['模型'], description: '模型设置', usage: '/model' },
         { name: 'export', aliases: [], description: '导出', usage: '/export [md|json]' },
         { name: 'help', aliases: [], description: '帮助', usage: '/help' },
     ];
     const h1 = commandArgHint('/model ', cmds);
     assert.equal(h1.command.name, 'model');
-    assert.equal(h1.usage, '/model [demo|st]');
+    assert.equal(h1.usage, '/model');
     assert.equal(h1.entered, '');
     const h2 = commandArgHint('/export json', cmds);
     assert.equal(h2.usage, '/export [md|json]');
@@ -271,7 +257,6 @@ test('v0.10.0 命令注册表为枚举命令声明 params', () => {
     const reg = createCommandRegistry(deps);
     const catalog = reg.list();
     const byName = Object.fromEntries(catalog.map(c => [c.name, c]));
-    assert.ok(byName.model.params?.some(p => p.values.includes('demo') && p.values.includes('st')));
     assert.ok(byName.approve.params?.some(p => p.values.includes('on') && p.values.includes('off')));
     assert.ok(byName.export.params?.some(p => p.values.includes('md') && p.values.includes('json')));
     assert.ok(byName.todo.params?.some(p => p.values.includes('clear')));

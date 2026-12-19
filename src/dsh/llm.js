@@ -1,7 +1,7 @@
 // src/dsh/llm.js
 // LLM 接缝（对应 packages/llm/llm 的精简移植）：ctx.llm 管理命名适配器，
 // AgentLoop 通过 ctx.llm.complete({ provider, messages, tools, signal, maxTokens }) 调用。
-// 酒馆内默认适配器 'st' 由 src/planner.js 基于 generateRaw 实现；测试用 'demo'。
+// 酒馆内默认适配器 'st' 由 src/planner.js 基于 generateRaw 实现；测试可注册自定义适配器。
 
 export class LlmService {
     constructor(ctx) {
@@ -47,7 +47,7 @@ export class LlmService {
      * 优先使用适配器可选的 completeStream（async generator，yield { delta }）；
      * 未实现时回退到 complete 并把完整 content 按块切片回调，保证所有适配器都能走流式路径。
      *
-     * @param {object} request 同 complete，额外支持 streamDelay（demo 分片间隔，ms）
+     * @param {object} request 同 complete，额外支持适配器自定义分片间隔参数
      * @param {{onChunk?:(chunk:{delta:string,text:string})=>void}} [handlers]
      * @returns {Promise<{content:string, toolCalls?:Array, raw?:*>}>>} 最终完整响应（同 complete）
      */

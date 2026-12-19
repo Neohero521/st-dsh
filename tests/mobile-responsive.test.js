@@ -174,7 +174,7 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.29.2'",
+        "VERSION = '0.29.3'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
@@ -267,7 +267,7 @@ test('v0.9.0 消息级操作（编辑/重生成/删除）与模型选择器前�
     for (const token of [
         'data-msg-action', 'startEditUserMessage', 'resendUserMessage',
         'regenerateAssistant', 'deleteMessage', 'regenerateLast', 'editLastUser',
-        'openModelPicker', 'closeModelPicker', 'setProvider', 'readCurrentStModel',
+        'openModelPicker', 'closeModelPicker', 'readCurrentStModel',
         'stdsh-model-modal', 'stdsh-model-sheet', 'stdsh-msg-edit', 'commandArgHint',
         'truncateFromSeq', 'lastUserSeqBefore', 'removeEvent', 'seq: event.seq',
     ]) {
@@ -287,7 +287,7 @@ test('v0.9.0 消息级操作（编辑/重生成/删除）与模型选择器前�
         assert.ok(commands.includes(token), `commands.js 缺少 v0.9.0 命令：${token}`);
     }
     const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
-    for (const token of ['.stdsh-msg-action', '.stdsh-msg-edit', '.stdsh-model-sheet', '.stdsh-model-option', '.stdsh-cmd-hint']) {
+    for (const token of ['.stdsh-msg-action', '.stdsh-msg-edit', '.stdsh-model-sheet', '.stdsh-model-input', '.stdsh-cmd-hint']) {
         assert.ok(css.includes(token), `style.css 缺少 v0.9.0 类：${token}`);
     }
 });
@@ -306,7 +306,6 @@ test('v0.9.0 移动竖屏：消息操作常显、编辑输入 16px、模型选�
     assert.ok(/\.stdsh-model-sheet\s*\{[^}]*width:\s*100%/.test(portraitBlock), '模型 sheet 竖屏宽度占满');
     assert.ok(/\.stdsh-model-sheet\s*\{[^}]*border-radius:\s*18px\s*18px\s*0\s*0/.test(portraitBlock), '模型 sheet 顶部圆角');
     assert.ok(portraitBlock.includes('stdsh-sheet-up'), '模型 sheet 应使用上滑动画');
-    assert.ok(/\.stdsh-model-option\s*\{[^}]*min-height:\s*48px/.test(portraitBlock), '模型选项触控目标≥48px');
     assert.ok(/\.stdsh-model-input\s*\{[^}]*font-size:\s*16px/.test(portraitBlock), '模型参数输入≥16px');
     assert.ok(/\.stdsh-model-actions\s+\.stdsh-btn\s*\{[^}]*min-height:\s*44px/.test(portraitBlock), '模型完成按钮≥44px');
     assert.ok(portraitBlock.includes('safe-area-inset-bottom'), '模型 sheet 应适配底部安全区');

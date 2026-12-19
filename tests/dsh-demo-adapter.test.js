@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mountDsh } from '../src/dsh/index.js';
-import { createDemoLlmAdapter, pickDemoTool, extractMathExpression } from '../src/planner.js';
+import { createDemoLlmAdapter, pickDemoTool, extractMathExpression } from './helpers/fake-llm.js';
 
 function setup() {
     const ctx = mountDsh(null, { echo: true, loop: { maxSteps: 8 } });
