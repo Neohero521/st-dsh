@@ -315,13 +315,24 @@ test('st_preset_read 默认读当前，fields 投影；未找到报错', async (
     const reg = setup(hostWith(mgr));
     const def = await reg.get('st_preset_read').execute({});
     assert.equal(def.ok, true);
+    assert.equal(def.name, '严谨'); // openai 预设体无内嵌 name，回退当前选中名（不能被投影的 null 覆盖）
     assert.deepEqual(def.keys, ['temperature']);
 
     const picked = await reg.get('st_preset_read').execute({ name: '创意', fields: ['temperature'] });
+    assert.equal(picked.name, '创意');
     assert.equal(picked.values.temperature, 0.9);
 
     const miss = await reg.get('st_preset_read').execute({ name: '幽灵' });
     assert.equal(miss.error, 'ST_PRESET_NOT_FOUND');
+});
+
+test('st_preset_read 高级格式域优先用预设体内嵌 name', async () => {
+    const mgr = makeManager('instruct', [['默认', { template: 'A' }]]);
+    const reg = setup(hostWith(mgr));
+    const r = await reg.get('st_preset_read').execute({ fields: ['template'] });
+    assert.equal(r.ok, true);
+    assert.equal(r.name, '默认');
+    assert.equal(r.values.template, 'A');
 });
 
 test('st_preset_select 调官方 selectPreset 并回传选中名', async () => {

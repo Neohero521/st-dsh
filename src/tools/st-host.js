@@ -2079,11 +2079,13 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                     };
                 }
                 const fields = Array.isArray(args.fields) ? args.fields.map((f) => String(f)) : null;
+                const projected = projectPresetValues(found.preset, fields);
                 return {
                     ok: true,
                     apiId: effectiveApi,
-                    name: found.preset.name || String(wanted),
-                    ...projectPresetValues(found.preset, fields),
+                    ...projected,
+                    // openai/kobold 等预设体不含内嵌 name，projected.name 为 null 时用解析到的预设名兜底。
+                    name: projected.name || String(wanted),
                 };
             } catch (err) {
                 return { ok: false, error: 'ST_PRESET_READ_ERROR', message: String(err?.message || err) };
