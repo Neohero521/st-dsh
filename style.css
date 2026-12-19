@@ -2013,7 +2013,9 @@ body.stdsh-lock {
 .stdsh-session-drawer-mask {
     position: absolute;
     inset: 0;
-    z-index: 30;
+    /* 必须高于酒馆状态条 .stdsh-st-bar(z-index:35)，否则状态胶囊会穿透遮罩/抽屉浮在搜索行上；
+       同时低于 .stdsh-modal-mask(z-index:40)，保证抽屉内重命名/模型弹窗仍盖在抽屉之上。 */
+    z-index: 38;
     background: rgba(4, 7, 14, 0.55);
     backdrop-filter: blur(2px);
     -webkit-backdrop-filter: blur(2px);
@@ -2028,7 +2030,7 @@ body.stdsh-lock {
     top: 0;
     left: 0;
     bottom: 0;
-    z-index: 31;
+    z-index: 39;
     width: min(308px, 86%);
     display: flex;
     flex-direction: column;
@@ -2239,7 +2241,7 @@ body.stdsh-lock {
         border-right: none;
         border-radius: 0;
     }
-    .stdsh-session-drawer-mask { z-index: 30; }
+    .stdsh-session-drawer-mask { z-index: 38; }
     .stdsh-session-row-actions { opacity: 1; padding-right: 4px; }
     .stdsh-session-action { width: 38px; height: 38px; border-radius: 9px; }
     .stdsh-session-row-main { padding: 11px 8px 11px 13px; }

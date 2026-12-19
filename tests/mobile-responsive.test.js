@@ -174,7 +174,7 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.29.1'",
+        "VERSION = '0.29.2'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
@@ -558,4 +558,31 @@ test('v0.13.0 入口迁移到酒馆魔法棒：wand-entry 模块 + ui.js 接线 
     }
     // 魔法棒按钮必须复用 ST 原生菜单条目类，保证在官方弹层里布局一致
     assert.ok(wand.includes("list-group-item"), '魔法棒按钮应复用 list-group-item 原生类');
+});
+
+test('v0.29.2 会话抽屉/遮罩层级必须高于酒馆状态条、低于模态（防胶囊穿透搜索行）', () => {
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    const zOf = (selector) => {
+        const m = css.match(new RegExp('\\.' + selector + '\\s*\\{([^}]*)\\}'));
+        if (!m) return null;
+        // 先剥离块内注释（注释里可能举例 z-index 数值，不能当作真实声明）。
+        const body = m[1].replace(/\/\*[\s\S]*?\*\//g, '');
+        const z = body.match(/z-index:\s*(\d+)/);
+        return z ? Number(z[1]) : null;
+    };
+    const bar = zOf('stdsh-st-bar');              // 35
+    const mask = zOf('stdsh-session-drawer-mask'); // 38
+    const drawer = zOf('stdsh-session-drawer');    // 39
+    const modal = zOf('stdsh-modal-mask');         // 40
+    assert.ok(bar !== null && mask !== null && drawer !== null && modal !== null, '四个层级选择器都应存在');
+    assert.ok(mask > bar, '抽屉遮罩 z-index 必须高于酒馆状态条，否则状态胶囊穿透遮罩浮在搜索行上');
+    assert.ok(drawer > mask, '抽屉本体 z-index 必须高于遮罩');
+    assert.ok(modal > drawer, '重命名/模型模态必须高于抽屉（抽屉内弹窗）');
+    // 移动竖屏媒体块内 mask 不得回退到状态条之下（v0.29.0 曾在移动块显式写回 30）
+    const portrait = lastMediaBlock('(max-width: 600px) and (orientation: portrait)');
+    const mMask = portrait.match(/\.stdsh-session-drawer-mask\s*\{([^}]*)\}/);
+    assert.ok(mMask && /z-index:\s*\d+/.test(mMask[1]), '竖屏块应显式声明抽屉遮罩层级');
+    const mMaskBody = mMask[1].replace(/\/\*[\s\S]*?\*\//g, '');
+    const mMaskZ = Number(mMaskBody.match(/z-index:\s*(\d+)/)[1]);
+    assert.ok(mMaskZ > bar, '竖屏抽屉遮罩不得回退到状态条 z-index 之下');
 });
