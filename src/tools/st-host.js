@@ -1,5 +1,5 @@
 // src/tools/st-host.js
-// 酒馆宿主动作工具集（v0.21.0 为 46 个工具 = 20 low + 26 high；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
+// 酒馆宿主动作工具集（v0.22.0 为 47 个工具 = 20 low + 27 high；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
 // 让 dsh agent 在审批管线保护下操控 SillyTavern 四大面：
 //   ① 聊天消息：st_chat_list / st_chat_search / st_chat_export / st_message_delete /
 //               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate /
@@ -14,6 +14,8 @@
 //               st_settings_write / st_mvu_read / st_mvu_write / st_get_context
 //   ⑤ 生成预设（v0.21.0）：st_preset_list / st_preset_read / st_preset_select /
 //               st_preset_write / st_preset_delete（走官方 PresetManager，按 apiId 分域）
+//   ⑥ 通用逃生舱（v0.22.0）：st_api_request——同源 /api/* 的 GET/POST 透传，
+//               路径/方法/body 白名单 + 响应密钥脱敏，统一 high 审批。
 // 风险分级：
 //   只读低危（risk=low，默认自动放行）：所有 *_list/*_read/*_search/status/export/macro/context；
 //   写/执行高危（risk=high，经 approval 弹卡，默认拒绝无 UI 场景）：删除/编辑消息、重命名聊天、
@@ -46,6 +48,7 @@ import {
     projectPresetValues, normalizePresetWriteArgs, planPresetMerge, summarizeChanges,
     normalizePresetDeleteArgs, normalizePresetSelectArgs, presetNameEquals,
 } from '../dsh/st-preset-read.js';
+import { normalizeApiRequestArgs, projectApiResponse } from '../dsh/st-api-read.js';
 
 function hostUnavailable() {
     return { ok: false, error: 'ST_HOST_UNAVAILABLE', message: '当前不在 SillyTavern 宿主内或 getContext 不可用，无法操作酒馆。' };
@@ -2353,6 +2356,88 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             } catch (err) {
                 return { ok: false, error: 'ST_PRESET_DELETE_ERROR', message: String(err?.message || err) };
             }
+        },
+    })));
+
+    // 47) 通用同源 /api 请求逃生舱（高危：每次审批；白名单 + 脱敏 + 截断）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_api_request',
+        description: '通用 SillyTavern 官方接口请求（逃生舱）：当专用 st_* 工具未覆盖某个 /api 端点时，用本工具直接调用同源 /api/* 的 GET/POST JSON（自动带官方 CSRF/请求头）。仅限本机酒馆同源 /api 路径，禁止外域、路径穿越与 GET body；响应中的密钥/令牌字段自动掩码、超长响应截断。删除、覆盖保存、导入、用户/密钥/扩展安装等端点不可逆或影响全局，必须在审批卡向用户说明用途（note）。每次调用都需用户审批，无 UI 时默认拒绝。HTTP 非 2xx 返回 ok:false 与状态码/响应体；2xx 时业务是否成功由返回 data 自行判断（透传，不臆测各端点约定）。',
+        risk: 'high',
+        timeoutMs: 60000,
+        parameters: {
+            type: 'object',
+            properties: {
+                method: { type: 'string', enum: ['GET', 'POST'], description: 'HTTP 方法，默认 POST（酒馆多数查询也是 POST）。' },
+                path: { type: 'string', description: '同源接口路径，必须以 /api/ 开头，可带 query，例如 /api/characters/all。' },
+                body: { type: 'object', description: 'POST 的 JSON 请求体（对象/数组）；GET 不允许 body。' },
+                note: { type: 'string', description: '可选：本次调用要做什么、为何需要（展示在审批卡，建议删除/覆盖类操作必填）。' },
+            },
+            required: ['path'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+
+            const norm = normalizeApiRequestArgs(args);
+            if (!norm.ok) return norm;
+
+            const http = hostFetch(host);
+            if (typeof http !== 'function') {
+                return { ok: false, error: 'ST_HTTP_UNAVAILABLE', message: '当前宿主没有可用的 fetch，无法发起 /api 请求。' };
+            }
+
+            let headers = { 'Content-Type': 'application/json' };
+            try {
+                if (typeof host.getRequestHeaders === 'function') {
+                    headers = host.getRequestHeaders() || headers;
+                }
+            } catch { /* 用默认 JSON 头 */ }
+
+            const init = { method: norm.method, headers, cache: 'no-cache' };
+            if (norm.method === 'POST') init.body = norm.bodyJson || '{}';
+
+            const started = Date.now();
+            let resp;
+            try {
+                resp = await http(norm.path, init);
+            } catch (err) {
+                return {
+                    ok: false,
+                    error: 'ST_API_REQUEST_ERROR',
+                    message: `请求 /api 失败（网络或宿主拦截）：${String(err?.message || err)}`,
+                    method: norm.method,
+                    path: norm.pathname,
+                    durationMs: Date.now() - started,
+                };
+            }
+
+            const rawText = await resp.text().catch(() => '');
+            const projected = projectApiResponse(rawText);
+            const durationMs = Date.now() - started;
+            const meta = {
+                method: norm.method,
+                path: norm.pathname,
+                query: norm.query || undefined,
+                status: resp.status,
+                statusText: resp.statusText || '',
+                danger: norm.danger,
+                likelyReadOnly: norm.likelyReadOnly,
+                tags: norm.tags,
+                durationMs,
+                requestNote: norm.note || undefined,
+            };
+
+            if (!resp.ok) {
+                return {
+                    ok: false,
+                    error: 'ST_API_HTTP_ERROR',
+                    message: `酒馆端点返回 HTTP ${resp.status} ${resp.statusText || ''}`.trim(),
+                    ...meta,
+                    ...projected,
+                };
+            }
+            return { ok: true, ...meta, ...projected };
         },
     })));
 
