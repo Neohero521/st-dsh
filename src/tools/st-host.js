@@ -1,5 +1,5 @@
 // src/tools/st-host.js
-// 酒馆宿主动作工具集（v0.27.0 为 69 个工具 = 25 low + 44 high；v0.26.0 为 62 = 24+38；v0.25.0 为 58 = 23+35；v0.24.0 为 54 = 22+32；v0.23.0 为 52 = 21+31；v0.22.0 为 47 = 20+27；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
+// 酒馆宿主动作工具集（v0.28.0 为 70 个工具 = 25 low + 45 high；v0.27.0 为 69 = 25+44；v0.26.0 为 62 = 24+38；v0.25.0 为 58 = 23+35；v0.24.0 为 54 = 22+32；v0.23.0 为 52 = 21+31；v0.22.0 为 47 = 20+27；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
 // 让 dsh agent 在审批管线保护下操控 SillyTavern 四大面：
 //   ① 聊天消息：st_chat_list / st_chat_search / st_chat_export / st_message_delete /
 //               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate /
@@ -27,6 +27,8 @@
 //   ⑪ 标签系统（v0.27.0）：st_tag_read/create/update/delete/bind/unbind/prune，纯客户端
 //               settings.tags + settings.tag_map（无独立 /api/tags），getContext().tags/tagMap live 直改
 //               + saveSettingsDebounced；绑定/解绑优先官方 addTagsToEntity/removeTagFromEntity 模块通道。
+//   ⑫ 历史会话导入（v0.28.0）：st_chat_import，multipart POST /api/chats/import（jsonl/五种外部 json），
+//               总是新建带时间戳文件不覆盖，dry_run 预览、open 可选切换，高危审批；群聊会话导入留 v0.29。
 // 风险分级：
 //   只读低危（risk=low，默认自动放行）：所有 *_list/*_read/*_search/status/export/macro/context；
 //   写/执行高危（risk=high，经 approval 弹卡，默认拒绝无 UI 场景）：删除/编辑消息、重命名聊天、
@@ -83,6 +85,9 @@ import {
     buildTagCreate, mergeTagUpdate, planTagDelete, planTagBind, planTagUnbind, planTagPrune,
     countTagUsage, projectTagSummary, projectTagFull, projectTagMapOverview,
 } from '../dsh/st-tag-read.js';
+import {
+    planChatImport, buildImportFormData, projectImportResult, projectImportHttpError,
+} from '../dsh/st-chat-import-read.js';
 
 function hostUnavailable() {
     return { ok: false, error: 'ST_HOST_UNAVAILABLE', message: '当前不在 SillyTavern 宿主内或 getContext 不可用，无法操作酒馆。' };
@@ -2020,6 +2025,105 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             } catch (err) {
                 return { ok: false, error: 'ST_CHAT_DELETE_ERROR', message: String(err?.message || err) };
             }
+        },
+    })));
+
+    // 40-import) 导入历史会话（v0.28.0，multipart POST /api/chats/import；高危审批；总是新建不覆盖）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_chat_import',
+        description: '把一段历史会话文本导入到指定角色的聊天目录（POST /api/chats/import，multipart）。支持 ST 原生 jsonl（每行一条消息，首行需含 user_name/name/chat_metadata 头）与外部 json 备份（Kobold Lite/CAI/oobabooga/Agnai/RisuAI）。导入总是新建带时间戳的文件，不覆盖既有会话；服务端不自动打开，open:true 可在导入后切换。char 缺省当前角色，dry_run:true 仅校验预览。高危，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 60000,
+        parameters: {
+            type: 'object',
+            properties: {
+                content: { type: 'string', description: '会话文件全文：jsonl 每行一条消息，或受支持的 json 备份文本（上限约 2MB）' },
+                file_name: { type: 'string', description: '原始文件名（可选），用于推断格式，如 backup.jsonl / export.json；默认 imported.jsonl' },
+                file_type: { type: 'string', enum: ['jsonl', 'json'], description: '显式指定格式；缺省按 file_name 扩展名，再缺省 jsonl' },
+                char: { type: 'string', description: '目标角色名或 avatar；缺省当前角色' },
+                character_name: { type: 'string', description: '落盘文件名前缀角色名；缺省目标角色名' },
+                user_name: { type: 'string', description: '会话用户名；缺省当前用户' },
+                open: { type: 'boolean', description: '导入成功后是否立即打开新会话，默认 false（仅落盘）' },
+                dry_run: { type: 'boolean', description: 'true 时只做格式校验与导入计划预览，不发起上传' },
+            },
+            required: ['content'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            if (host.groupId != null && host.groupId !== '') {
+                return { ok: false, error: 'ST_GROUP_CHAT_UNSUPPORTED', message: '当前是群聊；角色会话导入仅支持单聊角色，群聊会话导入将在后续版本接入（/api/chats/group/import）。' };
+            }
+            const avatarRes = resolveCharacterAvatar(host, args.char);
+            if (!avatarRes.avatar) {
+                return { ok: false, error: 'ST_CHARACTER_NOT_FOUND', message: '未能确定目标角色头像（avatar_url），请显式传 char 或先在酒馆选中目标角色。' };
+            }
+            const plan = planChatImport(args, {
+                avatar: avatarRes.avatar,
+                characterName: avatarRes.character?.name || host.name2 || host.characterName || '',
+                userName: host.name1 || '',
+            });
+            if (!plan.ok) return plan;
+            if (args.dry_run === true) {
+                return {
+                    ok: true, dryRun: true, format: plan.format, fileName: plan.fileName,
+                    avatar: plan.avatarUrl, characterName: plan.characterName, userName: plan.userName,
+                    byteLength: plan.byteLength, stats: plan.stats, sourceFormat: plan.sourceFormat,
+                    sourceLabel: plan.sourceLabel, messageCount: plan.messageCount, warnings: plan.warnings,
+                    message: `校验通过（${plan.format}，${plan.byteLength} 字节）；dry_run 未实际上传。`,
+                };
+            }
+            const http = typeof host.fetch === 'function' ? host.fetch.bind(host)
+                : (typeof fetch === 'function' ? fetch : null);
+            if (!http || typeof FormData === 'undefined' || typeof File === 'undefined') {
+                return { ok: false, error: 'ST_HTTP_UNAVAILABLE', message: '当前宿主环境不支持 FormData/File/fetch，无法调用会话导入接口。' };
+            }
+            let headers = {};
+            try {
+                if (typeof host.getRequestHeaders === 'function') {
+                    headers = host.getRequestHeaders({ omitContentType: true }) || {};
+                }
+            } catch { headers = {}; }
+            let form;
+            try {
+                form = buildImportFormData(plan, { FormDataCtor: FormData, FileCtor: File });
+            } catch (err) {
+                return { ok: false, error: 'ST_HTTP_UNAVAILABLE', message: `构造 multipart 表单失败：${String(err?.message || err)}` };
+            }
+            let resp;
+            try {
+                resp = await http('/api/chats/import', {
+                    method: 'POST', headers, body: form, cache: 'no-cache',
+                });
+            } catch (err) {
+                return { ok: false, error: 'CHAT_IMPORT_HTTP_ERROR', message: String(err?.message || err) };
+            }
+            if (!resp || resp.status === 0) {
+                return { ok: false, error: 'ST_HTTP_UNAVAILABLE', message: '无法请求 /api/chats/import。' };
+            }
+            if (!resp.ok) {
+                const text = await resp.text().catch(() => '');
+                return projectImportHttpError(resp.status, text);
+            }
+            const data = await resp.json().catch(() => null);
+            const result = projectImportResult(data, plan);
+            if (!result.ok) return result;
+            if (args.open === true) {
+                if (typeof host.openCharacterChat !== 'function') {
+                    result.warning = '会话已导入，但宿主未暴露 openCharacterChat，未自动打开；可用 st_chat_open 手动打开。';
+                } else if (!result.fileIds || !result.fileIds[0]) {
+                    result.warning = '会话已导入，但缺少可打开的 file_id。';
+                } else {
+                    try {
+                        await host.openCharacterChat(result.fileIds[0]);
+                        result.opened = result.fileIds[0];
+                    } catch (err) {
+                        result.warning = `会话已导入，但自动打开失败：${String(err?.message || err)}；可用 st_chat_open 手动打开。`;
+                    }
+                }
+            }
+            try { await host.getChatFiles?.(); } catch { /* 列表刷新失败不影响已落盘文件 */ }
+            return result;
         },
     })));
 
