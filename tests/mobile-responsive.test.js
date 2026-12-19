@@ -162,11 +162,13 @@ test('chat.js 实现发送/中止/审批 resolve/会话切换与持久化恢复'
     assert.deepEqual(missing, [], `chat.js 缺少工作台交互标记：${missing.join(', ')}`);
 });
 
-test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有导出', () => {
+test('ui.js 面板含对话/AI补全/日志三 tab 并挂载 chat 视图，保留既有导出', () => {
     const required = [
         'stdsh-tab-chat',
+        'stdsh-tab-aigen',
         'stdsh-tab-log',
         'createChatView',
+        'createAiGenerateView',
         'export function buildSettingsCard',
         "from './ui/wand-entry.js'",
         'mountWandEntry',
@@ -174,10 +176,10 @@ test('ui.js 面板含对话/日志双 tab 并挂载 chat 视图，保留既有�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.37.0'",
+        "VERSION = '0.38.0'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
-    assert.deepEqual(missing, [], `ui.js 缺少双 tab/导出标记：${missing.join(', ')}`);
+    assert.deepEqual(missing, [], `ui.js 缺少三 tab/导出标记：${missing.join(', ')}`);
 });
 
 test('v0.5.0 Todo 面板与命令浮层具备移动端适配', () => {

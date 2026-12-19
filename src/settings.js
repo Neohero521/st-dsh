@@ -27,6 +27,12 @@ export const DEFAULT_SETTINGS = {
     stSubstituteMacros: true,  // 注入前对聊天文本做宏替换
     stHostTools: true,        // 注册 st_* 宿主动作工具（只读自动、写/命令高危审批）
     stBridge: true,           // 订阅酒馆事件并显示顶部状态胶囊
+    // v0.38.0 AI 静默补全面板默认值（st_ai_generate：当前预设开关 + 流式开关）
+    aiGenUsePreset: false,    // 是否调用当前启用预设（true=generate 完整预设能力；false=generateRaw 纯净隔离）
+    aiGenStream: false,       // 流式/非流式请求（should_stream 透传，工具仍一次性返回全文）
+    aiGenIsolate: true,       // 预设模式下隔离角色卡/人设/世界书/聊天记录（借预设能力但不扮演）
+    aiGenReturnReasoning: false, // 结果是否带回模型思考 reasoning
+    aiGenMaxTokens: 0,        // 0=不覆盖（沿用预设/模型上限）；否则 1-32768
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

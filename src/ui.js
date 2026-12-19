@@ -7,10 +7,11 @@ import { getSettings, saveSettings } from './settings.js';
 import { createStLlmAdapter } from './planner.js';
 import { SESSION_EVENTS, AGENT_EVENTS } from './dsh/events.js';
 import { createChatView } from './ui/chat.js';
+import { createAiGenerateView } from './ui/ai-generate.js';
 import { getStHost } from './dsh/st-context.js';
 import { mountWandEntry, setWandEntryVisible } from './ui/wand-entry.js';
 
-const VERSION = '0.37.0';
+const VERSION = '0.38.0';
 
 let panelEl = null;
 let overlayEl = null;
@@ -21,6 +22,7 @@ let busy = false;
 let currentAgent = null;
 let dshCtx = null;
 let chatView = null;
+let aiGenView = null;
 let activeTab = 'chat';
 
 function el(tag, className, html) {
@@ -200,8 +202,10 @@ function switchTab(tab) {
     });
     const chatPane = panelEl?.querySelector('#stdsh-tab-chat');
     const logPane = panelEl?.querySelector('#stdsh-tab-log');
+    const aigenPane = panelEl?.querySelector('#stdsh-tab-aigen');
     if (chatPane) chatPane.classList.toggle('active', tab === 'chat');
     if (logPane) logPane.classList.toggle('active', tab === 'log');
+    if (aigenPane) aigenPane.classList.toggle('active', tab === 'aigen');
     if (tab === 'chat') {
         // 切回对话时滚动到底部
         const scroll = panelEl?.querySelector('#stdsh-chat-scroll');
@@ -234,6 +238,7 @@ export function buildPanel() {
         </div>
         <div class="stdsh-tabs" role="tablist">
             <button type="button" class="stdsh-tab active" data-tab="chat" role="tab">对话</button>
+            <button type="button" class="stdsh-tab" data-tab="aigen" role="tab">AI 补全</button>
             <button type="button" class="stdsh-tab" data-tab="log" role="tab">事件日志</button>
         </div>
         <div class="stdsh-panel-body">
@@ -246,6 +251,7 @@ export function buildPanel() {
                 </div>
                 <div class="stdsh-log" id="stdsh-log"></div>
             </section>
+            <section class="stdsh-tab-pane" id="stdsh-tab-aigen" role="tabpanel"></section>
         </div>`;
     document.body.appendChild(panelEl);
 
@@ -279,6 +285,15 @@ export function buildPanel() {
             onStatsChange: () => refreshStats(),
         });
         chatView.mount(chatHost);
+    }
+
+    // 挂载 AI 补全 tab（懒挂载一次；callStTool 延迟引用 chatView，避免与对话视图挂载顺序耦合）
+    const aigenHost = panelEl.querySelector('#stdsh-tab-aigen');
+    if (aigenHost && dshCtx && !aiGenView) {
+        aiGenView = createAiGenerateView(dshCtx, {
+            callStTool: (name, args) => chatView?.callStTool?.(name, args),
+        });
+        aiGenView.mount(aigenHost);
     }
     refreshStats();
 }

@@ -80,6 +80,11 @@ import {
 } from '../dsh/st-ui-dom-read.js';
 import { normalizeApiRequestArgs, projectApiResponse } from '../dsh/st-api-read.js';
 import {
+    normalizeAiGenerateArgs, resolveTavernHelper, readCurrentPresetName,
+    buildTavernHelperPresetConfig, buildTavernHelperRawConfig,
+    buildNativePresetOptions, buildNativeRawOptions, normalizeAiGenerateResult,
+} from '../dsh/st-ai-generate-read.js';
+import {
     normalizeRegexScope, buildRegexScript, locateRegexScript, projectRegexScripts,
     projectRegexScriptFull, findDuplicateName, REGEX_WRITABLE_FIELDS,
 } from '../dsh/st-regex-read.js';
@@ -1091,6 +1096,94 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             } catch (err) {
                 return { ok: false, error: 'ST_REGENERATE_ERROR', message: String(err?.message || err) };
             }
+        },
+    })));
+
+    // 20b) v0.38.0 静默 AI 补全：当前预设开关 + 流式开关（高危，审批；消耗模型额度，不写入聊天）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_ai_generate',
+        description: '静默调用酒馆当前模型生成一段文本（不写入聊天记录），用于写卡/试跑/创作补全。两个核心开关：①use_preset（默认 false）：true=走酒馆助手 generate，完整继承当前启用预设的文风/破限/采样/提示词模板（preset_name=in_use），默认 isolate_context=true 用 overrides 抹掉角色卡/人设/世界书/聊天记录，做到「借预设能力但不扮演」；false=generateRaw 纯净模式，只发 system_prompt+user_input，不经过预设。②stream（默认 false）：透传 should_stream 真流式请求，工具仍 await 最终全文一次性返回（面板可订阅流式事件做打字机）。可选 system_prompt（显式系统提示）、guard_prompt（预设模式 depth=0 创作护栏）、max_tokens、return_reasoning。优先使用酒馆助手 JS-Slash-Runner（真机已装）；未安装时降级 ST 原生 generateQuietPrompt/generateRaw（能力受限：quiet 通道强制非流式、预设通道不支持 overrides 隔离）。高危：消耗模型额度，需要用户审批。',
+        risk: 'high',
+        timeoutMs: 180000,
+        parameters: {
+            type: 'object',
+            properties: {
+                user_input: { type: 'string', description: '必填，发送给模型的用户输入（≤8000 字符）' },
+                system_prompt: { type: 'string', description: '显式系统提示词（≤8000）。use_preset=false 时作为 ordered_prompts 的 system 消息；use_preset=true 且隔离时作为 chat_history 内的 system 消息' },
+                use_preset: { type: 'boolean', description: '是否调用当前启用预设，默认 false。true=generate 完整预设能力；false=generateRaw 纯净隔离' },
+                stream: { type: 'boolean', description: '是否流式请求，默认 false；底层 should_stream 透传，工具仍返回最终全文' },
+                isolate_context: { type: 'boolean', description: 'use_preset=true 时是否抹掉角色卡/人设/世界书/聊天记录，默认 true（纯净写卡）；false 保留当前上下文' },
+                guard_prompt: { type: 'string', description: 'use_preset=true 时注入 depth=0 的 system 护栏（≤2000），例如「以创作编辑身份回应，不要直接角色扮演」' },
+                max_tokens: { type: 'number', description: '最大回复 token 数（1-32768）；酒馆助手通道经 custom_api 覆盖，原生通道经 responseLength' },
+                return_reasoning: { type: 'boolean', description: '是否在结果中返回思考过程 reasoning，默认 false' },
+            },
+            required: ['user_input'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+
+            const norm = normalizeAiGenerateArgs(args);
+            if (!norm.ok) return norm;
+            const v = norm.value;
+
+            const tavernHelper = resolveTavernHelper(host, globalThis);
+            const hasNativePreset = typeof host.generateQuietPrompt === 'function';
+            const hasNativeRaw = typeof host.generateRaw === 'function';
+            const channel = tavernHelper
+                ? 'tavern-helper'
+                : ((hasNativePreset || hasNativeRaw) ? 'st-native' : null);
+
+            if (!channel) {
+                return {
+                    ok: false,
+                    error: 'AI_GEN_UNAVAILABLE',
+                    message: '宿主未暴露酒馆助手 generate/generateRaw，也无 ST 原生 generateQuietPrompt/generateRaw，无法执行 AI 补全。',
+                };
+            }
+
+            const presetName = readCurrentPresetName(host, tavernHelper);
+            const warnings = [];
+            let raw;
+            try {
+                if (channel === 'tavern-helper') {
+                    if (v.usePreset) {
+                        raw = await tavernHelper.generate(buildTavernHelperPresetConfig(v));
+                    } else {
+                        raw = await tavernHelper.generateRaw(buildTavernHelperRawConfig(v));
+                    }
+                } else if (v.usePreset) {
+                    if (v.stream) {
+                        warnings.push('NATIVE_PRESET_NO_STREAM：ST 原生 quiet 预设通道强制非流式，stream=true 已忽略；安装酒馆助手可获真流式。');
+                    }
+                    if (v.isolateContext !== false) {
+                        warnings.push('NATIVE_PRESET_NO_OVERRIDES：原生 generateQuietPrompt 不支持 overrides 隔离角色/聊天，仅 skipWIAN 跳过世界书；彻底隔离请用 use_preset=false 或酒馆助手。');
+                    }
+                    raw = await host.generateQuietPrompt(buildNativePresetOptions(v));
+                } else {
+                    if (v.stream) {
+                        warnings.push('NATIVE_RAW_NO_STREAM：ST 原生 generateRaw 为 quiet 非流式，stream=true 已忽略。');
+                    }
+                    raw = await host.generateRaw(buildNativeRawOptions(v));
+                }
+            } catch (err) {
+                return {
+                    ok: false,
+                    error: 'AI_GEN_ERROR',
+                    message: String(err?.message || err),
+                    channel,
+                    mode: v.usePreset ? 'preset' : 'raw',
+                    presetName: presetName || undefined,
+                };
+            }
+
+            return normalizeAiGenerateResult(raw, {
+                channel,
+                mode: v.usePreset ? 'preset' : 'raw',
+                streamed: v.stream === true && channel === 'tavern-helper',
+                presetName,
+                warnings,
+            });
         },
     })));
 
