@@ -21,9 +21,9 @@ SillyTavern 第三方扩展：把 [DeepSeek Harness（dsh）](https://github.com
 - **输入历史与 @ 引用**（`src/ui/input-history.js`、`src/ui/mentions.js`）：输入框 `↑/↓` 回溯已发送文本（localStorage 持久化、连续重复去重、越过最新恢复草稿、手动编辑即退出浏览、IME/修饰键/光标末尾/生成中保护）；`@` 触发角色卡/世界书分组弹层（角色卡 + `getWorldInfoNames` 书名，选中世界书时异步 `loadWorldInfo` 取条目），插入 `@[名称]` / `@[世界书:书名]` 标记，发送前解析并把资料块作为 system 事件注入本轮上下文。
 - **上下文压缩**（`src/dsh/compact.js` + `session.js`）：`/compact` 选窗口（保留最近 N 条 USER/ASSISTANT，默认 6）→ st 走 `llm.complete` 生成中文结构化摘要，模型不可用或调用失败时回退启发式抽取兜底 → 追加 `compaction/summary` 事件（`throughSeq` 覆盖边界，旧事件保留在日志可审计/导出）；`deriveMessages()` 投影时把摘要作为 system 消息置于最前并跳过 `throughSeq` 及之前的 surface 事件，UI 渲染可展开的压缩卡片。
 - **发送队列 / 消息反馈 / 草稿**（`src/dsh/queue.js`、`src/dsh/feedback.js`、`src/ui/draft-store.js`）：生成中发送的普通消息进入按会话隔离的 FIFO 队列（enqueue/remove/moveToFront/take/clear + localStorage），QueueDock 队列条支持删除/立即发送/清空，turn 结束自动 drain，`/queue [clear]` 命令；助手回复赞/踩反馈（7 类分类 + 详情弹窗、按会话+seq 持久化、可取消/切换、刷新恢复填充态）；作曲家草稿按会话防抖持久化，切换/新建/删除会话恢复或清除、发送成功清空。
-- **酒馆深度桥接**（`src/dsh/st-context.js`、`src/dsh/st-host-read.js`、`src/tools/st-host.js`、`src/ui/st-bridge.js`）：只读上下文注入（角色卡 v1/v2 兼容、激活世界书、最近聊天、宏替换，`buildStInjection` 组装进 st 规划 system）；`st_*` 宿主动作工具集 v0.15.0 达 **30 个（15 只读 low 自动放行 + 15 高危 high 走审批卡）**，覆盖聊天消息读/搜/删/改/重命名、角色卡读/选/写、群读/选、世界书读/条目列表/条目增删改、正则读、生成状态/启停/重生成、模型与 API 源切换、MVU 变量读写、设置脱敏读、宏与斜杠命令；事件桥接器订阅 ST `eventSource`（聊天切换/消息/生成起止/流式 token，`removeListener` 解绑）并驱动顶部状态胶囊与快照 popover；`/st` 命令组（8 个只读子命令 + 通用 `call` 高危二次确认）与扩展设置开关，移动端 absolute 下拉适配。
+- **酒馆深度桥接**（`src/dsh/st-context.js`、`src/dsh/st-host-read.js`、`src/tools/st-host.js`、`src/ui/st-bridge.js`）：只读上下文注入（角色卡 v1/v2 兼容、激活世界书、最近聊天、宏替换，`buildStInjection` 组装进 st 规划 system）；`st_*` 宿主动作工具集当前共 **111 个（39 只读 low 自动放行 + 72 高危 high 走审批卡）**，覆盖聊天消息、角色卡、群聊、世界书、正则、生成预设、提示词管理器、用户偏好（含自定义 CSS 实时生效）、Persona、标签、变量/MVU、快速回复、扩展管理、运行时 UI 受控动作、同源 API 逃生舱等域（完整清单见顶部更新日志与面板 `/tools`）；事件桥接器订阅 ST `eventSource`（聊天切换/消息/生成起止/流式 token，`removeListener` 解绑）并驱动顶部状态胶囊与快照 popover；`/st` 命令组（8 个只读子命令 + 通用 `call` 高危二次确认）与扩展设置开关，移动端 absolute 下拉适配。
 - **开箱内置工具**（`src/tools/builtin.js`）：`calculator`（tokenizer + 递归下降安全求值，无 eval，支持四则/幂/括号/函数/常量）与 `datetime`（IANA 时区时间），均为低风险自动放行；连同 `echo`、`todo_write` 构成内置工具集，由 agent 经酒馆模型调用。
-- **对话工作台**（`src/ui/chat.js` + `src/ui/chat-model.js` + `src/ui/markdown.js`）：面板「对话 / 事件日志」双 tab。对话页含会话栏（会话抽屉入口 + 当前会话标题点击重命名 + 新建）、**多会话抽屉**（搜索 / 置顶·最近·归档分组 / 行操作：重命名·置顶·归档·分叉·导出·删除 / 重命名模态）、消息流（用户蓝色气泡 / 助手全宽 Markdown + 复制 / 工具调用折叠卡片 / 审批卡片 / Todo 面板 / 系统提示）、**消息级操作**（用户消息复制·编辑重发·删除，助手消息复制·重新生成·删除；桌面 hover 显现、移动竖屏常显，编辑态内联 textarea 支持 IME/Enter 保存/Esc 取消）、**模型与生成设置**（composer 胶囊恒显 `st` + 底部 sheet：当前酒馆模型名只读展示、maxTokens 设置）、Hero 空状态与酒馆实战快捷指令（建卡/建书/导入/上下文/正则预设/标签变量，点击填入 composer）、底部卡片式自适应输入框（Enter 发送、Shift+Enter 换行、中文输入法组合态不误发、`/` 命令补全与参数提示、圆形发送/停止键）；事件日志页保留 turn/step 自检流。
+- **对话工作台**（`src/ui/chat.js` + `src/ui/chat-model.js` + `src/ui/markdown.js`）：面板「对话 / 事件日志」双 tab。对话页含会话栏（会话抽屉入口 + 当前会话标题点击重命名 + 新建）、**多会话抽屉**（搜索 / 置顶·最近·归档分组 / 行操作：重命名·置顶·归档·分叉·导出·删除 / 重命名模态）、消息流（用户蓝色气泡 / 助手全宽 Markdown + 复制 / 工具调用折叠卡片 / 审批卡片 / Todo 面板 / 系统提示）、**消息级操作**（用户消息复制·编辑重发·删除，助手消息复制·重新生成·删除；桌面 hover 显现、移动竖屏常显，编辑态内联 textarea 支持 IME/Enter 保存/Esc 取消）、**模型与生成设置**（composer 胶囊恒显 `st` + 底部 sheet：当前酒馆模型名只读展示、maxTokens，以及 **调用当前预设**（`chatUsePreset` 默认开：酒馆助手 `generate({preset_name:'in_use'})` 完整继承当前预设）与 **流式输出**（`chatStream` 默认关=非流式一次性返回；开=请求层 `should_stream` + 逐字动画）两个开关）、Hero 空状态与酒馆实战快捷指令（建卡/建书/导入/上下文/正则预设/标签变量，点击填入 composer）、底部卡片式自适应输入框（Enter 发送、Shift+Enter 换行、中文输入法组合态不误发、`/` 命令补全与参数提示、圆形发送/停止键）；事件日志页保留 turn/step 自检流。
 - **酒馆集成**：扩展设置卡片（`#extensions_settings`）、魔法棒菜单入口（`#extensionsMenu` 顶部，v0.13.0 起替代悬浮球）、双 tab 面板；魔法棒按钮带四角精美花纹、移动端竖屏 ≥44px 触控，面板为贴底 bottom-sheet、遮罩点击关闭、背景滚动锁、安全区与 ≥40px 触摸目标适配，对话消息流独立滚动、输入区固定底部。
 - **调试出口**：浏览器控制台 `window.STDSH`（`ctx` 内核、`run()` / `selfTest()` / `open()` / `close()`）。
 
@@ -60,7 +60,7 @@ git clone https://github.com/Neohero521/st-dsh.git \
    - 中高危工具会弹出审批卡：**允许一次 / 始终允许 / 拒绝**；低危工具在「低危工具自动放行」开启时直接执行；
    - 顶部会话栏可切换历史会话、新建会话、删除当前会话；开启「会话持久化」后刷新页面历史仍在；
    - 运行中「发送」变为「中止」，点击可取消当前 turn（AbortSignal 贯穿 llm 与工具执行）。
-4. 对话恒走酒馆「API 连接」中配置的当前模型（`generateRaw`），扩展无需另填 Key；请先在酒馆「API 连接」配好可用模型。模型不可用或调用失败时，`/compact` 等场景会回退启发式兜底，不阻断操作。
+4. 对话默认走酒馆「API 连接」中配置的当前模型：开启「调用当前预设」（默认）时经酒馆助手 `generate({preset_name:'in_use'})` 完整继承当前预设（未装酒馆助手则降级 ST `generateRaw` 并给出 warning），关闭预设时直接走 `generateRaw`；扩展无需另填 Key，请先在酒馆「API 连接」配好可用模型（已退役模型如 `gemini-3-flash-preview` 需更换为代理可用模型）。预设通道调用失败不静默降级，对话气泡会给出中文排查建议；`/compact` 等场景在模型不可用时回退启发式兜底，不阻断操作。
 
 ### 斜杠命令（v0.5.0）
 
@@ -74,7 +74,7 @@ git clone https://github.com/Neohero521/st-dsh.git \
 | `/todo` | `/任务` `/清单` | 查看当前任务清单；`/todo clear` 清空 |
 | `/tools` | `/工具` | 列出已注册工具与风险等级 |
 | `/approve on\|off` | `/审批` `/权限` | 切换低危工具自动批准 |
-| `/model` | `/模型` | 打开模型与生成设置（当前酒馆模型、maxTokens） |
+| `/model` | `/模型` | 打开模型与生成设置（当前酒馆模型、maxTokens、调用当前预设、流式输出） |
 | `/regenerate` | `/重新生成` `/重发` | 基于上一条用户消息重新生成最后一条助手回复 |
 | `/edit` | `/编辑消息` `/修改消息` | 内联编辑最后一条用户消息并重新发送 |
 | `/abort` | `/中止` `/停止` | 中止当前 turn |
