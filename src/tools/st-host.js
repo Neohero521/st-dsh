@@ -2054,6 +2054,15 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             if (host.groupId != null && host.groupId !== '') {
                 return { ok: false, error: 'ST_GROUP_CHAT_UNSUPPORTED', message: '当前是群聊；角色会话导入仅支持单聊角色，群聊会话导入将在后续版本接入（/api/chats/group/import）。' };
             }
+            // 先做不依赖宿主角色的内容/格式校验：参数错误优先，避免被 avatar 解析遮蔽
+            // （真机当前角色快照可能缺 avatar，此时空 content/坏格式应先返回精准错误码）。
+            const pre = planChatImport(args, {
+                avatar: '',
+                characterName: host.name2 || host.characterName || '',
+                userName: host.name1 || '',
+            });
+            if (!pre.ok && pre.error !== 'CHAT_IMPORT_AVATAR_REQUIRED') return pre;
+            // 内容合法（或仅缺 avatar）后再解析目标角色。
             const avatarRes = resolveCharacterAvatar(host, args.char);
             if (!avatarRes.avatar) {
                 return { ok: false, error: 'ST_CHARACTER_NOT_FOUND', message: '未能确定目标角色头像（avatar_url），请显式传 char 或先在酒馆选中目标角色。' };

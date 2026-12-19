@@ -314,3 +314,21 @@ test('st_chat_import：json 备份走 file_type=json', async () => {
     assert.equal(host._lastForm.file_type, 'json');
     assert.equal(host._lastForm.fileType, 'application/json');
 });
+
+test('st_chat_import：内容/格式校验优先于 avatar 解析（无 avatar + 空 content → CONTENT_EMPTY）', async () => {
+    const host = makeHost({ avatar: null, characters: [] });
+    const r = await exec('st_chat_import', host, { content: '' });
+    assert.equal(r.ok, false);
+    assert.equal(r.error, 'CHAT_IMPORT_CONTENT_EMPTY');
+    assert.equal(host._calls.length, 0);
+});
+
+test('planChatImport：{{user}} 宏占位用户名/角色名回退内置默认', () => {
+    const plan = planChatImport(
+        { content: JSONL, user_name: '{{user}}', character_name: '{{char}}' },
+        { avatar: 'a.png', userName: '{{user}}', characterName: '{{char}}' },
+    );
+    assert.equal(plan.ok, true);
+    assert.equal(plan.userName, 'User');
+    assert.equal(plan.characterName, 'Character');
+});

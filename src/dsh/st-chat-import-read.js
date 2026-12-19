@@ -49,6 +49,16 @@ function cleanName(value, max) {
         .slice(0, max);
 }
 
+/** ST 宏占位符（如 {{user}}）不是真实用户名/角色名，视为空以回退内置默认。 */
+function isMacroPlaceholder(value) {
+    return /^\s*\{\{[\s\S]*\}\}\s*$/.test(String(value ?? ''));
+}
+
+function cleanDisplayName(value, max) {
+    const cleaned = cleanName(value, max);
+    return cleaned && !isMacroPlaceholder(cleaned) ? cleaned : '';
+}
+
 /**
  * 规范化上传文件名：只保留 basename、去控制字符/穿越序列、限长；无扩展名时补 .jsonl。
  * @param {string} name 原始文件名（可能含路径）
@@ -241,11 +251,11 @@ export function planChatImport(args = {}, ctx = {}) {
     const fileInfo = normalizeImportFileName(args.file_name);
     const format = detectImportFormat(args.file_name, args.file_type);
 
-    const userName = cleanName(args.user_name, CHAT_IMPORT_MAX_USER_NAME)
-        || cleanName(ctx.userName, CHAT_IMPORT_MAX_USER_NAME)
+    const userName = cleanDisplayName(args.user_name, CHAT_IMPORT_MAX_USER_NAME)
+        || cleanDisplayName(ctx.userName, CHAT_IMPORT_MAX_USER_NAME)
         || 'User';
-    const characterName = cleanName(args.character_name, CHAT_IMPORT_MAX_CHAR_NAME)
-        || cleanName(ctx.characterName, CHAT_IMPORT_MAX_CHAR_NAME)
+    const characterName = cleanDisplayName(args.character_name, CHAT_IMPORT_MAX_CHAR_NAME)
+        || cleanDisplayName(ctx.characterName, CHAT_IMPORT_MAX_CHAR_NAME)
         || 'Character';
 
     const validated = format === 'json'
