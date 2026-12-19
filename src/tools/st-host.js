@@ -1,5 +1,5 @@
 // src/tools/st-host.js
-// 酒馆宿主动作工具集（v0.23.0 为 52 个工具 = 21 low + 31 high；v0.22.0 为 47 = 20+27；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
+// 酒馆宿主动作工具集（v0.24.0 为 54 个工具 = 22 low + 32 high；v0.23.0 为 52 = 21+31；v0.22.0 为 47 = 20+27；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
 // 让 dsh agent 在审批管线保护下操控 SillyTavern 四大面：
 //   ① 聊天消息：st_chat_list / st_chat_search / st_chat_export / st_message_delete /
 //               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate /
@@ -18,6 +18,8 @@
 //               路径/方法/body 白名单 + 响应密钥脱敏，统一 high 审批。
 //   ⑦ 正则脚本（v0.23.0）：st_regex_script_read/create/update/delete/move，
 //               经官方 regex engine 三作用域（全局/角色/预设）持久化。
+//   ⑧ 通用变量（v0.24.0）：st_variable_read/write，local(聊天元数据)/global(扩展设置)
+//               经 getContext().variables 官方适配器 get/set/add/inc/dec/delete。
 // 风险分级：
 //   只读低危（risk=low，默认自动放行）：所有 *_list/*_read/*_search/status/export/macro/context；
 //   写/执行高危（risk=high，经 approval 弹卡，默认拒绝无 UI 场景）：删除/编辑消息、重命名聊天、
@@ -55,6 +57,11 @@ import {
     normalizeRegexScope, buildRegexScript, locateRegexScript, projectRegexScripts,
     projectRegexScriptFull, findDuplicateName, REGEX_WRITABLE_FIELDS,
 } from '../dsh/st-regex-read.js';
+import {
+    normalizeVariableScope, normalizeVariableOp, normalizeVariableName, normalizeVariableValue,
+    normalizeStep, coerceNumeric, projectVariableList, projectVariableGet,
+    resolveVariableStore, resolveVariableApi,
+} from '../dsh/st-variable-read.js';
 
 function hostUnavailable() {
     return { ok: false, error: 'ST_HOST_UNAVAILABLE', message: '当前不在 SillyTavern 宿主内或 getContext 不可用，无法操作酒馆。' };
@@ -2814,6 +2821,121 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 };
             } catch (err) {
                 return { ok: false, error: 'ST_REGEX_MOVE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // ======================================================================
+    // v0.24.0 通用酒馆变量（local=聊天元数据 / global=扩展设置）
+    // 经 getContext().variables.local/global 官方适配器，持久化由官方函数内部防抖完成。
+    // ======================================================================
+
+    const variableScopeProp = {
+        scope: { type: 'string', enum: ['local', 'global'], description: '作用域：local=当前聊天变量（chat_metadata.variables，默认）；global=全局变量（extension_settings.variables.global）。也接受 chat/extension 别名。' },
+    };
+
+    // 53) 变量读取（low）：无 name 列摘要；有 name 读单条全文。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_variable_read',
+        description: '读取 SillyTavern 原生通用变量：scope=local（当前聊天，默认）或 global（全局）。提供 name 返回单条值；不提供 name 返回该作用域全部键值摘要。只读，不修改。注意这是 ST 通用变量，不是 MVU 扩展变量。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                ...variableScopeProp,
+                name: { type: 'string', description: '变量名；省略则列出该作用域全部变量。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const scopeNorm = normalizeVariableScope(args.scope);
+            if (!scopeNorm.ok) return scopeNorm;
+            try {
+                if (args.name !== undefined && args.name !== null && String(args.name).trim() !== '') {
+                    const nameNorm = normalizeVariableName(args.name);
+                    if (!nameNorm.ok) return nameNorm;
+                    const api = resolveVariableApi(host, scopeNorm.scope);
+                    if (!api) {
+                        return { ok: false, error: 'ST_VARIABLES_UNAVAILABLE', message: `宿主未暴露 variables.${scopeNorm.scope} 适配器。` };
+                    }
+                    const exists = typeof api.has === 'function' ? !!api.has(nameNorm.name) : true;
+                    const value = await api.get(nameNorm.name);
+                    return { ok: true, ...projectVariableGet(nameNorm.name, value, scopeNorm.scope, exists) };
+                }
+                const store = resolveVariableStore(host, scopeNorm.scope);
+                if (!store) {
+                    return { ok: false, error: 'ST_VARIABLES_UNAVAILABLE', message: `无法访问 ${scopeNorm.scope} 变量存储（${scopeNorm.scope === 'local' ? '当前可能没有打开的聊天' : 'extension_settings.variables.global 缺失'}）。` };
+                }
+                return { ok: true, ...projectVariableList(store, scopeNorm.scope) };
+            } catch (err) {
+                return { ok: false, error: 'ST_VARIABLE_READ_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 54) 变量写入（high）：set/add/inc/dec/delete。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_variable_write',
+        description: '写入 SillyTavern 原生通用变量（local/global）。op=set（写值，对象/数组自动 JSON 序列化）、add（数值累加，step 默认 1）、inc（+step，默认 1）、dec（-step，默认 1）、delete（删除键）。经官方适配器持久化（local 防抖存聊天元数据，global 防抖存设置）。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                ...variableScopeProp,
+                op: { type: 'string', enum: ['set', 'add', 'inc', 'dec', 'delete'], description: '写操作类型。' },
+                name: { type: 'string', description: '变量名（≤100 字符，不能用 __proto__/constructor/prototype）。' },
+                value: { description: 'set 操作的新值：字符串/数字/布尔/null/对象/数组（对象数组自动 JSON 字符串）。' },
+                step: { type: 'number', description: 'add/inc/dec 的步进数值，默认 1；add 允许负数。' },
+            },
+            required: ['op', 'name'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const scopeNorm = normalizeVariableScope(args.scope);
+            if (!scopeNorm.ok) return scopeNorm;
+            const opNorm = normalizeVariableOp(args.op);
+            if (!opNorm.ok) return opNorm;
+            const nameNorm = normalizeVariableName(args.name);
+            if (!nameNorm.ok) return nameNorm;
+            const api = resolveVariableApi(host, scopeNorm.scope);
+            if (!api) {
+                return { ok: false, error: 'ST_VARIABLES_UNAVAILABLE', message: `宿主未暴露 variables.${scopeNorm.scope} 适配器。` };
+            }
+            try {
+                const { op } = opNorm;
+                const { name } = nameNorm;
+
+                if (op === 'delete') {
+                    await api.del(name);
+                    return { ok: true, deleted: true, scope: scopeNorm.scope, name };
+                }
+
+                if (op === 'set') {
+                    const valNorm = normalizeVariableValue(args.value);
+                    if (!valNorm.ok) return valNorm;
+                    await api.set(name, valNorm.value);
+                    const value = await api.get(name);
+                    return { ok: true, op, scope: scopeNorm.scope, name, value };
+                }
+
+                // add / inc / dec：数值累加（inc 等价 +step，dec 等价 -step）。
+                const stepNorm = normalizeStep(args.step, { allowNegative: op === 'add' });
+                if (!stepNorm.ok) return stepNorm;
+                const delta = op === 'dec' ? -stepNorm.value : stepNorm.value;
+                const current = await api.get(name);
+                const base = coerceNumeric(current);
+                if (Number.isNaN(base)) {
+                    return { ok: false, error: 'ST_VARIABLE_NOT_NUMERIC', message: `变量「${name}」当前值不是数值（${JSON.stringify(current)?.slice(0, 120)}），无法累加；请先用 set 写入数字。` };
+                }
+                const next = base + delta;
+                await api.set(name, next);
+                const value = await api.get(name);
+                return { ok: true, op, scope: scopeNorm.scope, name, value, previous: base, delta };
+            } catch (err) {
+                return { ok: false, error: 'ST_VARIABLE_WRITE_ERROR', message: String(err?.message || err) };
             }
         },
     })));
