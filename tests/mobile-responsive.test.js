@@ -176,7 +176,7 @@ test('ui.js 面板含对话/AI补全/日志三 tab 并挂载 chat 视图，保�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.38.1'",
+        "VERSION = '0.38.2'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少三 tab/导出标记：${missing.join(', ')}`);
@@ -419,6 +419,14 @@ test('v0.38.1 对话主链路：当前预设 + 流式/非流式开关接线契�
     assert.ok(read.includes('export function describeUpstreamGenError'), '应导出上游错误引导');
     assert.ok(read.includes('should_stream: stream === true'), '预设 config 应透传 should_stream');
     assert.ok(read.includes("preset_name: presetName || 'in_use'"), '预设名默认 in_use');
+
+    // v0.38.2 回归：ensureAgent 的 agentOptions 读取 settings，必须在本函数作用域声明
+    // （v0.38.1 把 const settings 移进 registerStAdapter 局部后，ensureAgent 曾 ReferenceError: settings is not defined，CDP 真机发送即崩）。
+    const ensureMatch = chat.match(/async function ensureAgent\s*\([^)]*\)\s*\{([\s\S]*?)\n\s{4}\}/);
+    assert.ok(ensureMatch, '应能定位 ensureAgent 函数体');
+    const ensureBody = ensureMatch ? ensureMatch[1] : '';
+    assert.ok(/const\s+settings\s*=\s*getSettings\(\)/.test(ensureBody), 'ensureAgent 必须在本作用域声明 settings');
+    assert.ok(ensureBody.includes('settings.maxTokens'), 'ensureAgent 应使用 settings.maxTokens');
 });
 
 test('v0.11.0 发送队列/反馈/草稿：模块、chat.js 接线与移动竖屏样式契约', () => {

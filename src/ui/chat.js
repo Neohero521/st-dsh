@@ -1249,6 +1249,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     async function ensureAgent(sessionId) {
         if (currentAgent && currentAgent.session?.id === sessionId) return currentAgent;
         registerStAdapter();
+        // v0.38.2 修复：registerStAdapter 内的 settings 是其函数局部变量，
+        // 此处 agentOptions 仍需读取 maxTokens/maxSteps，必须在本作用域重新取 settings，
+        // 否则发送首条消息即 ReferenceError: settings is not defined（CDP 真机抓到）。
+        const settings = getSettings();
         const agent = await ctx.agents.create({
             sessionId,
             agentOptions: {
