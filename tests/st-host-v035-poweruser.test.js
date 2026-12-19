@@ -86,6 +86,15 @@ test('POWER_USER_FIELDS schema 自洽：key 唯一、分组合法、默认值与
     }
     assert.equal(POWER_USER_FIELD_MAP['font_scale'].type, 'number');
     assert.equal(POWER_USER_FIELD_MAP['stscript.autocomplete.state'].type, 'enum');
+    // 7 个分组都必须至少有 1 个字段（防止排序等字段误归到空组导致 grouped 被过滤）
+    for (const g of POWER_USER_GROUPS) {
+        const count = POWER_USER_FIELDS.filter((f) => f.group === g.id).length;
+        assert.ok(count > 0, `分组 ${g.id} 不应为空`);
+    }
+    // 排序字段归属 sort 组
+    for (const k of ['sort_field', 'sort_order', 'persona_sort_order', 'tag_sort_mode']) {
+        assert.equal(POWER_USER_FIELD_MAP[k].group, 'sort', `${k} 应归 sort 组`);
+    }
 });
 
 // ================= 列表/读取投影 =================

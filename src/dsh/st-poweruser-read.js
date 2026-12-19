@@ -140,10 +140,6 @@ export const POWER_USER_FIELDS = Object.freeze([
     f('encode_tags', 'behavior', '编码标签', 'bool', false),
     f('experimental_macro_engine', 'behavior', '实验性宏引擎', 'bool', true),
     f('tag_import_setting', 'behavior', '标签导入策略', 'enum', 1, { options: [[1, '询问 ASK'], [2, '无 NONE'], [3, '全部 ALL'], [4, '仅已有 ONLY_EXISTING']] }),
-    f('tag_sort_mode', 'behavior', '标签排序模式', 'enum', 'manual', { options: [['manual', '手动'], ['alphabetical', '字母'], ['by_entries', '按条目数']] }),
-    f('sort_field', 'behavior', '角色排序字段', 'string', 'name', { maxLength: 80 }),
-    f('sort_order', 'behavior', '角色排序方向', 'enum', 'asc', { options: [['asc', '升序'], ['desc', '降序']] }),
-    f('persona_sort_order', 'behavior', '人设排序方向', 'enum', 'asc', { options: [['asc', '升序'], ['desc', '降序']] }),
     f('relaxed_api_urls', 'behavior', '宽松 API URL 校验', 'bool', false),
     f('world_import_dialog', 'behavior', '世界书导入弹窗', 'bool', true),
     f('disable_group_trimming', 'behavior', '禁用群聊裁剪', 'bool', false),
@@ -176,6 +172,12 @@ export const POWER_USER_FIELDS = Object.freeze([
     // ============ sound 提示音 ============
     f('play_message_sound', 'sound', '播放消息提示音', 'bool', false),
     f('play_sound_unfocused', 'sound', '窗口失焦时播放提示音', 'bool', true),
+
+    // ============ sort 排序 ============
+    f('tag_sort_mode', 'sort', '标签排序模式', 'enum', 'manual', { options: [['manual', '手动'], ['alphabetical', '字母'], ['by_entries', '按条目数']] }),
+    f('sort_field', 'sort', '角色排序字段', 'string', 'name', { maxLength: 80 }),
+    f('sort_order', 'sort', '角色排序方向', 'enum', 'asc', { options: [['asc', '升序'], ['desc', '降序']] }),
+    f('persona_sort_order', 'sort', '人设排序方向', 'enum', 'asc', { options: [['asc', '升序'], ['desc', '降序']] }),
 ]);
 
 /** key -> field 索引（含点路径嵌套键）。 */
