@@ -444,3 +444,291 @@ export function buildPersonaCreatePlan(args = {}, { now = Date.now() } = {}) {
         descriptor: { description, title, position, depth, role, lorebook, connections: [] },
     };
 }
+
+// ============ v0.33.0 Persona 深度写管理（全局开关 / 备份恢复 / 复制 / 头像输入 / 统计 / 锁状态） ============
+
+/** 三个全局开关（官方 power_user 字段；UI 由模板/通用设置绑定，工具直接写同名字段并保存）。 */
+export const PERSONA_GLOBAL_FLAGS = Object.freeze({
+    persona_show_notifications: { label: '切换用户设定时显示通知' },
+    persona_allow_multi_connections: { label: '允许每个角色与多个用户设定绑定' },
+    persona_auto_lock: { label: '自动将选择的用户设定绑定到聊天' },
+});
+
+const PERSONA_GLOBAL_ALIASES = Object.freeze({
+    show_notifications: 'persona_show_notifications',
+    notifications: 'persona_show_notifications',
+    allow_multi_connections: 'persona_allow_multi_connections',
+    multi_connections: 'persona_allow_multi_connections',
+    auto_lock: 'persona_auto_lock',
+});
+
+function normalizeBoolFlag(value) {
+    if (typeof value === 'boolean') return value;
+    if (value === undefined || value === null || value === '') return null;
+    if (typeof value === 'number') {
+        if (value === 1) return true;
+        if (value === 0) return false;
+        return null;
+    }
+    const s = String(value).trim().toLowerCase();
+    if (['true', '1', 'yes', 'on', '是', '开'].includes(s)) return true;
+    if (['false', '0', 'no', 'off', '否', '关'].includes(s)) return false;
+    return null;
+}
+
+/** 归一化 st_persona_set_global 入参：仅接受三个白名单开关（含短别名），值必须可解析为布尔。 */
+export function normalizePersonaGlobalArgs(args = {}) {
+    const patch = {};
+    for (const [rawKey, rawValue] of Object.entries(args || {})) {
+        const key = PERSONA_GLOBAL_FLAGS[rawKey] ? rawKey : PERSONA_GLOBAL_ALIASES[rawKey];
+        if (!key) continue; // 忽略无关字段（如 id/name）
+        const bool = normalizeBoolFlag(rawValue);
+        if (bool === null) {
+            return { ok: false, error: 'PERSONA_GLOBAL_VALUE_INVALID', message: `开关「${key}」的值必须是布尔（true/false）。`, field: key, value: rawValue };
+        }
+        patch[key] = bool;
+    }
+    if (Object.keys(patch).length === 0) {
+        return { ok: false, error: 'PERSONA_GLOBAL_NOOP', message: '未提供任何可识别的全局开关（persona_show_notifications / persona_allow_multi_connections / persona_auto_lock）。' };
+    }
+    return { ok: true, patch };
+}
+
+/** 对比现值生成全局开关变更计划；无变化返回 noop。 */
+export function buildPersonaGlobalPlan(powerUser, patch) {
+    const pu = isPlainObject(powerUser) ? powerUser : {};
+    const changes = [];
+    for (const [key, next] of Object.entries(patch)) {
+        const from = pu[key] === true;
+        if (from !== next) changes.push({ field: key, label: PERSONA_GLOBAL_FLAGS[key]?.label || key, from, to: next });
+    }
+    if (changes.length === 0) return { ok: true, noop: true, changes: [] };
+    return { ok: true, noop: false, changes, next: { ...patch } };
+}
+
+/** 生成 Persona 备份对象（复刻官方 onBackupPersonas 的三键结构）。 */
+export function buildPersonaBackup(powerUser) {
+    const pu = isPlainObject(powerUser) ? powerUser : {};
+    if (!isPlainObject(pu.personas) || !isPlainObject(pu.persona_descriptions)) {
+        return { ok: false, error: 'PERSONA_BACKUP_UNAVAILABLE', message: 'power_user 缺少 personas/persona_descriptions，无法备份。' };
+    }
+    return {
+        ok: true,
+        backup: {
+            personas: { ...pu.personas },
+            persona_descriptions: JSON.parse(JSON.stringify(pu.persona_descriptions)),
+            default_persona: typeof pu.default_persona === 'string' ? pu.default_persona : null,
+        },
+    };
+}
+
+/** 校验并解析备份输入（对象或 JSON 字符串）。 */
+export function normalizePersonaRestoreBackup(input) {
+    let data = input;
+    if (typeof input === 'string') {
+        const trimmed = input.trim();
+        if (!trimmed) return { ok: false, error: 'PERSONA_BACKUP_EMPTY', message: '备份内容为空。' };
+        try { data = JSON.parse(trimmed); }
+        catch (e) { return { ok: false, error: 'PERSONA_BACKUP_INVALID_JSON', message: `备份不是合法 JSON：${String(e?.message || e)}` }; }
+    }
+    if (!isPlainObject(data) || !isPlainObject(data.personas) || !isPlainObject(data.persona_descriptions)) {
+        return { ok: false, error: 'PERSONA_BACKUP_INVALID', message: '备份格式无效：必须包含 personas 与 persona_descriptions 对象。' };
+    }
+    return { ok: true, data };
+}
+
+/**
+ * 恢复合并计划（复刻官方 onPersonasRestoreInput：已存在跳过、description 依赖 persona、default 校验存在）。
+ * 纯函数不改 powerUser；工具层按 toAdd* 执行写入。
+ */
+export function buildPersonaRestorePlan(powerUser, backup, opts = {}) {
+    const pu = isPlainObject(powerUser) ? powerUser : {};
+    const currentPersonas = isPlainObject(pu.personas) ? pu.personas : {};
+    const currentDescs = isPlainObject(pu.persona_descriptions) ? pu.persona_descriptions : {};
+    const avatars = Array.isArray(opts.avatars) ? opts.avatars.map(String) : null;
+
+    const toAddPersonas = {};
+    const skippedPersonas = [];
+    const warnings = [];
+    for (const [key, value] of Object.entries(backup.personas)) {
+        if (key in currentPersonas) { skippedPersonas.push(key); continue; }
+        if (typeof value !== 'string' || !value.trim()) { warnings.push(`人设「${key}」名称非法，已跳过`); continue; }
+        toAddPersonas[key] = value;
+    }
+
+    const mergedPersonas = { ...currentPersonas, ...toAddPersonas };
+    const toAddDescriptions = {};
+    const skippedDescriptions = [];
+    for (const [key, value] of Object.entries(backup.persona_descriptions)) {
+        if (key in currentDescs) { skippedDescriptions.push(key); continue; }
+        if (!isPlainObject(value)) { warnings.push(`人设描述「${key}」结构非法，已跳过`); continue; }
+        if (!(key in mergedPersonas)) { warnings.push(`人设「${key}」不存在，其描述已跳过`); continue; }
+        toAddDescriptions[key] = JSON.parse(JSON.stringify(value));
+    }
+
+    let setDefault = null;
+    if (typeof backup.default_persona === 'string' && backup.default_persona) {
+        if (backup.default_persona in mergedPersonas) setDefault = backup.default_persona;
+        else warnings.push(`默认人设「${backup.default_persona}」不存在，已跳过`);
+    }
+
+    const missingAvatars = avatars
+        ? Object.keys(toAddPersonas).filter((id) => !avatars.includes(id))
+        : [];
+    if (missingAvatars.length) warnings.push(`${missingAvatars.length} 个人设缺少头像文件，将尝试上传默认头像`);
+
+    return {
+        ok: true,
+        toAddPersonas,
+        toAddDescriptions,
+        skippedPersonas,
+        skippedDescriptions,
+        setDefault,
+        missingAvatars,
+        warnings,
+        counts: {
+            addPersonas: Object.keys(toAddPersonas).length,
+            addDescriptions: Object.keys(toAddDescriptions).length,
+            skipPersonas: skippedPersonas.length,
+            skipDescriptions: skippedDescriptions.length,
+        },
+    };
+}
+
+/** 人设使用统计（只读汇总，对应面板「使用统计」的可机读版本）。 */
+export function projectPersonaStats(powerUser, avatars, opts = {}) {
+    const pu = isPlainObject(powerUser) ? powerUser : {};
+    const personas = isPlainObject(pu.personas) ? pu.personas : {};
+    const descs = isPlainObject(pu.persona_descriptions) ? pu.persona_descriptions : {};
+    const ids = new Set([...Object.keys(personas), ...Object.keys(descs)]);
+    let withDescription = 0;
+    let withTitle = 0;
+    let totalDescChars = 0;
+    let connectionCount = 0;
+    const positionCounts = {};
+    for (const id of ids) {
+        const d = isPlainObject(descs[id]) ? descs[id] : {};
+        const desc = typeof d.description === 'string' ? d.description : '';
+        if (desc.trim()) { withDescription += 1; totalDescChars += desc.length; }
+        if (typeof d.title === 'string' && d.title.trim()) withTitle += 1;
+        if (Array.isArray(d.connections)) connectionCount += d.connections.length;
+        const pos = Number.isInteger(d.position) ? d.position : PERSONA_POSITIONS.IN_PROMPT;
+        positionCounts[pos] = (positionCounts[pos] || 0) + 1;
+    }
+    return {
+        ok: true,
+        stats: {
+            personaCount: ids.size,
+            avatarFileCount: Array.isArray(avatars) ? avatars.length : null,
+            withDescription,
+            withTitle,
+            totalDescriptionChars: totalDescChars,
+            estimatedDescriptionTokens: Math.ceil(totalDescChars / 4),
+            connectionCount,
+            defaultPersona: typeof pu.default_persona === 'string' ? pu.default_persona : null,
+            currentId: opts.currentId || null,
+            chatPersona: opts.chatPersona || null,
+            globalFlags: {
+                persona_show_notifications: pu.persona_show_notifications === true,
+                persona_allow_multi_connections: pu.persona_allow_multi_connections === true,
+                persona_auto_lock: pu.persona_auto_lock === true,
+            },
+            positionCounts,
+        },
+    };
+}
+
+/** 读取单个人设的锁状态（对齐官方 getPersonaStates：default/chat/character）。 */
+export function projectPersonaLockStates(powerUser, id, opts = {}) {
+    const pu = isPlainObject(powerUser) ? powerUser : {};
+    const descs = isPlainObject(pu.persona_descriptions) ? pu.persona_descriptions : {};
+    const d = isPlainObject(descs[id]) ? descs[id] : {};
+    const connections = Array.isArray(d.connections) ? d.connections : [];
+    const currentChar = opts.currentCharacterAvatar || null;
+    const currentGroup = opts.currentGroupId || null;
+    const character = connections.some((c) => isPlainObject(c)
+        && ((!currentGroup && c.type === 'character' && String(c.id) === String(currentChar))
+            || (currentGroup && c.type === 'group' && String(c.id) === String(currentGroup))));
+    return {
+        default: pu.default_persona === id,
+        chat: opts.chatPersona === id,
+        character,
+        connectionCount: connections.length,
+        hasConnections: connections.length > 0,
+    };
+}
+
+/** 复制人设计划（复刻官方 duplicatePersona：拷贝描述字段但不拷贝 connections，可改名）。 */
+export function buildPersonaDuplicatePlan(powerUser, sourceLocator, args = {}, now = Date.now()) {
+    const pu = isPlainObject(powerUser) ? powerUser : {};
+    const loc = findPersona(pu, { id: sourceLocator?.id ?? sourceLocator?.persona_id, name: sourceLocator?.name ?? sourceLocator?.persona_name });
+    if (loc.status === 'not_found') return { ok: false, error: 'PERSONA_NOT_FOUND', message: '未找到要复制的源人设。' };
+    if (loc.status === 'ambiguous') return { ok: false, error: 'PERSONA_AMBIGUOUS', message: `存在 ${loc.matches.length} 个同名人设，请改用 id。`, matches: loc.matches };
+    if (loc.status === 'invalid') return { ok: false, error: loc.error, message: loc.message };
+    const sourceId = loc.id;
+    const personas = isPlainObject(pu.personas) ? pu.personas : {};
+    const descs = isPlainObject(pu.persona_descriptions) ? pu.persona_descriptions : {};
+    const sourceName = typeof personas[sourceId] === 'string' ? personas[sourceId] : sourceId;
+
+    let newName = args.new_name ?? args.display_name;
+    if (newName === undefined || newName === null || String(newName).trim() === '') newName = sourceName;
+    newName = String(newName).trim();
+    if (newName.length > PERSONA_MAX_NAME) return { ok: false, error: 'PERSONA_NAME_TOO_LONG', message: `人设名称 ≤${PERSONA_MAX_NAME} 字符。` };
+    if (/[\u0000-\u001f]/.test(newName)) return { ok: false, error: 'PERSONA_NAME_INVALID', message: '人设名称含控制字符。' };
+
+    const baseId = buildPersonaCreateId(newName, now);
+    let newId = baseId;
+    let suffix = 2;
+    while ((newId in personas) || (newId in descs)) {
+        newId = baseId.replace(/\.png$/i, `-${suffix}.png`);
+        suffix += 1;
+        if (suffix > 1000) return { ok: false, error: 'PERSONA_DUPLICATE_ID_EXISTS', message: '无法生成唯一的新人设 id。' };
+    }
+
+    const src = isPlainObject(descs[sourceId]) ? descs[sourceId] : {};
+    const descriptor = {
+        description: typeof src.description === 'string' ? src.description : '',
+        position: Number.isInteger(src.position) ? src.position : PERSONA_POSITIONS.IN_PROMPT,
+        depth: Number.isInteger(src.depth) ? src.depth : PERSONA_DEFAULT_DEPTH,
+        role: Number.isInteger(src.role) ? src.role : PERSONA_DEFAULT_ROLE,
+        lorebook: typeof src.lorebook === 'string' ? src.lorebook : '',
+        title: typeof src.title === 'string' ? src.title : '',
+        connections: [], // 官方 duplicatePersona 不复制 connections
+    };
+    return { ok: true, sourceId, sourceName, newId, name: newName, descriptor, copyAvatar: args.copy_avatar !== false };
+}
+
+/** 归一化头像输入（dataURL / 纯 base64 / http(s) URL），不做二进制转换（工具层负责 Blob/File）。 */
+export function parsePersonaAvatarInput(input = {}) {
+    const dataUrl = input.avatar_data ?? input.data_url ?? input.dataUrl;
+    const base64 = input.base64;
+    const url = input.avatar_url ?? input.url;
+    const MAX_B64 = 12 * 1024 * 1024;
+    if (dataUrl !== undefined && dataUrl !== null && String(dataUrl).trim() !== '') {
+        const s = String(dataUrl).trim();
+        const m = /^data:([\w.+-]+\/[\w.+-]+)?(;base64)?,(.*)$/s.exec(s);
+        if (!m) return { ok: false, error: 'PERSONA_AVATAR_INVALID', message: 'avatar_data 必须是 data:<mime>;base64,... 形式。' };
+        const mime = m[1] || 'image/png';
+        const b64 = m[3] || '';
+        if (!/^image\//.test(mime)) return { ok: false, error: 'PERSONA_AVATAR_MIME_INVALID', message: `仅支持图片 dataURL，收到 ${mime}。` };
+        if (b64.length > MAX_B64) return { ok: false, error: 'PERSONA_AVATAR_TOO_LARGE', message: '头像 base64 过大（≤12MB）。' };
+        return { ok: true, kind: 'dataurl', dataUrl: s, mime, base64: b64 };
+    }
+    if (base64 !== undefined && base64 !== null && String(base64).trim() !== '') {
+        let s = String(base64).trim();
+        let mime = 'image/png';
+        const m = /^data:([\w.+-]+\/[\w.+-]+);base64,(.*)$/s.exec(s);
+        if (m) { mime = m[1]; s = m[2]; }
+        if (!/^[A-Za-z0-9+/=\s]+$/.test(s)) return { ok: false, error: 'PERSONA_AVATAR_INVALID', message: 'base64 含非法字符。' };
+        if (s.length > MAX_B64) return { ok: false, error: 'PERSONA_AVATAR_TOO_LARGE', message: '头像 base64 过大（≤12MB）。' };
+        return { ok: true, kind: 'base64', base64: s, mime };
+    }
+    if (url !== undefined && url !== null && String(url).trim() !== '') {
+        const u = String(url).trim();
+        const isHttp = /^https?:\/\//i.test(u);
+        const isSameOriginPath = u.startsWith('/') && !u.startsWith('//');
+        if (!isHttp && !isSameOriginPath) return { ok: false, error: 'PERSONA_AVATAR_URL_INVALID', message: 'avatar_url 必须是 http(s) 地址或同源绝对路径（/...）。' };
+        return { ok: true, kind: 'url', url: u };
+    }
+    return { ok: false, error: 'PERSONA_AVATAR_REQUIRED', message: '请提供 avatar_data / base64 / avatar_url 之一。' };
+}

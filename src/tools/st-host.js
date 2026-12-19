@@ -102,6 +102,10 @@ import {
     projectPersonaList, projectPersonaRead, findPersona,
     normalizePersonaUpdateArgs, buildPersonaUpdatePlan, buildPersonaSnapshot,
     planPersonaBind, planPersonaUnbind, planPersonaDelete,
+    buildPersonaCreatePlan, normalizePersonaGlobalArgs, buildPersonaGlobalPlan,
+    buildPersonaBackup, normalizePersonaRestoreBackup, buildPersonaRestorePlan,
+    projectPersonaStats, projectPersonaLockStates, buildPersonaDuplicatePlan,
+    parsePersonaAvatarInput,
 } from '../dsh/st-persona-read.js';
 import {
     findExtension, resolveExtensionType, isThirdPartyName, projectExtensionList, projectExtensionRead,
@@ -4554,6 +4558,60 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
         return { id: loc.id };
     };
 
+    // v0.33 头像二进制归一：dataURL / http(s) URL / 纯 base64 -> Blob（Node 22 与浏览器均支持）。
+    const personaAvatarBlob = async (input) => {
+        const parsed = parsePersonaAvatarInput(input);
+        if (!parsed.ok) return parsed;
+        try {
+            if (parsed.kind === 'dataurl') {
+                const resp = await fetch(parsed.dataUrl);
+                if (!resp.ok) return { ok: false, error: 'PERSONA_AVATAR_FETCH_FAILED', message: `读取 dataURL 头像失败 HTTP ${resp.status}` };
+                return { ok: true, blob: await resp.blob(), mime: parsed.mime };
+            }
+            if (parsed.kind === 'url') {
+                const resp = await fetch(parsed.url);
+                if (!resp.ok) return { ok: false, error: 'PERSONA_AVATAR_FETCH_FAILED', message: `下载头像失败 HTTP ${resp.status}` };
+                return { ok: true, blob: await resp.blob(), mime: resp.headers.get('content-type') || parsed.mime };
+            }
+            const bin = atob(parsed.base64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+            return { ok: true, blob: new Blob([bytes], { type: parsed.mime }), mime: parsed.mime };
+        } catch (e) {
+            return { ok: false, error: 'PERSONA_AVATAR_BLOB_FAILED', message: String(e?.message || e) };
+        }
+    };
+
+    // v0.33 multipart 上传头像到 /api/avatars/upload，overwrite_name=avatarId（复刻官方 uploadUserAvatar/uploadPersonaAvatar）。
+    const personaUploadAvatar = async (host, avatarId, input) => {
+        if (typeof fetch !== 'function' || typeof host?.getRequestHeaders !== 'function') {
+            return { ok: false, error: 'ST_PERSONA_HTTP_UNAVAILABLE', message: '宿主无 fetch/请求头，无法上传头像。' };
+        }
+        const blobResult = await personaAvatarBlob(input);
+        if (!blobResult.ok) return blobResult;
+        const form = new FormData();
+        form.append('avatar', blobResult.blob, 'avatar.png');
+        form.append('overwrite_name', avatarId);
+        const headers = { ...(host.getRequestHeaders({ omitContentType: true }) || {}) };
+        delete headers['Content-Type'];
+        delete headers['content-type'];
+        let status = 0;
+        let raw = '';
+        let data = null;
+        try {
+            const resp = await fetch('/api/avatars/upload', { method: 'POST', headers, body: form });
+            status = resp.status;
+            raw = await resp.text();
+            if (resp.ok) { try { data = JSON.parse(raw); } catch { data = null; } }
+        } catch (e) {
+            return { ok: false, error: 'PERSONA_AVATAR_UPLOAD_NETWORK_ERROR', message: String(e?.message || e) };
+        }
+        if (!status || status >= 400) {
+            return { ok: false, error: 'PERSONA_AVATAR_UPLOAD_FAILED', message: `头像上传失败 HTTP ${status}`, status, raw: String(raw || '').slice(0, 300) };
+        }
+        return { ok: true, status, path: data?.path || avatarId, data };
+    };
+
     // 70) 人设列表（low）
     unregisters.push(ctx.tools.register(defineTool({
         name: 'st_persona_list',
@@ -4612,6 +4670,11 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 if (c.type === 'character') label = state.characters.find((x) => String(x.avatar) === String(c.id))?.name || '';
                 else if (c.type === 'group') label = state.groups.find((x) => String(x.id) === String(c.id))?.name || '';
                 return { ...c, label };
+            });
+            read.persona.locks = projectPersonaLockStates(state.powerUser, loc.id, {
+                chatPersona: state.chatMetadata?.persona,
+                currentCharacterAvatar: state.currentCharacterAvatar,
+                currentGroupId: state.currentGroupId,
             });
             return read;
         },
@@ -5271,6 +5334,268 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 return { ok: false, error: 'EXTENSION_DELETE_NETWORK_ERROR', message: String(e?.message || e) };
             }
             return projectDeleteResult(status, raw, loc.name);
+        },
+    })));
+
+    // ============ v0.33.0 Persona 深度写管理（2 low + 5 high） ============
+
+    // 86) 新建人设（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_create',
+        description: '新建用户设定（Persona）：写入 power_user.personas 名称与 persona_descriptions 描述/标题/插入位置/深度/角色/世界书；可选 avatar_data/base64/avatar_url 上传头像（POST /api/avatars/upload），可选 select:true 立即切换。复刻官方 createDummyPersona/initPersona。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: '人设显示名（必填）。' },
+                description: { type: 'string', description: '人设描述（可选）。' },
+                title: { type: 'string', description: '人设标题（仅展示，可选）。' },
+                position: { type: 'integer', enum: [0, 1, 2, 3, 4, 9], description: '插入位置：0 提示词管理器/1 角色后(弃用)/2 顶部作者注/3 底部作者注/4 指定深度/9 不插入，默认 0。' },
+                depth: { type: 'integer', description: 'AT_DEPTH 深度 0-999，默认 2。' },
+                role: { type: 'integer', description: '描述角色 0-3，默认 0。' },
+                lorebook: { type: 'string', description: '绑定世界书名，默认空。' },
+                avatar_data: { type: 'string', description: 'data:image/...;base64,... 头像（可选）。' },
+                base64: { type: 'string', description: '纯 base64 头像（可选）。' },
+                avatar_url: { type: 'string', description: 'http(s) 头像 URL（可选）。' },
+                select: { type: 'boolean', description: '创建后是否立即切换为当前人设，默认 false。' },
+            },
+            required: ['name'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            const plan = buildPersonaCreatePlan(args);
+            if (!plan.ok) return plan;
+            const pu = state.powerUser;
+            pu.personas[plan.id] = plan.name;
+            pu.persona_descriptions[plan.id] = plan.descriptor;
+            personaSave(host);
+            const avatar = { attempted: false, uploaded: false };
+            if (args.avatar_data || args.base64 || args.avatar_url) {
+                avatar.attempted = true;
+                const up = await personaUploadAvatar(host, plan.id, { avatar_data: args.avatar_data, base64: args.base64, avatar_url: args.avatar_url });
+                if (up.ok) { avatar.uploaded = true; avatar.path = up.path; }
+                else { avatar.error = up.error; avatar.message = up.message; }
+            }
+            let selected = false;
+            let via = 'none';
+            let moduleError = null;
+            if (args.select === true) {
+                const mod = await loadPersonasModule(host);
+                if (mod && typeof mod.setUserAvatar === 'function') {
+                    try { await mod.setUserAvatar(plan.id, { toastPersonaNameChange: false }); via = 'module'; selected = true; }
+                    catch (e) { moduleError = String(e?.message || e); via = 'module-error'; }
+                }
+                if (!selected) {
+                    Object.assign(pu, buildPersonaSnapshot(plan.descriptor));
+                    personaSave(host);
+                    selected = true;
+                    if (via === 'none') via = 'direct';
+                }
+            }
+            const read = projectPersonaRead(plan.id, pu, { currentId: state.currentId, chatPersona: state.chatMetadata?.persona });
+            return { ok: true, created: true, id: plan.id, name: plan.name, avatar, selected, via, moduleError, persona: read.ok ? read.persona : null, saved: true };
+        },
+    })));
+
+    // 87) 复制人设（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_duplicate',
+        description: '复制指定人设：拷贝名称/描述/标题/插入位置/深度/角色/世界书（复刻官方 duplicatePersona，不复制角色/群连接），生成新头像 id；可选 copy_avatar:true 复制头像文件、select:true 立即激活。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '源人设头像 id（优先）。' },
+                name: { type: 'string', description: '源人设显示名。' },
+                new_name: { type: 'string', description: '副本显示名，默认与源同名。' },
+                copy_avatar: { type: 'boolean', description: '是否复制源头像文件，默认 true；失败仅告警不阻塞。' },
+                select: { type: 'boolean', description: '复制后是否切换到副本，默认 false。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            const plan = buildPersonaDuplicatePlan(state.powerUser, { id: args.id, name: args.name }, { new_name: args.new_name, copy_avatar: args.copy_avatar });
+            if (!plan.ok) return plan;
+            const pu = state.powerUser;
+            pu.personas[plan.newId] = plan.name;
+            pu.persona_descriptions[plan.newId] = plan.descriptor;
+            personaSave(host);
+            const avatar = { attempted: false, uploaded: false };
+            if (plan.copyAvatar) {
+                avatar.attempted = true;
+                const srcUrl = (typeof host?.getUserAvatar === 'function' && host.getUserAvatar(plan.sourceId)) || `/user/avatars/${encodeURIComponent(plan.sourceId)}`;
+                const up = await personaUploadAvatar(host, plan.newId, { avatar_url: srcUrl });
+                if (up.ok) { avatar.uploaded = true; avatar.path = up.path; }
+                else { avatar.error = up.error; avatar.message = up.message; }
+            }
+            let selected = false;
+            let via = 'none';
+            let moduleError = null;
+            if (args.select === true) {
+                const mod = await loadPersonasModule(host);
+                if (mod && typeof mod.setUserAvatar === 'function') {
+                    try { await mod.setUserAvatar(plan.newId, { toastPersonaNameChange: false }); via = 'module'; selected = true; }
+                    catch (e) { moduleError = String(e?.message || e); via = 'module-error'; }
+                }
+                if (!selected) {
+                    Object.assign(pu, buildPersonaSnapshot(plan.descriptor));
+                    personaSave(host);
+                    selected = true;
+                    if (via === 'none') via = 'direct';
+                }
+            }
+            const read = projectPersonaRead(plan.newId, pu, { currentId: state.currentId, chatPersona: state.chatMetadata?.persona });
+            return { ok: true, duplicated: true, sourceId: plan.sourceId, newId: plan.newId, name: plan.name, avatar, selected, via, moduleError, persona: read.ok ? read.persona : null, saved: true };
+        },
+    })));
+
+    // 88) 更换/上传人设头像（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_set_avatar',
+        description: '为指定人设上传/更换头像：把 avatar_data(dataURL)/base64/avatar_url 转成 multipart，POST /api/avatars/upload 并以 overwrite_name=id 覆盖。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '人设头像 id（优先）。' },
+                name: { type: 'string', description: '人设显示名。' },
+                avatar_data: { type: 'string', description: 'data:image/...;base64,...' },
+                base64: { type: 'string', description: '纯 base64 图片。' },
+                avatar_url: { type: 'string', description: 'http(s) 图片 URL。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            const loc = personaLocate(state.powerUser, args);
+            if (loc.error) return loc.error;
+            const up = await personaUploadAvatar(host, loc.id, { avatar_data: args.avatar_data, base64: args.base64, avatar_url: args.avatar_url });
+            if (!up.ok) return up;
+            return { ok: true, uploaded: true, id: loc.id, path: up.path, status: up.status };
+        },
+    })));
+
+    // 89) Persona 全局开关（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_set_global',
+        description: '写 Persona 全局设置开关（power_user）：persona_show_notifications 切换通知、persona_allow_multi_connections 允许每角色多绑定、persona_auto_lock 自动绑定到聊天；支持短别名 show_notifications/allow_multi_connections/auto_lock。仅覆盖显式传入字段，无变化返回 noop。高危写操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                persona_show_notifications: { type: 'boolean', description: '切换用户设定时显示通知。' },
+                persona_allow_multi_connections: { type: 'boolean', description: '允许每个角色与多个用户设定绑定。' },
+                persona_auto_lock: { type: 'boolean', description: '自动将选择的用户设定绑定到聊天。' },
+                show_notifications: { type: 'boolean', description: 'persona_show_notifications 别名。' },
+                allow_multi_connections: { type: 'boolean', description: 'persona_allow_multi_connections 别名。' },
+                auto_lock: { type: 'boolean', description: 'persona_auto_lock 别名。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            const norm = normalizePersonaGlobalArgs(args);
+            if (!norm.ok) return norm;
+            const plan = buildPersonaGlobalPlan(state.powerUser, norm.patch);
+            if (!plan.ok) return plan;
+            if (plan.noop) return { ok: false, error: 'PERSONA_GLOBAL_NOOP', message: '开关现值与请求一致，无实际变更。', changes: [] };
+            Object.assign(state.powerUser, plan.next);
+            personaSave(host);
+            return {
+                ok: true, updated: true, changes: plan.changes,
+                globalFlags: {
+                    persona_show_notifications: state.powerUser.persona_show_notifications === true,
+                    persona_allow_multi_connections: state.powerUser.persona_allow_multi_connections === true,
+                    persona_auto_lock: state.powerUser.persona_auto_lock === true,
+                },
+            };
+        },
+    })));
+
+    // 90) 导出 Persona 备份（low，只读）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_backup',
+        description: '导出全部用户设定备份（只读）：返回 {personas, persona_descriptions, default_persona}，结构与官方「备份」按钮下载的 personas_YYYYMMDD.json 一致；不触发浏览器下载。',
+        risk: 'low',
+        parameters: { type: 'object', properties: {}, required: [] },
+        execute: async () => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            const b = buildPersonaBackup(state.powerUser);
+            if (!b.ok) return b;
+            return { ok: true, backup: b.backup };
+        },
+    })));
+
+    // 91) 恢复 Persona 备份（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_restore',
+        description: '从备份 JSON 合并恢复用户设定（复刻官方恢复：已存在的 persona/description 跳过、description 依赖 persona、default 校验存在）。入参 backup 为对象或 JSON 字符串；upload_missing_avatars 默认 true，对缺头像的新人设尝试上传默认头像（失败仅告警）。高危批量写，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                backup: { type: 'object', description: '备份对象（含 personas/persona_descriptions/default_persona）；也接受 JSON 字符串。' },
+                upload_missing_avatars: { type: 'boolean', description: '是否为缺头像的新人设尝试上传默认头像，默认 true。' },
+            },
+            required: ['backup'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            const norm = normalizePersonaRestoreBackup(args.backup);
+            if (!norm.ok) return norm;
+            const plan = buildPersonaRestorePlan(state.powerUser, norm.data, { avatars: state.avatars });
+            if (!plan.ok) return plan;
+            Object.assign(state.powerUser.personas, plan.toAddPersonas);
+            Object.assign(state.powerUser.persona_descriptions, plan.toAddDescriptions);
+            if (plan.setDefault) state.powerUser.default_persona = plan.setDefault;
+            const avatarUploads = [];
+            if (args.upload_missing_avatars !== false && plan.missingAvatars.length) {
+                const defUrl = host?.defaultUserAvatar || host?.default_user_avatar || '/img/default-avatar.png';
+                for (const id of plan.missingAvatars) {
+                    const up = await personaUploadAvatar(host, id, { avatar_url: defUrl });
+                    avatarUploads.push({ id, ok: !!up.ok, path: up.path || null, error: up.error || null });
+                }
+            }
+            personaSave(host);
+            return {
+                ok: true, restored: true, counts: plan.counts, setDefault: plan.setDefault,
+                skippedPersonas: plan.skippedPersonas, skippedDescriptions: plan.skippedDescriptions,
+                warnings: plan.warnings, avatarUploads,
+            };
+        },
+    })));
+
+    // 92) Persona 使用统计（low，只读）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_persona_stats',
+        description: '汇总用户设定使用统计（只读）：人设数/有描述数/有标题数/描述总字符与估算 Token/连接数/默认与当前/聊天锁/三个全局开关/插入位置分布。',
+        risk: 'low',
+        parameters: { type: 'object', properties: {}, required: [] },
+        execute: async () => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const state = await resolvePersonaState(host);
+            if (!state.powerUser) return { ok: false, error: 'ST_PERSONA_UNAVAILABLE', message: 'getContext 未暴露 powerUserSettings/power_user。' };
+            return projectPersonaStats(state.powerUser, state.avatars, { currentId: state.currentId, chatPersona: state.chatMetadata?.persona });
         },
     })));
 
