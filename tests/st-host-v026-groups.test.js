@@ -59,6 +59,7 @@ function makeGroupHost({ groups = [], useFetch = false } = {}) {
         host.groupEdit = async (body) => { calls.edit.push(body); store.set(String(body.id), JSON.parse(JSON.stringify(body))); return { ok: true }; };
         host.groupDelete = async (id) => { calls.delete.push(id); store.delete(String(id)); return { ok: true }; };
     }
+    if (useFetch) {
     host.fetch = async (url, init) => {
         if (url === '/api/groups/all') {
             calls.all += 1;
@@ -95,6 +96,7 @@ function makeGroupHost({ groups = [], useFetch = false } = {}) {
         }
         return { ok: false, status: 404, text: async () => 'nf' };
     };
+    }
     return host;
 }
 
@@ -387,4 +389,23 @@ test('fetch 通道（无注入源）：read 走 /all，create/edit/delete 走端
     const del = await exec('st_group_config_delete', host, { id: create.id });
     assert.equal(del.ok, true);
     assert.equal(host._calls.delete[0], create.id);
+});
+
+test('read：实时 /all 优先于 host.groups 旧内存（v0.25 QR 旧内存短路回归）', async () => {
+    const host = makeGroupHost({ useFetch: true, groups: [sampleGroup] });
+    // 模拟真机 getContext().groups 为页面加载快照：HTTP 直写盘后它不含新群，且空数组也会短路
+    host.groups = [{ id: 'stale-old', name: '旧内存群' }];
+    const r = await exec('st_group_config_read', host, {});
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.source, 'groups-all');
+    assert.ok(r.groups.some((g) => g.id === '1001' && g.name === '测试群'));
+    assert.ok(!r.groups.some((g) => g.id === 'stale-old'));
+});
+
+test('read：fetch 不可用时降级 host.groups 注入源', async () => {
+    const host = makeGroupHost({ groups: [sampleGroup] }); // useFetch=false：无 host.fetch
+    const r = await exec('st_group_config_read', host, {});
+    assert.equal(r.ok, true);
+    assert.equal(r.source, 'injected');
+    assert.equal(r.count, 1);
 });

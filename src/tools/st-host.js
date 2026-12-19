@@ -3287,6 +3287,12 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
     };
 
     const resolveGroupCatalog = async (host) => {
+        // 实时 /api/groups/all 优先：插件经 HTTP 直写盘，group-chats.js 的客户端
+        // groups 内存数组不会因 /create//edit 自动刷新（与 v0.25 QR 旧内存短路同构），
+        // 且 getContext().groups 为空数组时也会立即短路，故必须先取服务端实时目录；
+        // fetch 不可用（Node 测试/受限宿主）再降级 host.groups 注入与客户端模块。
+        const catalog = await fetchGroupCatalog(host);
+        if (Array.isArray(catalog)) return { groups: catalog, source: 'groups-all' };
         if (Array.isArray(host?.groups)) return { groups: host.groups, source: 'injected' };
         if (typeof host?.groups === 'function') {
             try {
@@ -3294,8 +3300,6 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 if (Array.isArray(s)) return { groups: s, source: 'injected' };
             } catch { /* fall through */ }
         }
-        const catalog = await fetchGroupCatalog(host);
-        if (catalog) return { groups: catalog, source: 'groups-all' };
         const mod = await loadGroupChatModule();
         if (mod && Array.isArray(mod.groups) && mod.groups.length > 0) return { groups: mod.groups, source: 'client' };
         return { groups: null, source: 'none' };
