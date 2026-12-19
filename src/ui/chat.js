@@ -23,6 +23,7 @@ import {
     loadMentionSources, filterMentionSources, detectMentionToken,
     insertMentionToken, mentionMarkerFor, buildMentionInjection, resolveMentions,
 } from './mentions.js';
+import { getHeroPreset, renderHeroChipsHtml } from './hero-presets.js';
 
 function h(tag, className, html) {
     const node = document.createElement(tag);
@@ -291,7 +292,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         }
     }
 
-    /** dsh 风格空状态 Hero：品牌标识 + 标题 + 示例快捷指令（点击直接发送）。 */
+    /** Hero 空状态：品牌标识 + 标题 + 酒馆实战快捷指令（点击填入 composer，不自动发送）。 */
     function ensureEmptyHint() {
         if (emptyHint && emptyHint.isConnected) return emptyHint;
         const hero = h('div', 'stdsh-chat-empty stdsh-hero');
@@ -304,24 +305,31 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 </svg>
             </div>
             <div class="stdsh-hero-title">ST DSH</div>
-            <div class="stdsh-hero-sub">酒馆内的 DeepSeek Harness 内核 · 规划 · 工具调用 · 任务清单 · 流式输出</div>
-            <div class="stdsh-hero-chips">
-                <button type="button" class="stdsh-hero-chip" data-preset="你好，简单介绍一下你能做什么">👋 打个招呼</button>
-                <button type="button" class="stdsh-hero-chip" data-preset="calculator 计算 6*7 并给出结果">🧮 计算 6×7</button>
-                <button type="button" class="stdsh-hero-chip" data-preset="帮我列一个三步任务清单：调研、实现、验证">📋 列任务清单</button>
-            </div>`;
+            <div class="stdsh-hero-sub">酒馆内的 DeepSeek Harness 内核 · 角色卡 · 世界书 · 会话导入 · 流式工具调用</div>
+            <div class="stdsh-hero-chips">${renderHeroChipsHtml()}</div>`;
         hero.querySelectorAll('.stdsh-hero-chip').forEach((btn) => {
-            btn.addEventListener('click', () => sendPreset(btn.dataset.preset || ''));
+            btn.addEventListener('click', () => {
+                const preset = getHeroPreset(btn.dataset.heroId);
+                if (preset) fillPreset(preset.prompt);
+            });
         });
         emptyHint = hero;
         return hero;
     }
 
-    function sendPreset(text) {
-        if (busy || !inputEl || !text) return;
+    /** 把 Hero 快捷指令填入 composer 并聚焦（不自动发送），光标置尾并触发自适应/草稿。 */
+    function fillPreset(text) {
+        if (!inputEl || !text) return;
         inputEl.value = text;
         inputEl.focus();
-        send();
+        const len = inputEl.value.length;
+        try { inputEl.setSelectionRange(len, len); } catch { /* 个别环境不支持选区 */ }
+        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+        const card = inputEl.closest('.stdsh-composer-card');
+        const flashTarget = card || inputEl;
+        flashTarget.classList.remove('stdsh-composer-flash');
+        void flashTarget.offsetWidth; // 强制重排以重启动画
+        flashTarget.classList.add('stdsh-composer-flash');
     }
 
     /* ------------------------------ 流式打字机（瞬态帧） ------------------------------ */

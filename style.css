@@ -1905,6 +1905,16 @@ body.stdsh-lock {
     transform: translateY(-1px);
 }
 .stdsh-hero-chip:active { transform: scale(0.97); }
+.stdsh-hero-chip { display: inline-flex; align-items: center; gap: 7px; }
+.stdsh-hero-chip-icon { font-size: 15px; line-height: 1; }
+.stdsh-hero-chip-label { line-height: 1; }
+/* Hero 快捷指令点击填入 composer 后的轻量高亮反馈 */
+@keyframes stdsh-composer-flash {
+    0% { border-color: var(--stdsh-primary); box-shadow: 0 0 0 0 rgba(122, 170, 255, 0); }
+    35% { border-color: var(--stdsh-primary); box-shadow: 0 0 0 3px rgba(122, 170, 255, 0.30); }
+    100% { border-color: var(--stdsh-border); box-shadow: 0 0 0 0 rgba(122, 170, 255, 0); }
+}
+.stdsh-composer-card.stdsh-composer-flash { animation: stdsh-composer-flash 0.9s ease-out 1; }
 
 /* 焦点可见性（键盘可达性） */
 .stdsh-panel button:focus-visible,
