@@ -35,10 +35,10 @@ function setup(host) {
     return { registry, unregister };
 }
 
-test('注册 96 个 st_* 工具（v0.33.0 Persona 深度写；v0.32.0 扩展程序管理；v0.31.0 Persona 用户设定；v0.29.0 群聊会话文件；v0.28.0 历史会话导入；v0.27.0 标签系统；v0.26.0 群聊配置；v0.25.0 快速回复 QR；v0.24.0 通用变量；v0.23.0 正则脚本；v0.22.0 通用 /api 逃生舱；v0.21.0 预设；v0.20.0 swipe/会话/旁白），只读 low、写/命令 high', () => {
+test('注册 104 个 st_* 工具（v0.34.0 对话补全提示词条目；v0.33.0 Persona 深度写；v0.32.0 扩展程序管理；v0.31.0 Persona 用户设定；v0.29.0 群聊会话文件；v0.28.0 历史会话导入；v0.27.0 标签系统；v0.26.0 群聊配置；v0.25.0 快速回复 QR；v0.24.0 通用变量；v0.23.0 正则脚本；v0.22.0 通用 /api 逃生舱；v0.21.0 预设；v0.20.0 swipe/会话/旁白），只读 low、写/命令 high', () => {
     const { registry } = setup(makeHost());
     const names = registry.getAll().map((t) => t.name).sort();
-    assert.equal(names.length, 96);
+    assert.equal(names.length, 104);
     // v0.12 原有 6 个
     for (const n of ['st_chat_export', 'st_get_context', 'st_macro', 'st_send_message', 'st_slash', 'st_world_info']) {
         assert.ok(names.includes(n), `缺少原有工具 ${n}`);
@@ -126,8 +126,14 @@ test('注册 96 个 st_* 工具（v0.33.0 Persona 深度写；v0.32.0 扩展程�
         'st_persona_set_global', 'st_persona_restore']) {
         assert.ok(names.includes(n), `缺少 v0.33.0 工具 ${n}`);
     }
+    // v0.34.0 新增 2 只读 + 6 高危（对话补全提示词管理器条目级：列表/读取/增改/启停/删/排序/重置）
+    for (const n of ['st_prompt_list', 'st_prompt_read',
+        'st_prompt_create', 'st_prompt_update', 'st_prompt_toggle',
+        'st_prompt_delete', 'st_prompt_reorder', 'st_prompt_reset']) {
+        assert.ok(names.includes(n), `缺少 v0.34.0 工具 ${n}`);
+    }
     const risk = Object.fromEntries(registry.getAll().map((t) => [t.name, t.risk]));
-    // 只读 low（34）
+    // 只读 low（36）
     for (const n of ['st_get_context', 'st_macro', 'st_world_info', 'st_chat_export',
         'st_chat_list', 'st_chat_search', 'st_character_list', 'st_character_read',
         'st_group_list', 'st_regex_list', 'st_mvu_read', 'st_generation_status',
@@ -137,10 +143,11 @@ test('注册 96 个 st_* 工具（v0.33.0 Persona 深度写；v0.32.0 扩展程�
         'st_tag_read', 'st_group_chat_list',
         'st_persona_list', 'st_persona_read', 'st_persona_current',
         'st_extension_list', 'st_extension_read', 'st_extension_discover',
-        'st_persona_backup', 'st_persona_stats']) {
+        'st_persona_backup', 'st_persona_stats',
+        'st_prompt_list', 'st_prompt_read']) {
         assert.equal(risk[n], 'low', `${n} 应为 low`);
     }
-    // 高危 high（62）
+    // 高危 high（68）
     for (const n of ['st_slash', 'st_send_message', 'st_message_delete', 'st_generation_abort',
         'st_generation_start', 'st_generation_regenerate', 'st_character_select',
         'st_group_select', 'st_model_select', 'st_mvu_write',
@@ -159,7 +166,9 @@ test('注册 96 个 st_* 工具（v0.33.0 Persona 深度写；v0.32.0 扩展程�
         'st_persona_bind', 'st_persona_unbind', 'st_persona_delete',
         'st_extension_set_enabled', 'st_extension_install', 'st_extension_update', 'st_extension_delete',
         'st_persona_create', 'st_persona_duplicate', 'st_persona_set_avatar',
-        'st_persona_set_global', 'st_persona_restore']) {
+        'st_persona_set_global', 'st_persona_restore',
+        'st_prompt_create', 'st_prompt_update', 'st_prompt_toggle',
+        'st_prompt_delete', 'st_prompt_reorder', 'st_prompt_reset']) {
         assert.equal(risk[n], 'high', `${n} 应为 high`);
     }
 });
@@ -254,7 +263,9 @@ test('宿主缺失时各工具返回结构化错误而非抛异常', async () =>
         'st_extension_set_enabled', 'st_extension_install', 'st_extension_update', 'st_extension_delete',
         'st_persona_backup', 'st_persona_stats',
         'st_persona_create', 'st_persona_duplicate', 'st_persona_set_avatar',
-        'st_persona_set_global', 'st_persona_restore']) {
+        'st_persona_set_global', 'st_persona_restore',
+        'st_prompt_list', 'st_prompt_read', 'st_prompt_create', 'st_prompt_update',
+        'st_prompt_toggle', 'st_prompt_delete', 'st_prompt_reorder', 'st_prompt_reset']) {
         const r = await registry.get(name).execute({ text: 'x', command: 'echo', name: '书', values: { a: 1 }, path: '/api/x', scope: 'global', scriptName: 'r', findRegex: 'a', fromScope: 'global', toScope: 'preset', op: 'set', value: 1, meta: {}, entries: [], entryOp: 'upsert', overwrite: false, createIfMissing: false, allowMissing: false });
         assert.equal(r.ok, false, `${name} 应 ok:false`);
         assert.equal(r.error, 'ST_HOST_UNAVAILABLE', `${name} 应返回 ST_HOST_UNAVAILABLE`);
@@ -264,7 +275,7 @@ test('宿主缺失时各工具返回结构化错误而非抛异常', async () =>
 test('unregister 注销全部工具', () => {
     const registry = new ToolRegistry();
     const unregister = registerStHostTools({ tools: registry }, { getHost: () => makeHost() });
-    assert.equal(registry.getAll().length, 96);
+    assert.equal(registry.getAll().length, 104);
     unregister();
     assert.equal(registry.getAll().length, 0);
 });

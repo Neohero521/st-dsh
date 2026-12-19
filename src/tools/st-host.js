@@ -64,6 +64,11 @@ import {
     projectPresetValues, normalizePresetWriteArgs, planPresetMerge, summarizeChanges,
     normalizePresetDeleteArgs, normalizePresetSelectArgs, presetNameEquals,
 } from '../dsh/st-preset-read.js';
+import {
+    projectPromptList, projectPromptRead, buildPromptCreatePlan, buildPromptUpdatePlan,
+    buildPromptTogglePlan, buildPromptDeletePlan, buildPromptReorderPlan, buildPromptResetPlan,
+    GLOBAL_PROMPT_ORDER_CHARACTER_ID,
+} from '../dsh/st-prompt-read.js';
 import { normalizeApiRequestArgs, projectApiResponse } from '../dsh/st-api-read.js';
 import {
     normalizeRegexScope, buildRegexScript, locateRegexScript, projectRegexScripts,
@@ -2609,6 +2614,306 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             } catch (err) {
                 return { ok: false, error: 'ST_PRESET_DELETE_ERROR', message: String(err?.message || err) };
             }
+        },
+    })));
+
+    // ===== v0.34.0 对话补全预设「提示词管理器」条目级工具（oai_settings.prompts / prompt_order）=====
+    // 对齐 ST 1.19 PromptManager.js：global 策略 character_id=100001；启用态/排序存于 prompt_order；
+    // 内置 12 条 system_prompt=true 不可删；marker 条目切换受限；重置仅 main/nsfw/jailbreak/enhanceDefinitions。
+    const resolvePromptChat = (host) => {
+        if (!host) return null;
+        return host.oai_settings || host.chatCompletionSettings || null;
+    };
+    const resolvePromptCharacterId = (host, args) => {
+        const explicit = Number(args?.character_id);
+        if (Number.isInteger(explicit) && explicit > 0) return explicit;
+        try {
+            const dummy = host?.promptManager?.configuration?.promptOrder?.dummyId;
+            const n = Number(dummy);
+            if (Number.isInteger(n) && n > 0) return n;
+        } catch { /* 宿主未暴露 promptManager 时用 global 兜底 */ }
+        return GLOBAL_PROMPT_ORDER_CHARACTER_ID;
+    };
+    const persistPromptSettings = (host) => {
+        try { if (typeof host.saveSettingsDebounced === 'function') host.saveSettingsDebounced(); } catch { /* 落盘失败不阻断内存写回 */ }
+    };
+    const promptStoreError = () => ({ ok: false, error: 'ST_PROMPT_SETTINGS_UNAVAILABLE', message: 'getContext 未暴露 oai_settings/chatCompletionSettings，无法读写对话补全提示词。' });
+    const readPromptStore = (host, args) => {
+        const oai = resolvePromptChat(host);
+        if (!oai) return { error: promptStoreError() };
+        const characterId = resolvePromptCharacterId(host, args);
+        return {
+            oai,
+            characterId,
+            prompts: Array.isArray(oai.prompts) ? oai.prompts : [],
+            promptOrder: Array.isArray(oai.prompt_order) ? oai.prompt_order : [],
+        };
+    };
+
+    // 48) 提示词管理器条目列表（只读 low）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_prompt_list',
+        description: '列出当前聊天补全预设（oai_settings）提示词管理器中的条目：按 prompt_order 注入顺序返回 identifier、名称、角色、启用态、是否内置/marker、注入位置/深度/顺序、内容长度与预览。只读，不修改任何设置。可选 include_content 返回完整 content、enabled_only 仅看启用条目、character_id 指定角色级顺序（默认 global=100001）。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                include_content: { type: 'boolean', description: '是否返回每条完整 content，默认 false（仅 160 字预览）。' },
+                enabled_only: { type: 'boolean', description: '仅返回启用中的条目，默认 false。' },
+                character_id: { type: 'integer', description: 'prompt_order 的 character_id；默认 global 策略 100001。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const store = readPromptStore(host, args);
+            if (store.error) return store.error;
+            const r = projectPromptList(store.prompts, store.promptOrder, {
+                characterId: store.characterId,
+                includeContent: args.include_content === true,
+                enabledOnly: args.enabled_only === true,
+            });
+            if (!r.ok) return r;
+            return { ok: true, characterId: r.characterId, count: r.count, enabledCount: r.enabledCount, orderCount: r.orderCount, prompts: r.prompts };
+        },
+    })));
+
+    // 49) 读取单条提示词完整内容（只读 low）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_prompt_read',
+        description: '读取提示词管理器中单个条目的完整定义（content、role、注入位置/深度/顺序、触发类型、forbid_overrides、启用态与 order 条目）。用 identifier 精确定位，或 name（重名会报错）/index。只读。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: {
+                identifier: { type: 'string', description: '条目唯一 identifier（优先）。' },
+                name: { type: 'string', description: '条目显示名（重名时请改用 identifier）。' },
+                index: { type: 'integer', description: 'prompts 数组下标（最后手段）。' },
+                character_id: { type: 'integer', description: 'prompt_order 的 character_id；默认 global=100001。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const store = readPromptStore(host, args);
+            if (store.error) return store.error;
+            return projectPromptRead(store.prompts, store.promptOrder, args, { characterId: store.characterId });
+        },
+    })));
+
+    // 50) 新建提示词条目（高危 high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_prompt_create',
+        description: '在对话补全提示词管理器中新建一个自定义条目并加入当前 global 注入顺序（默认启用，可 enabled:false）。写入 oai_settings.prompts 与 prompt_order 并防抖保存。内置 12 条系统提示词不可新建同名 identifier。需用户审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: '条目显示名（必填，≤200 字）。' },
+                content: { type: 'string', description: '提示词正文（可含 {{char}}/{{user}} 等宏）。' },
+                identifier: { type: 'string', description: '自定义唯一 id（1-128 位字母/数字/_/-）；不传则自动生成。' },
+                role: { type: 'string', enum: ['system', 'user', 'assistant'], description: '发送角色，默认 system。' },
+                enabled: { type: 'boolean', description: '创建后是否启用，默认 true。' },
+                injection_position: { type: 'integer', enum: [0, 1], description: '0=相对位置（默认），1=聊天内注入（ABSOLUTE）。' },
+                injection_depth: { type: 'integer', description: '聊天内注入深度（injection_position=1 时生效），默认 0。' },
+                injection_order: { type: 'integer', description: '聊天内注入顺序，默认 0。' },
+                injection_trigger: { type: 'array', items: { type: 'string' }, description: '触发的生成类型数组（如 normal/swipe/regenerate）。' },
+                forbid_overrides: { type: 'boolean', description: '是否禁止角色卡覆盖，默认 false。' },
+                position: { type: 'integer', description: '相对注入位置（ST position 字段），默认 0。' },
+                character_id: { type: 'integer', description: '目标 prompt_order character_id；默认 global=100001。' },
+            },
+            required: ['name'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const store = readPromptStore(host, args);
+            if (store.error) return store.error;
+            const newIdentifier = args.identifier ? String(args.identifier).trim() : `prompt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+            const plan = buildPromptCreatePlan(store.prompts, store.promptOrder, args, { characterId: store.characterId, newIdentifier });
+            if (!plan.ok) return plan;
+            store.oai.prompts = plan.prompts;
+            store.oai.prompt_order = plan.promptOrder;
+            persistPromptSettings(host);
+            return { ok: true, saved: true, persisted: 'saveSettingsDebounced', characterId: plan.characterId, identifier: plan.identifier, name: plan.name, enabled: plan.enabled, orderAdded: plan.orderAdded };
+        },
+    })));
+
+    // 51) 更新提示词条目（高危 high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_prompt_update',
+        description: '更新已有提示词条目的白名单字段：name/content/role/enabled/injection_position/injection_depth/injection_order/injection_trigger/forbid_overrides/position。identifier 与 system_prompt/marker 不可改。enabled 变更会同步 global prompt_order 条目。写入并防抖保存。需用户审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                identifier: { type: 'string', description: '条目唯一 identifier（优先定位）。' },
+                name: { type: 'string', description: '定位用显示名（重名报错）；若要改名请同时传 new_name。' },
+                index: { type: 'integer', description: 'prompts 数组下标定位。' },
+                new_name: { type: 'string', description: '新的显示名（改名时使用，与定位 name 分离）。' },
+                content: { type: 'string', description: '新的提示词正文。' },
+                role: { type: 'string', enum: ['system', 'user', 'assistant'], description: '发送角色。' },
+                enabled: { type: 'boolean', description: '启用/禁用（同步 prompt_order）。' },
+                injection_position: { type: 'integer', enum: [0, 1] },
+                injection_depth: { type: 'integer' },
+                injection_order: { type: 'integer' },
+                injection_trigger: { type: 'array', items: { type: 'string' } },
+                forbid_overrides: { type: 'boolean' },
+                position: { type: 'integer' },
+                character_id: { type: 'integer' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const store = readPromptStore(host, args);
+            if (store.error) return store.error;
+            // name 仅用于定位；改名走 new_name（纯函数 update 白名单）。
+            const plan = buildPromptUpdatePlan(store.prompts, store.promptOrder, args, { characterId: store.characterId });
+            if (!plan.ok) return plan;
+            if (plan.prompts) store.oai.prompts = plan.prompts;
+            if (plan.promptOrder) store.oai.prompt_order = plan.promptOrder;
+            persistPromptSettings(host);
+            return {
+                ok: true, saved: true, persisted: 'saveSettingsDebounced', characterId: store.characterId,
+                identifier: plan.identifier, name: plan.name, noop: plan.noop === true, changedCount: plan.changedCount,
+                changes: (plan.changes || []).map((c) => ({ field: c.field, before: truncateChars(JSON.stringify(c.before ?? ''), 200), after: truncateChars(JSON.stringify(c.after ?? ''), 200) })),
+            };
+        },
+    })));
+
+    // 52) 启用/禁用切换（高危 high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_prompt_toggle',
+        description: '切换提示词条目在当前 global 注入顺序中的启用状态（不传 enabled 则取反）。marker 注入占位条目（如 charDescription/chatHistory 等）按酒馆规则受保护，仅白名单条目可切换。写入 prompt_order 并防抖保存。需用户审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                identifier: { type: 'string' },
+                name: { type: 'string' },
+                index: { type: 'integer' },
+                enabled: { type: 'boolean', description: '显式设置启用态；不传则取反。' },
+                character_id: { type: 'integer' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const store = readPromptStore(host, args);
+            if (store.error) return store.error;
+            const plan = buildPromptTogglePlan(store.prompts, store.promptOrder, args, { characterId: store.characterId });
+            if (!plan.ok) return plan;
+            if (plan.prompts) store.oai.prompts = plan.prompts;
+            if (plan.promptOrder) store.oai.prompt_order = plan.promptOrder;
+            persistPromptSettings(host);
+            return {
+                ok: true, saved: true, persisted: 'saveSettingsDebounced', characterId: store.characterId,
+                identifier: plan.identifier, name: plan.name, changedCount: plan.changedCount,
+                changes: (plan.changes || []).map((c) => ({ field: c.field, before: truncateChars(JSON.stringify(c.before ?? ''), 200), after: truncateChars(JSON.stringify(c.after ?? ''), 200) })),
+            };
+        },
+    })));
+
+    // 53) 删除自定义提示词条目（高危 high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_prompt_delete',
+        description: '删除一个自定义提示词条目（system_prompt=false），并清理所有 prompt_order 中的引用。内置 12 条系统提示词（main/nsfw/jailbreak/chatHistory 等）受保护不可删，应改用 st_prompt_toggle 禁用或 st_prompt_update 改内容。删除不可逆，需用户审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                identifier: { type: 'string' },
+                name: { type: 'string' },
+                index: { type: 'integer' },
+                character_id: { type: 'integer' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const store = readPromptStore(host, args);
+            if (store.error) return store.error;
+            const plan = buildPromptDeletePlan(store.prompts, store.promptOrder, args, { characterId: store.characterId });
+            if (!plan.ok) return plan;
+            store.oai.prompts = plan.prompts;
+            store.oai.prompt_order = plan.promptOrder;
+            persistPromptSettings(host);
+            return { ok: true, saved: true, persisted: 'saveSettingsDebounced', removed: plan.removed, removedReferences: plan.removedReferences };
+        },
+    })));
+
+    // 54) 重排提示词注入顺序（高危 high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_prompt_reorder',
+        description: '调整当前 global prompt_order 的注入顺序（对齐酒馆拖拽排序：只重排 order 数组，不改 prompts 存储）。两种模式：①order 传完整 identifier 排列（必须是现有条目的全量排列，集合一致、无重复）；②move 传 {identifier, to_index} 或 {identifier, after/before 锚点} 做单条移动。写入并防抖保存。需用户审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                order: { type: 'array', items: { type: 'string' }, description: '完整的 identifier 新顺序（全量排列）。' },
+                move: {
+                    type: 'object',
+                    description: '单条移动：{identifier, to_index} 或 {identifier, after} / {identifier, before}。',
+                    properties: {
+                        identifier: { type: 'string' },
+                        to_index: { type: 'integer' },
+                        after: { type: 'string' },
+                        before: { type: 'string' },
+                    },
+                },
+                character_id: { type: 'integer' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const store = readPromptStore(host, args);
+            if (store.error) return store.error;
+            const plan = buildPromptReorderPlan(store.prompts, store.promptOrder, args, { characterId: store.characterId });
+            if (!plan.ok) return plan;
+            store.oai.prompt_order = plan.promptOrder;
+            persistPromptSettings(host);
+            return { ok: true, saved: true, persisted: 'saveSettingsDebounced', characterId: plan.characterId, order: plan.order, moved: plan.moved };
+        },
+    })));
+
+    // 55) 重置内置系统提示词内容（高危 high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_prompt_reset',
+        description: '把 main/nsfw/jailbreak/enhanceDefinitions 四条内置提示词恢复为酒馆默认内容与名称（main→Main Prompt、nsfw→Nsfw Prompt、jailbreak→Jailbreak Prompt、enhanceDefinitions→Enhance Definitions）。其他条目（含自定义）不支持重置。优先使用运行时 promptManager.configuration.defaultPrompts，缺失时用内置兜底。写入并防抖保存。需用户审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                identifier: { type: 'string', description: '仅支持 main/nsfw/jailbreak/enhanceDefinitions。' },
+                name: { type: 'string' },
+                index: { type: 'integer' },
+                character_id: { type: 'integer' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const store = readPromptStore(host, args);
+            if (store.error) return store.error;
+            const defaultPrompts = host?.promptManager?.configuration?.defaultPrompts || {};
+            const plan = buildPromptResetPlan(store.prompts, args, { defaultPrompts });
+            if (!plan.ok) return plan;
+            store.oai.prompts = plan.prompts;
+            persistPromptSettings(host);
+            return {
+                ok: true, saved: true, persisted: 'saveSettingsDebounced', identifier: plan.identifier,
+                reset: { name: plan.reset.name, contentLength: plan.reset.content.length, contentPreview: truncateChars(plan.reset.content, 200) },
+                before: { name: plan.before.name, contentLength: String(plan.before.content ?? '').length },
+            };
         },
     })));
 
