@@ -1,5 +1,5 @@
 // src/tools/st-host.js
-// 酒馆宿主动作工具集（v0.22.0 为 47 个工具 = 20 low + 27 high；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
+// 酒馆宿主动作工具集（v0.23.0 为 52 个工具 = 21 low + 31 high；v0.22.0 为 47 = 20+27；v0.21.0 为 46 = 20+26；v0.20.x 为 41 = 18+23；v0.19.0 为 34 = 16+18；v0.18.x/v0.17.0 为 32 = 15+17）。
 // 让 dsh agent 在审批管线保护下操控 SillyTavern 四大面：
 //   ① 聊天消息：st_chat_list / st_chat_search / st_chat_export / st_message_delete /
 //               st_message_edit / st_chat_rename / st_send_message / st_generation_regenerate /
@@ -16,6 +16,8 @@
 //               st_preset_write / st_preset_delete（走官方 PresetManager，按 apiId 分域）
 //   ⑥ 通用逃生舱（v0.22.0）：st_api_request——同源 /api/* 的 GET/POST 透传，
 //               路径/方法/body 白名单 + 响应密钥脱敏，统一 high 审批。
+//   ⑦ 正则脚本（v0.23.0）：st_regex_script_read/create/update/delete/move，
+//               经官方 regex engine 三作用域（全局/角色/预设）持久化。
 // 风险分级：
 //   只读低危（risk=low，默认自动放行）：所有 *_list/*_read/*_search/status/export/macro/context；
 //   写/执行高危（risk=high，经 approval 弹卡，默认拒绝无 UI 场景）：删除/编辑消息、重命名聊天、
@@ -49,6 +51,10 @@ import {
     normalizePresetDeleteArgs, normalizePresetSelectArgs, presetNameEquals,
 } from '../dsh/st-preset-read.js';
 import { normalizeApiRequestArgs, projectApiResponse } from '../dsh/st-api-read.js';
+import {
+    normalizeRegexScope, buildRegexScript, locateRegexScript, projectRegexScripts,
+    projectRegexScriptFull, findDuplicateName, REGEX_WRITABLE_FIELDS,
+} from '../dsh/st-regex-read.js';
 
 function hostUnavailable() {
     return { ok: false, error: 'ST_HOST_UNAVAILABLE', message: '当前不在 SillyTavern 宿主内或 getContext 不可用，无法操作酒馆。' };
@@ -165,6 +171,87 @@ const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 function hostFetch(host) {
     if (typeof host?.fetch === 'function') return host.fetch.bind(host);
     return typeof fetch === 'function' ? fetch : null;
+}
+
+// ---- v0.23.0 正则 engine 适配 ----
+// getContext() 不直接暴露 regex 模块函数；浏览器内按本文件 URL 相对路径动态加载官方
+// regex/engine.js（Node 单测环境该路径不存在，catch 后由 host.regexApi 注入 mock）。
+let __regexEngineCache;
+async function loadRegexEngine() {
+    if (__regexEngineCache) return __regexEngineCache;
+    try {
+        if (typeof import.meta === 'undefined' || !import.meta.url) return null;
+        const url = new URL('../../../../regex/engine.js', import.meta.url);
+        __regexEngineCache = await import(url.href);
+        return __regexEngineCache;
+    } catch {
+        return null;
+    }
+}
+
+/** 优先用注入的 regexApi（测试/接线），否则浏览器动态加载官方 engine。 */
+async function resolveRegexApi(host) {
+    const injected = host?.regexApi;
+    if (injected && typeof injected.getScriptsByType === 'function' && typeof injected.saveScriptsByType === 'function') {
+        return injected;
+    }
+    const eng = await loadRegexEngine();
+    if (eng && typeof eng.getScriptsByType === 'function' && typeof eng.saveScriptsByType === 'function') {
+        return eng;
+    }
+    return null;
+}
+
+/**
+ * 按作用域持久化正则数组。saveScriptsByType 内部已分流：
+ * global→extension_settings.regex+防抖；scoped→writeExtensionField；preset→预设扩展字段。
+ * 之后补官方 saveRegexScript 里的“允许该作用域脚本”开关（失败仅告警，不影响落盘）。
+ */
+async function persistRegexArray(host, engine, type, scope, array) {
+    await engine.saveScriptsByType(array, type);
+    const warnings = [];
+    try {
+        if (scope === 'scoped' && typeof engine.allowScopedScripts === 'function') {
+            const avatar = host?.characters?.[host.characterId]?.avatar || host?.avatar || null;
+            if (avatar) await engine.allowScopedScripts(avatar);
+        } else if (scope === 'preset' && typeof engine.allowPresetScripts === 'function') {
+            let presetName = null;
+            try { presetName = host?.getPresetManager?.()?.getSelectedPresetName?.() ?? null; } catch { /* ignore */ }
+            await engine.allowPresetScripts(host?.mainApi || '', presetName);
+        }
+    } catch (e) {
+        warnings.push(`allow-scope: ${String(e?.message || e)}`);
+    }
+    return warnings;
+}
+
+/** 对齐官方：仅在存在打开聊天时 reloadCurrentChat 让旧楼层重新过正则；失败不阻断。 */
+async function maybeReloadRegexChat(host, reload) {
+    if (reload === false) return false;
+    try {
+        const cid = typeof host?.getCurrentChatId === 'function'
+            ? host.getCurrentChatId()
+            : (host?.chatId ?? null);
+        if (cid && typeof host.reloadCurrentChat === 'function') {
+            await host.reloadCurrentChat();
+            return true;
+        }
+    } catch { /* 重载失败不影响已落盘结果 */ }
+    return false;
+}
+
+function pickRegexFields(args) {
+    const out = {};
+    for (const k of REGEX_WRITABLE_FIELDS) {
+        if (Object.prototype.hasOwnProperty.call(args, k)) out[k] = args[k];
+    }
+    return out;
+}
+
+function newRegexId(host) {
+    try { if (typeof host?.uuidv4 === 'function') return host.uuidv4(); } catch { /* ignore */ }
+    try { if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID(); } catch { /* ignore */ }
+    return `rx-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 /** 带官方 CSRF/JSON 头的 POST JSON；返回原始 Response（调用方判 ok 并读文本）。 */
@@ -2438,6 +2525,296 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 };
             }
             return { ok: true, ...meta, ...projected };
+        },
+    })));
+
+    // ======================================================================
+    // v0.23.0 正则脚本结构化管理（全局 / 角色 / 预设 三作用域）
+    // 持久化走官方 regex/engine.js：getScriptsByType + saveScriptsByType；
+    // 不调用未导出的 saveRegexScript/deleteRegexScript（其内部耦合 DOM 与弹窗）。
+    // ======================================================================
+
+    const regexScopeProp = {
+        scope: { type: 'string', enum: ['global', 'scoped', 'preset'], description: '作用域：global=全局（默认），scoped=当前角色卡，preset=当前生成预设。也接受 0/1/2。' },
+    };
+    const regexTargetProps = {
+        id: { type: 'string', description: '正则脚本 id（优先于 name）。' },
+        name: { type: 'string', description: '正则脚本名（id 缺省时按精确名称定位；重名会报歧义，需改用 id）。' },
+    };
+    const regexFieldProps = {
+        scriptName: { type: 'string', description: '脚本名称（≤100 字符）。' },
+        findRegex: { type: 'string', description: '查找正则表达式原文（不含两侧斜杠与 flags；ST 会自行编译，非法表达式由酒馆在执行时提示）。' },
+        replaceString: { type: 'string', description: '替换文本，可用 $1 等捕获组与 {{宏}}。' },
+        trimStrings: { type: 'array', items: { type: 'string' }, description: '替换后需要裁剪的字符串列表。' },
+        placement: { type: 'array', items: {}, description: '生效位置，可读名或数字：user_input(1)/ai_output(2)/slash_command(3)/world_info(5)/reasoning(6)。至少一个；废弃的 MD_DISPLAY(0) 禁止写入。' },
+        disabled: { type: 'boolean', description: '是否停用（启停脚本用这个字段）。' },
+        markdownOnly: { type: 'boolean', description: '仅影响 Markdown 显示（不改写实际上下文）。' },
+        promptOnly: { type: 'boolean', description: '仅影响发给模型的提示词（显示保持原样）。' },
+        runOnEdit: { type: 'boolean', description: '编辑历史消息时是否重新运行。' },
+        substituteRegex: { type: 'string', description: '查找框宏替换方式：none(0)/raw(1)/escaped(2)。' },
+        minDepth: { type: 'integer', description: '最小楼层深度（相对最新消息），null/空=不限。' },
+        maxDepth: { type: 'integer', description: '最大楼层深度，null/空=不限。' },
+    };
+
+    // 48) 正则读取（low）：无 id/name 返回该作用域摘要列表；有则返回单条全文。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_regex_script_read',
+        description: '读取酒馆正则脚本：指定 scope（global/scoped/preset）与 id 或名称时返回单条完整配置（含查找/替换正文）；不指定 id/name 时返回该作用域列表摘要。只读。',
+        risk: 'low',
+        parameters: {
+            type: 'object',
+            properties: { ...regexScopeProp, ...regexTargetProps },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const scopeNorm = normalizeRegexScope(args.scope);
+            if (!scopeNorm.ok) return scopeNorm;
+            const engine = await resolveRegexApi(host);
+            if (!engine) {
+                return { ok: false, error: 'ST_REGEX_UNAVAILABLE', message: '无法加载酒馆正则引擎（regex/engine.js），且宿主未注入 regexApi。' };
+            }
+            try {
+                const scripts = await engine.getScriptsByType(scopeNorm.type);
+                if (!args.id && !args.name) {
+                    return { ok: true, ...projectRegexScripts(scripts, scopeNorm.scope) };
+                }
+                const loc = locateRegexScript(scripts, { id: args.id, name: args.name });
+                if (loc.ambiguous) {
+                    return { ok: false, error: 'ST_REGEX_AMBIGUOUS', message: `名称「${args.name}」匹配到多个正则，请改用 id 定位。`, ids: loc.matches };
+                }
+                if (loc.index < 0) {
+                    return { ok: false, error: 'ST_REGEX_NOT_FOUND', message: `未在 ${scopeNorm.scope} 作用域找到该正则脚本。` };
+                }
+                return { ok: true, script: projectRegexScriptFull(scripts[loc.index], scopeNorm.scope) };
+            } catch (err) {
+                return { ok: false, error: 'ST_REGEX_READ_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 49) 正则新建（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_regex_script_create',
+        description: '在指定作用域新建一条正则脚本并立即持久化（全局/角色/预设）。默认拒绝同作用域重名与空查找表达式、空生效位置；成功后按酒馆行为在有打开聊天时重载当前对话。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                ...regexScopeProp,
+                ...regexFieldProps,
+                allowEmptyFind: { type: 'boolean', description: '允许 findRegex 为空（默认 false）。' },
+                allowEmptyPlacement: { type: 'boolean', description: '允许 placement 为空（默认 false）。' },
+                allowDuplicateName: { type: 'boolean', description: '允许与已有脚本同名（默认 false）。' },
+                reload: { type: 'boolean', description: '有打开聊天时是否重载当前对话使其立即生效，默认 true。' },
+            },
+            required: ['scriptName', 'findRegex'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const scopeNorm = normalizeRegexScope(args.scope);
+            if (!scopeNorm.ok) return scopeNorm;
+            const engine = await resolveRegexApi(host);
+            if (!engine) return { ok: false, error: 'ST_REGEX_UNAVAILABLE', message: '无法加载酒馆正则引擎。' };
+            try {
+                const scripts = await engine.getScriptsByType(scopeNorm.type);
+                const built = buildRegexScript(pickRegexFields(args), {
+                    allowEmptyFind: args.allowEmptyFind === true,
+                    allowEmptyPlacement: args.allowEmptyPlacement === true,
+                });
+                if (!built.ok) return built;
+                if (args.allowDuplicateName !== true) {
+                    const dup = findDuplicateName(scripts, built.script.scriptName);
+                    if (dup) {
+                        return { ok: false, error: 'ST_REGEX_NAME_EXISTS', message: `${scopeNorm.scope} 作用域已存在同名正则「${built.script.scriptName}」(id=${dup.id})；如确需重复请传 allowDuplicateName=true。` };
+                    }
+                }
+                const script = built.script;
+                script.id = newRegexId(host);
+                scripts.push(script);
+                const warnings = await persistRegexArray(host, engine, scopeNorm.type, scopeNorm.scope, scripts);
+                const chatReloaded = await maybeReloadRegexChat(host, args.reload);
+                return {
+                    ok: true, created: true, scope: scopeNorm.scope, id: script.id,
+                    name: script.scriptName, placement: script.placement, count: scripts.length,
+                    chatReloaded, warnings,
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_REGEX_CREATE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 50) 正则更新（high，含启停）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_regex_script_update',
+        description: '更新已有正则脚本的任意字段（含用 disabled 启停、修改查找/替换/生效位置/深度）。未提供的字段保持不变；按 id 或名称定位。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                ...regexScopeProp,
+                ...regexTargetProps,
+                ...regexFieldProps,
+                allowEmptyFind: { type: 'boolean', description: '允许更新后 findRegex 为空。' },
+                allowEmptyPlacement: { type: 'boolean', description: '允许更新后 placement 为空。' },
+                allowDuplicateName: { type: 'boolean', description: '允许改成与其他脚本同名。' },
+                reload: { type: 'boolean', description: '是否重载当前对话，默认 true。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const scopeNorm = normalizeRegexScope(args.scope);
+            if (!scopeNorm.ok) return scopeNorm;
+            if (!args.id && !args.name) {
+                return { ok: false, error: 'ST_REGEX_TARGET_REQUIRED', message: '更新正则必须提供 id 或 name 定位。' };
+            }
+            const engine = await resolveRegexApi(host);
+            if (!engine) return { ok: false, error: 'ST_REGEX_UNAVAILABLE', message: '无法加载酒馆正则引擎。' };
+            try {
+                const scripts = await engine.getScriptsByType(scopeNorm.type);
+                const loc = locateRegexScript(scripts, { id: args.id, name: args.name });
+                if (loc.ambiguous) return { ok: false, error: 'ST_REGEX_AMBIGUOUS', message: '名称匹配多个，请改用 id。', ids: loc.matches };
+                if (loc.index < 0) return { ok: false, error: 'ST_REGEX_NOT_FOUND', message: '未找到要更新的正则脚本。' };
+                const existing = scripts[loc.index];
+                const fields = pickRegexFields(args);
+                if (Object.keys(fields).length === 0) {
+                    return { ok: false, error: 'ST_REGEX_NO_FIELDS', message: '没有提供任何需要更新的字段。' };
+                }
+                const built = buildRegexScript(fields, {
+                    existing,
+                    allowEmptyFind: args.allowEmptyFind === true,
+                    allowEmptyPlacement: args.allowEmptyPlacement === true,
+                });
+                if (!built.ok) return built;
+                if (args.allowDuplicateName !== true && fields.scriptName !== undefined) {
+                    const dup = findDuplicateName(scripts, built.script.scriptName, { excludeId: existing.id });
+                    if (dup) {
+                        return { ok: false, error: 'ST_REGEX_NAME_EXISTS', message: `已存在同名正则「${built.script.scriptName}」(id=${dup.id})。` };
+                    }
+                }
+                if (built.changes.length === 0) {
+                    return { ok: true, updated: false, noop: true, id: existing.id, name: existing.scriptName, message: '提供的值与现状一致，未写入。' };
+                }
+                scripts[loc.index] = built.script;
+                const warnings = await persistRegexArray(host, engine, scopeNorm.type, scopeNorm.scope, scripts);
+                const chatReloaded = await maybeReloadRegexChat(host, args.reload);
+                return {
+                    ok: true, updated: true, scope: scopeNorm.scope, id: existing.id,
+                    name: built.script.scriptName, changes: built.changes,
+                    chatReloaded, warnings,
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_REGEX_UPDATE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 51) 正则删除（high）
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_regex_script_delete',
+        description: '删除指定作用域的一条正则脚本（按 id 或名称），立即持久化。高危操作，需审批。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                ...regexScopeProp,
+                ...regexTargetProps,
+                reload: { type: 'boolean', description: '是否重载当前对话，默认 true。' },
+            },
+            required: [],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const scopeNorm = normalizeRegexScope(args.scope);
+            if (!scopeNorm.ok) return scopeNorm;
+            if (!args.id && !args.name) {
+                return { ok: false, error: 'ST_REGEX_TARGET_REQUIRED', message: '删除正则必须提供 id 或 name。' };
+            }
+            const engine = await resolveRegexApi(host);
+            if (!engine) return { ok: false, error: 'ST_REGEX_UNAVAILABLE', message: '无法加载酒馆正则引擎。' };
+            try {
+                const scripts = await engine.getScriptsByType(scopeNorm.type);
+                const loc = locateRegexScript(scripts, { id: args.id, name: args.name });
+                if (loc.ambiguous) return { ok: false, error: 'ST_REGEX_AMBIGUOUS', message: '名称匹配多个，请改用 id。', ids: loc.matches };
+                if (loc.index < 0) return { ok: false, error: 'ST_REGEX_NOT_FOUND', message: '未找到要删除的正则脚本。' };
+                const [removed] = scripts.splice(loc.index, 1);
+                const warnings = await persistRegexArray(host, engine, scopeNorm.type, scopeNorm.scope, scripts);
+                const chatReloaded = await maybeReloadRegexChat(host, args.reload);
+                return {
+                    ok: true, deleted: true, scope: scopeNorm.scope,
+                    id: removed?.id ?? null, name: removed?.scriptName ?? null,
+                    remaining: scripts.length, chatReloaded, warnings,
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_REGEX_DELETE_ERROR', message: String(err?.message || err) };
+            }
+        },
+    })));
+
+    // 52) 正则跨作用域移动（high）：保留 id 与全部字段，源删除 + 目标新增。
+    unregisters.push(ctx.tools.register(defineTool({
+        name: 'st_regex_script_move',
+        description: '把一条正则脚本在 global/scoped/preset 作用域之间移动（保留 id 与全部配置）。按 id 或名称定位，需提供 fromScope 与 toScope。',
+        risk: 'high',
+        parameters: {
+            type: 'object',
+            properties: {
+                fromScope: { type: 'string', enum: ['global', 'scoped', 'preset'], description: '源作用域。' },
+                toScope: { type: 'string', enum: ['global', 'scoped', 'preset'], description: '目标作用域。' },
+                ...regexTargetProps,
+                allowDuplicateName: { type: 'boolean', description: '目标作用域存在同名时仍移动（默认 false）。' },
+                reload: { type: 'boolean', description: '是否重载当前对话，默认 true。' },
+            },
+            required: ['fromScope', 'toScope'],
+        },
+        execute: async (args = {}) => {
+            const host = resolveHost();
+            if (!host) return hostUnavailable();
+            const from = normalizeRegexScope(args.fromScope);
+            if (!from.ok) return from;
+            const to = normalizeRegexScope(args.toScope);
+            if (!to.ok) return to;
+            if (!args.id && !args.name) {
+                return { ok: false, error: 'ST_REGEX_TARGET_REQUIRED', message: '移动正则必须提供 id 或 name。' };
+            }
+            if (from.type === to.type) {
+                return { ok: true, moved: false, noop: true, message: '源与目标作用域相同，未移动。' };
+            }
+            const engine = await resolveRegexApi(host);
+            if (!engine) return { ok: false, error: 'ST_REGEX_UNAVAILABLE', message: '无法加载酒馆正则引擎。' };
+            try {
+                const source = await engine.getScriptsByType(from.type);
+                const dest = await engine.getScriptsByType(to.type);
+                const loc = locateRegexScript(source, { id: args.id, name: args.name });
+                if (loc.ambiguous) return { ok: false, error: 'ST_REGEX_AMBIGUOUS', message: '名称匹配多个，请改用 id。', ids: loc.matches };
+                if (loc.index < 0) return { ok: false, error: 'ST_REGEX_NOT_FOUND', message: `源作用域 ${from.scope} 未找到该正则。` };
+                const script = source[loc.index];
+                if (args.allowDuplicateName !== true) {
+                    const dup = findDuplicateName(dest, script.scriptName, { excludeId: script.id });
+                    if (dup) {
+                        return { ok: false, error: 'ST_REGEX_NAME_EXISTS', message: `目标作用域 ${to.scope} 已存在同名正则「${script.scriptName}」。` };
+                    }
+                }
+                source.splice(loc.index, 1);
+                dest.push(script);
+                const w1 = await persistRegexArray(host, engine, from.type, from.scope, source);
+                const w2 = await persistRegexArray(host, engine, to.type, to.scope, dest);
+                const chatReloaded = await maybeReloadRegexChat(host, args.reload);
+                return {
+                    ok: true, moved: true, id: script.id, name: script.scriptName,
+                    from: from.scope, to: to.scope,
+                    counts: { [from.scope]: source.length, [to.scope]: dest.length },
+                    chatReloaded, warnings: [...w1, ...w2],
+                };
+            } catch (err) {
+                return { ok: false, error: 'ST_REGEX_MOVE_ERROR', message: String(err?.message || err) };
+            }
         },
     })));
 

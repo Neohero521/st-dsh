@@ -35,10 +35,10 @@ function setup(host) {
     return { registry, unregister };
 }
 
-test('注册 47 个 st_* 工具（v0.22.0 通用 /api 逃生舱；v0.21.0 预设管理；v0.20.0 swipe/会话/旁白），只读 low、写/命令 high', () => {
+test('注册 52 个 st_* 工具（v0.23.0 正则脚本三作用域管理；v0.22.0 通用 /api 逃生舱；v0.21.0 预设管理；v0.20.0 swipe/会话/旁白），只读 low、写/命令 high', () => {
     const { registry } = setup(makeHost());
     const names = registry.getAll().map((t) => t.name).sort();
-    assert.equal(names.length, 47);
+    assert.equal(names.length, 52);
     // v0.12 原有 6 个
     for (const n of ['st_chat_export', 'st_get_context', 'st_macro', 'st_send_message', 'st_slash', 'st_world_info']) {
         assert.ok(names.includes(n), `缺少原有工具 ${n}`);
@@ -82,16 +82,22 @@ test('注册 47 个 st_* 工具（v0.22.0 通用 /api 逃生舱；v0.21.0 预设
     }
     // v0.22.0 新增 1 高危通用逃生舱
     assert.ok(names.includes('st_api_request'), '缺少 v0.22.0 工具 st_api_request');
+    // v0.23.0 新增 1 只读 + 4 高危（正则脚本管理）
+    for (const n of ['st_regex_script_read', 'st_regex_script_create',
+        'st_regex_script_update', 'st_regex_script_delete', 'st_regex_script_move']) {
+        assert.ok(names.includes(n), `缺少 v0.23.0 工具 ${n}`);
+    }
     const risk = Object.fromEntries(registry.getAll().map((t) => [t.name, t.risk]));
-    // 只读 low（20）
+    // 只读 low（21）
     for (const n of ['st_get_context', 'st_macro', 'st_world_info', 'st_chat_export',
         'st_chat_list', 'st_chat_search', 'st_character_list', 'st_character_read',
         'st_group_list', 'st_regex_list', 'st_mvu_read', 'st_generation_status',
         'st_model_list', 'st_settings_read', 'st_world_entry_list', 'st_slash_commands',
-        'st_swipe_list', 'st_chat_files', 'st_preset_list', 'st_preset_read']) {
+        'st_swipe_list', 'st_chat_files', 'st_preset_list', 'st_preset_read',
+        'st_regex_script_read']) {
         assert.equal(risk[n], 'low', `${n} 应为 low`);
     }
-    // 高危 high（27）
+    // 高危 high（31）
     for (const n of ['st_slash', 'st_send_message', 'st_message_delete', 'st_generation_abort',
         'st_generation_start', 'st_generation_regenerate', 'st_character_select',
         'st_group_select', 'st_model_select', 'st_mvu_write',
@@ -99,7 +105,9 @@ test('注册 47 个 st_* 工具（v0.22.0 通用 /api 逃生舱；v0.21.0 预设
         'st_api_source_switch', 'st_world_info_entry_write',
         'st_character_create', 'st_world_book_create', 'st_settings_write',
         'st_swipe_goto', 'st_swipe_delete', 'st_chat_open', 'st_chat_delete', 'st_system_message',
-        'st_preset_select', 'st_preset_write', 'st_preset_delete', 'st_api_request']) {
+        'st_preset_select', 'st_preset_write', 'st_preset_delete', 'st_api_request',
+        'st_regex_script_create', 'st_regex_script_update', 'st_regex_script_delete',
+        'st_regex_script_move']) {
         assert.equal(risk[n], 'high', `${n} 应为 high`);
     }
 });
@@ -179,8 +187,10 @@ test('宿主缺失时各工具返回结构化错误而非抛异常', async () =>
     registerStHostTools({ tools: registry }, { getHost: () => null });
     for (const name of ['st_get_context', 'st_macro', 'st_world_info', 'st_chat_export', 'st_slash', 'st_send_message',
         'st_preset_list', 'st_preset_read', 'st_preset_select', 'st_preset_write', 'st_preset_delete',
-        'st_api_request']) {
-        const r = await registry.get(name).execute({ text: 'x', command: 'echo', name: '书', values: { a: 1 }, path: '/api/x' });
+        'st_api_request',
+        'st_regex_script_read', 'st_regex_script_create', 'st_regex_script_update',
+        'st_regex_script_delete', 'st_regex_script_move']) {
+        const r = await registry.get(name).execute({ text: 'x', command: 'echo', name: '书', values: { a: 1 }, path: '/api/x', scope: 'global', scriptName: 'r', findRegex: 'a', fromScope: 'global', toScope: 'preset' });
         assert.equal(r.ok, false, `${name} 应 ok:false`);
         assert.equal(r.error, 'ST_HOST_UNAVAILABLE', `${name} 应返回 ST_HOST_UNAVAILABLE`);
     }
@@ -189,7 +199,7 @@ test('宿主缺失时各工具返回结构化错误而非抛异常', async () =>
 test('unregister 注销全部工具', () => {
     const registry = new ToolRegistry();
     const unregister = registerStHostTools({ tools: registry }, { getHost: () => makeHost() });
-    assert.equal(registry.getAll().length, 47);
+    assert.equal(registry.getAll().length, 52);
     unregister();
     assert.equal(registry.getAll().length, 0);
 });
