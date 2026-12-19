@@ -33,6 +33,9 @@ export const DEFAULT_SETTINGS = {
     aiGenIsolate: true,       // 预设模式下隔离角色卡/人设/世界书/聊天记录（借预设能力但不扮演）
     aiGenReturnReasoning: false, // 结果是否带回模型思考 reasoning
     aiGenMaxTokens: 0,        // 0=不覆盖（沿用预设/模型上限）；否则 1-32768
+    // v0.38.1 对话工作台主回复生成开关（对话 tab「模型与生成设置」弹窗）
+    chatUsePreset: true,       // 对话 agent 回复是否走酒馆助手 generate 当前预设（完整提示词/采样/破限）；false=ST generateRaw 纯净
+    chatStream: false,         // 对话回复流式总开关：true=请求 should_stream + 逐字动画；false=非流式一次性返回
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

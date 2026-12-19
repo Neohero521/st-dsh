@@ -176,7 +176,7 @@ test('ui.js 面板含对话/AI补全/日志三 tab 并挂载 chat 视图，保�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.38.0'",
+        "VERSION = '0.38.1'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少三 tab/导出标记：${missing.join(', ')}`);
@@ -388,6 +388,37 @@ test('v0.10.0 st 流式适配器：completeStream 平滑分片且保留 complete
     assert.ok(planner.includes('completeStream'), 'st 适配器应实现 completeStream');
     assert.ok(planner.includes('streamChunkSize'), '应支持分片大小配置');
     assert.ok(planner.includes('yield { delta: piece, text: accumulated }'), '应 yield {delta,text} 帧');
+});
+
+test('v0.38.1 对话主链路：当前预设 + 流式/非流式开关接线契约', () => {
+    const planner = fs.readFileSync(path.join(repoRoot, 'src', 'planner.js'), 'utf8');
+    for (const token of [
+        'buildChatPresetConfig', 'describeUpstreamGenError', 'ST_PRESET_GEN_FAILED',
+        'yield { delta: content, text: content }', 'usePreset', 'stream === true',
+    ]) {
+        assert.ok(planner.includes(token), `planner.js 缺少 v0.38.1 标记：${token}`);
+    }
+
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    for (const token of [
+        'stdsh-model-usepreset', 'stdsh-model-stream', 'chatUsePreset', 'chatStream',
+        'registerStAdapter', 'modelUsePresetEl', 'modelStreamEl',
+    ]) {
+        assert.ok(chat.includes(token), `chat.js 缺少对话预设/流式接线：${token}`);
+    }
+
+    const settings = fs.readFileSync(path.join(repoRoot, 'src', 'settings.js'), 'utf8');
+    assert.ok(/chatUsePreset:\s*true/.test(settings), 'chatUsePreset 默认开（对话走当前预设）');
+    assert.ok(/chatStream:\s*false/.test(settings), 'chatStream 默认关（非流式一次性返回）');
+
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    assert.ok(css.includes('.stdsh-model-check'), '模型弹窗开关应有样式');
+
+    const read = fs.readFileSync(path.join(repoRoot, 'src', 'dsh', 'st-ai-generate-read.js'), 'utf8');
+    assert.ok(read.includes('export function buildChatPresetConfig'), '应导出对话预设 config 构造');
+    assert.ok(read.includes('export function describeUpstreamGenError'), '应导出上游错误引导');
+    assert.ok(read.includes('should_stream: stream === true'), '预设 config 应透传 should_stream');
+    assert.ok(read.includes("preset_name: presetName || 'in_use'"), '预设名默认 in_use');
 });
 
 test('v0.11.0 发送队列/反馈/草稿：模块、chat.js 接线与移动竖屏样式契约', () => {

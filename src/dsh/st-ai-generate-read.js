@@ -295,3 +295,106 @@ export function normalizeAiGenerateResult(raw, meta = {}) {
         warnings: warnings.length ? warnings : undefined,
     };
 }
+
+/**
+ * v0.38.1 对话工作台（agent 多轮）预设通道 config 构造。
+ * 与静默补全 buildTavernHelperPresetConfig 的区别：
+ *  - 对话 agent 有多轮 messages + 工具协议，不能用单轮 user_input/system_prompt；
+ *  - 预设模式要「当前预设全部能力」，故不覆盖角色/人设/世界书（保留预设与 ST 当前值），
+ *    只把 agent 自己的多轮历史放进 overrides.chat_history（酒馆助手 kI 取 chat_history.prompts），
+ *    工具协议 systemPrompt 作为 depth=0 in_chat inject 注入，保证 DSML 工具调用协议不被预设模板吞掉。
+ *
+ * @param {object} p
+ * @param {Array}  p.messages     AgentLoop 消息（role/content/name）
+ * @param {string} p.systemPrompt 工具协议 + 上下文系统提示
+ * @param {string} [p.userInput]  本轮用户输入；缺省取最后一条 user 消息
+ * @param {number} [p.maxTokens]
+ * @param {boolean} [p.stream]
+ * @param {string} [p.presetName] 默认 'in_use'
+ */
+export function buildChatPresetConfig({
+    messages = [],
+    systemPrompt = '',
+    userInput = '',
+    maxTokens = null,
+    stream = false,
+    presetName = 'in_use',
+} = {}) {
+    const list = Array.isArray(messages) ? messages : [];
+
+    // 找最后一条 user 消息作为本轮 user_input（agent-loop 已把本轮输入并入 messages）。
+    let lastUserIdx = -1;
+    for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i] && list[i].role === 'user') {
+            lastUserIdx = i;
+            break;
+        }
+    }
+    const finalUserInput = String(userInput ?? '').trim()
+        || (lastUserIdx >= 0 ? String(list[lastUserIdx].content ?? '') : '');
+
+    // 历史映射为酒馆助手 chat_history.prompts：tool→user 观察、system 丢弃；排除本轮 user（避免与 user_input 重复）。
+    const historyPrompts = [];
+    list.forEach((m, idx) => {
+        if (!m || m.role === 'system') return;
+        if (idx === lastUserIdx) return;
+        if (m.role === 'tool') {
+            historyPrompts.push({ role: 'user', content: `[工具结果 ${m.name || ''}]\n${String(m.content ?? '')}` });
+        } else if (m.role === 'assistant') {
+            historyPrompts.push({ role: 'assistant', content: String(m.content ?? '') });
+        } else {
+            historyPrompts.push({ role: 'user', content: String(m.content ?? '') });
+        }
+    });
+
+    const cfg = {
+        user_input: finalUserInput,
+        preset_name: presetName || 'in_use',
+        should_stream: stream === true,
+        should_silence: true,
+        should_return_reasoning: false,
+        overrides: {
+            chat_history: { prompts: historyPrompts, with_depth_entries: false, author_note: '' },
+        },
+    };
+
+    if (systemPrompt && String(systemPrompt).trim()) {
+        cfg.injects = [{
+            role: 'system',
+            content: String(systemPrompt),
+            position: 'in_chat',
+            depth: 0,
+            should_scan: false,
+        }];
+    }
+
+    const mt = Number(maxTokens);
+    if (Number.isInteger(mt) && mt > 0) {
+        // 仅在当前 ST 源上覆盖 max_tokens（不传 apiurl/key/model，沿用当前源）。
+        cfg.custom_api = { max_tokens: mt };
+    }
+    return cfg;
+}
+
+/**
+ * v0.38.1 把酒馆助手/ST 上游错误归一为可操作的中文提示（模型退役 / 代理 Gone / 鉴权 / 网络）。
+ * 不吞错：返回增强后的 message，原始错误仍由调用方保留在 cause。
+ */
+export function describeUpstreamGenError(err) {
+    const raw = String(err?.message || err || '未知错误');
+    const low = raw.toLowerCase();
+    const hints = [];
+    if (low.includes('model_retired') || low.includes('no longer available') || low.includes('retired')) {
+        hints.push('当前模型已被上游退役（model_retired），请在酒馆「API 连接」更换可用模型（例如代理提示的新模型名）。');
+    }
+    if (low.includes('gone') || low.includes('410')) {
+        hints.push('上游代理返回 Gone/410：模型名或代理地址可能失效，请检查「API 连接」的自定义地址、模型与密钥。');
+    }
+    if (low.includes('401') || low.includes('unauthorized') || low.includes('invalid api key') || low.includes('forbidden')) {
+        hints.push('鉴权失败（401/403）：请检查 API 密钥与代理权限。');
+    }
+    if (low.includes('timeout') || low.includes('timed out') || low.includes('network') || low.includes('failed to fetch') || low.includes('econnrefused')) {
+        hints.push('网络/超时：请检查网络与代理连通性后重试。');
+    }
+    return hints.length ? `${raw}\n【排查建议】${hints.join(' ')}` : raw;
+}
