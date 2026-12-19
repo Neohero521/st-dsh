@@ -508,3 +508,66 @@ export function applyUiAction(doc, plan) {
         matched: total, acted, failed, truncated, results,
     };
 }
+
+// ============ v0.37.0 自定义 CSS 实时注入（复刻 ST power-user.js applyCustomCSS） ============
+
+export const CUSTOM_CSS_STYLE_ID = 'custom-style';
+export const CUSTOM_CSS_MAX = 100000;
+
+/**
+ * 把 CSS 文本写入页面 <style id="custom-style">：非空即注入样式表，空串即清空。
+ * 对应 ST 原生 applyCustomCSS（power-user.js L1147）：ST 用 style.innerHTML 赋值，
+ * 这里用 style.textContent（<style> 元素内容即 CSS 文本，且不经过 HTML 解析，避免 </style> 截断）。
+ * 纯 DOM 操作，doc 可注入便于 Node 单测；仅写 ST 原生的 #custom-style 节点，不触碰其他 DOM。
+ * @param {Document} doc
+ * @param {string} css
+ * @returns {{ok:true,styleId:string,mode:'inject'|'clear',length:number,warnings:string[]} |
+ *           {ok:false,error:string,message:string}}
+ */
+export function applyCustomCssToDocument(doc, css) {
+    if (!doc || typeof doc.getElementById !== 'function' || typeof doc.createElement !== 'function') {
+        return {
+            ok: false,
+            error: 'UI_DOCUMENT_UNAVAILABLE',
+            message: '当前环境无可用 document，无法实时注入 CSS（设置已落盘，刷新页面后由 ST 自动应用）。',
+        };
+    }
+    if (typeof css !== 'string') {
+        return { ok: false, error: 'UI_INVALID_VALUE', message: 'custom_css 必须是字符串。' };
+    }
+    if (css.length > CUSTOM_CSS_MAX) {
+        return {
+            ok: false,
+            error: 'UI_VALUE_TOO_LONG',
+            message: `CSS 长度不能超过 ${CUSTOM_CSS_MAX} 字符（当前 ${css.length}）。`,
+        };
+    }
+
+    const warnings = [];
+    if (css.includes('@import')) {
+        warnings.push('CSS 含 @import 外部样式；ST 原生主题导入会对此弹确认，插件不拦截，但外部资源可能加载失败或产生网络请求。');
+    }
+
+    let style = doc.getElementById(CUSTOM_CSS_STYLE_ID);
+    if (!style) {
+        style = doc.createElement('style');
+        style.setAttribute('type', 'text/css');
+        style.setAttribute('id', CUSTOM_CSS_STYLE_ID);
+        const head = doc.head
+            || (typeof doc.getElementsByTagName === 'function' ? doc.getElementsByTagName('head')[0] : null)
+            || doc.documentElement;
+        if (!head || typeof head.appendChild !== 'function') {
+            return { ok: false, error: 'UI_DOCUMENT_UNAVAILABLE', message: '无法找到 head 容器挂载样式表。' };
+        }
+        head.appendChild(style);
+    }
+    style.textContent = css;
+
+    return {
+        ok: true,
+        styleId: CUSTOM_CSS_STYLE_ID,
+        mode: css.trim() ? 'inject' : 'clear',
+        length: css.length,
+        warnings,
+    };
+}

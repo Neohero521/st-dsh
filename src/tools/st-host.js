@@ -76,6 +76,7 @@ import {
 import {
     normalizeUiQueryArgs, projectUiQuery,
     buildUiActionPlan, applyUiAction,
+    applyCustomCssToDocument,
 } from '../dsh/st-ui-dom-read.js';
 import { normalizeApiRequestArgs, projectApiResponse } from '../dsh/st-api-read.js';
 import {
@@ -878,6 +879,29 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
         },
     })));
 
+    // v0.37 自定义 CSS 实时生效：优先宿主 applyCustomCSS，否则复刻 ST #custom-style 注入
+    const applyCustomCssLive = (host, css) => {
+        try {
+            if (host && typeof host.applyCustomCSS === 'function') {
+                host.applyCustomCSS();
+                return { applied: true, via: 'host-applyCustomCSS' };
+            }
+            let doc = null;
+            if (host && host.document && typeof host.document.getElementById === 'function') doc = host.document;
+            else if (typeof document !== 'undefined' && document && typeof document.getElementById === 'function') doc = document;
+            if (!doc) return { applied: false, reason: 'NO_DOCUMENT' };
+            const r = applyCustomCssToDocument(doc, css);
+            if (!r.ok) return { applied: false, reason: r.error, message: r.message };
+            try {
+                const ta = doc.getElementById('customCSS');
+                if (ta && 'value' in ta && ta.value !== css) ta.value = css;
+            } catch { /* 文本框显示同步失败不影响样式注入 */ }
+            return { applied: true, via: 'dom-custom-style', mode: r.mode, warnings: r.warnings };
+        } catch (err) {
+            return { applied: false, reason: 'CSS_APPLY_ERROR', message: String(err?.message || err) };
+        }
+    };
+
     // 16c) 设置写回（高危审批；v0.19.0）
     unregisters.push(ctx.tools.register(defineTool({
         name: 'st_settings_write',
@@ -941,6 +965,11 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                     saveError = String(err?.message || err);
                 }
 
+                let cssApplied = undefined;
+                if (norm.namespace === 'power' && applied.changed.some((c) => c.path === 'custom_css')) {
+                    cssApplied = applyCustomCssLive(host, target.custom_css ?? '');
+                }
+
                 return {
                     ok: true,
                     namespace: norm.namespace,
@@ -949,8 +978,9 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                     changed: applied.changed,
                     saved,
                     saveError: saveError || undefined,
+                    cssApplied,
                     message: `已写入 ${applied.changed.length} 项设置${saved ? '并触发防抖保存' : '（未触发持久化保存）'}。`,
-                    note: '连接源/密钥/部分需重连的设置可能要在酒馆界面重连或刷新后完全生效。',
+                    note: '连接源/密钥/部分需重连的设置可能要在酒馆界面重连或刷新后完全生效；custom_css 写入后已尝试实时注入 #custom-style。',
                 };
             } catch (err) {
                 return { ok: false, error: 'ST_SETTINGS_WRITE_ERROR', message: String(err?.message || err) };
@@ -1333,7 +1363,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
     // 28) 结构化写角色卡字段（高危，审批；官方 POST /api/characters/merge-attributes，V1/V2 双写）
     unregisters.push(ctx.tools.register(defineTool({
         name: 'st_character_write',
-        description: '结构化更新 SillyTavern 角色卡（官方 /api/characters/merge-attributes 深合并并过 TavernCardValidator）。可改：name 显示名、description 角色描述、personality 性格、scenario 场景、firstMessage 主开场白、alternateGreetings 备用开场白（字符串数组，整体替换；多条必须用数组，字符串视为单条且不按换行拆分）、messageExamples 示例对话、systemPrompt、postHistoryInstructions、creatorNotes、creator、characterVersion、tags（数组或逗号串）、favorite、talkativeness、world 绑定世界书、depthPrompt 深度注入 {prompt,depth,role}。char 传角色名或 avatar 文件名，缺省当前角色。只更新提供的字段；数组（tags/alternateGreetings）为整体替换。落盘后刷新角色列表，当前聊天需新开聊天才会完全应用新卡设定。高危，需要用户审批。',
+        description: '结构化更新 SillyTavern 角色卡（官方 /api/characters/merge-attributes 深合并并过 TavernCardValidator）。可改：name 显示名、description 角色描述、personality 性格、scenario 场景、firstMessage 主开场白、alternateGreetings 备用开场白（字符串数组，整体替换；多条必须用数组，字符串视为单条且不按换行拆分）、messageExamples 示例对话、systemPrompt、postHistoryInstructions、creatorNotes、creator、characterVersion、tags（数组或逗号串）、favorite、talkativeness、world 绑定世界书、depthPrompt 深度注入 {prompt,depth,role}。char 传角色名或 avatar 文件名，缺省当前角色。只更新提供的字段；数组（tags/alternateGreetings）为整体替换。开场白 firstMessage/alternateGreetings 按 ST 原生格式处理：真实换行 + 星号 Markdown 动作描写，默认修复双重转义残留（字面反斜杠+n），可用 normalize_newlines/normalize_slash_n 控制。落盘后刷新角色列表，当前聊天需新开聊天才会完全应用新卡设定。高危，需要用户审批。',
         risk: 'high',
         timeoutMs: 60000,
         parameters: {
@@ -1344,7 +1374,9 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 description: { type: 'string', description: '角色描述（人设/背景/外貌，V1 与 data 双写）' },
                 personality: { type: 'string', description: '性格' },
                 scenario: { type: 'string', description: '场景' },
-                firstMessage: { type: 'string', description: '主开场白（first_mes）' },
+                firstMessage: { type: 'string', description: '主开场白（first_mes）。ST 原生格式：真实换行（JSON 参数中写作换行转义序列，解析后为换行符），动作/心理描写用 *…* 包裹的 Markdown 斜体；不要写字面斜杠 n 作为换行。写入时默认把误写的字面反斜杠加 n（双重转义残留）归一为真实换行。' },
+                normalize_newlines: { type: 'boolean', description: '是否把开场白中误写的字面反斜杠+n（JSON 双重转义残留）归一为真实换行，默认 true；传 false 保持原样。' },
+                normalize_slash_n: { type: 'boolean', description: '是否把字面斜杠 n（被当作换行占位）转换为真实换行，默认 false（避免误伤 URL/路径片段）；确认斜杠 n 均为换行时传 true。' },
                 alternateGreetings: {
                     type: 'array',
                     items: { type: 'string' },
@@ -1398,6 +1430,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                     ok: true, action: 'character_write', avatar: target.avatar,
                     name: target.character?.name ?? args.name ?? null,
                     changed: built.changed,
+                    greetingNotes: built.greetingNotes,
                     message: `角色「${target.character?.name ?? target.avatar}」已更新：${built.changed.join('、')}。新聊天生效。`,
                 };
             } catch (err) {
@@ -1651,7 +1684,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
     // 31) 新建角色卡（高危，审批；官方 POST /api/characters/create，头像缺省走服务端默认）
     unregisters.push(ctx.tools.register(defineTool({
         name: 'st_character_create',
-        description: '在 SillyTavern 新建一张角色卡（官方 /api/characters/create，可一次性写入 name/description/personality/scenario/firstMessage/messageExamples/systemPrompt/postHistoryInstructions/creatorNotes/creator/characterVersion/tags/favorite/talkativeness/world；不传头像时使用系统默认头像）。同名角色已存在时拒绝创建（绝不覆盖，改已有卡请用 st_character_write）。创建后刷新角色列表但不自动切换（切换会清空当前聊天，需要时再调 st_character_select）。高危，需要用户审批。',
+        description: '在 SillyTavern 新建一张角色卡（官方 /api/characters/create，可一次性写入 name/description/personality/scenario/firstMessage/messageExamples/systemPrompt/postHistoryInstructions/creatorNotes/creator/characterVersion/tags/favorite/talkativeness/world；不传头像时使用系统默认头像）。同名角色已存在时拒绝创建（绝不覆盖，改已有卡请用 st_character_write）。开场白按 ST 原生格式（真实换行 + 星号 Markdown 动作）规范化，默认修复双重转义残留，可用 normalize_newlines/normalize_slash_n 控制。创建后刷新角色列表但不自动切换（切换会清空当前聊天，需要时再调 st_character_select）。高危，需要用户审批。',
         risk: 'high',
         timeoutMs: 60000,
         parameters: {
@@ -1661,7 +1694,9 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                 description: { type: 'string', description: '角色描述' },
                 personality: { type: 'string', description: '性格' },
                 scenario: { type: 'string', description: '场景' },
-                firstMessage: { type: 'string', description: '开场白' },
+                firstMessage: { type: 'string', description: '开场白（first_mes）。ST 原生格式：真实换行（JSON 参数中写作换行转义序列），动作描写用 *…* Markdown 斜体；不要写字面斜杠 n。默认修复双重转义残留，可用 normalize_newlines/normalize_slash_n 控制。' },
+                normalize_newlines: { type: 'boolean', description: '是否把字面反斜杠+n（双重转义残留）归一为真实换行，默认 true；传 false 保持原样。' },
+                normalize_slash_n: { type: 'boolean', description: '是否把字面斜杠 n 转换为真实换行，默认 false（避免误伤 URL/路径）；确认均为换行时传 true。' },
                 messageExamples: { type: 'string', description: '示例对话' },
                 creatorNotes: { type: 'string', description: '创作者备注' },
                 systemPrompt: { type: 'string', description: '系统提示词' },
@@ -1759,6 +1794,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
                     ok: true, created: true, name: norm.chName, avatar: avatar || null,
                     fields: Object.keys(norm.fields),
                     supplementalMerged: supplemental,
+                    greetingNotes: norm.greetingNotes,
                     warning: supplementalError ? `角色已创建，但备用开场白/深度提示补写失败：${supplementalError}` : undefined,
                     message: `角色「${norm.chName}」已创建${avatar ? `（${avatar}）` : ''}；未自动切换，需要切换请调用 st_character_select。`,
                 };
@@ -3031,11 +3067,16 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             try {
                 applyPowerUserChanges(root, plan);
                 persistPowerUserSettings(host);
+                let cssApplied = undefined;
+                if (plan.changes.some((c) => c.key === 'custom_css' && c.changed)) {
+                    cssApplied = applyCustomCssLive(host, root.custom_css ?? '');
+                }
                 return {
                     ok: true, saved: true, persisted: 'saveSettingsDebounced',
                     changedCount: plan.changedCount, noopCount: plan.noopCount,
                     changes: auditPowerChanges(plan.changes.filter((c) => c.changed)),
-                    reloadHint: '外观/主题/部分开关可能需要刷新页面或在「用户设置」面板切换后完全生效；连接源/密钥类设置不在本工具范围。',
+                    cssApplied,
+                    reloadHint: '外观/主题/部分开关可能需要刷新页面或在「用户设置」面板切换后完全生效；custom_css 写入后已尝试实时注入 #custom-style；连接源/密钥类设置不在本工具范围。',
                 };
             } catch (err) {
                 return { ok: false, error: 'ST_POWERUSER_WRITE_ERROR', message: String(err?.message || err) };
@@ -3071,10 +3112,15 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             try {
                 applyPowerUserChanges(root, plan);
                 persistPowerUserSettings(host);
+                let cssApplied = undefined;
+                if (plan.changes.some((c) => c.key === 'custom_css' && c.changed)) {
+                    cssApplied = applyCustomCssLive(host, root.custom_css ?? '');
+                }
                 return {
                     ok: true, saved: true, persisted: 'saveSettingsDebounced',
                     changedCount: plan.changedCount, noopCount: plan.noopCount,
                     changes: auditPowerChanges(plan.changes.filter((c) => c.changed)),
+                    cssApplied,
                 };
             } catch (err) {
                 return { ok: false, error: 'ST_POWERUSER_RESET_ERROR', message: String(err?.message || err) };

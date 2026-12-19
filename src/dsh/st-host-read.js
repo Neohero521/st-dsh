@@ -278,6 +278,14 @@ export function normalizeCharacterWriteArgs(args = {}) {
         } else {
             value = truncateChars(String(value).trim(), CHARACTER_TEXT_MAX);
             if (!value) continue;
+            if (inputKey === 'firstMessage') {
+                const g = normalizeGreetingText(value, {
+                    normalizeNewlines: args.normalize_newlines,
+                    normalizeSlashN: args.normalize_slash_n,
+                });
+                if (!g.ok) return g;
+                value = g.value;
+            }
         }
         fields[cmdKey] = value;
     }
@@ -336,6 +344,7 @@ export function normalizeCharacterCreateArgs(args = {}) {
         return { ok: false, error: 'INVALID_ARGS', message: '角色名最长 100 个字符。' };
     }
     const fields = {};
+    const greetingNotes = [];
     for (const [inputKey, formKey] of Object.entries(CHARACTER_CREATE_FORM_FIELDS)) {
         if (args[inputKey] === undefined || args[inputKey] === null || args[inputKey] === '') continue;
         let value = args[inputKey];
@@ -353,6 +362,15 @@ export function normalizeCharacterCreateArgs(args = {}) {
         } else {
             value = truncateChars(String(value).trim(), CHARACTER_TEXT_MAX);
             if (!value) continue;
+            if (inputKey === 'firstMessage') {
+                const g = normalizeGreetingText(value, {
+                    normalizeNewlines: args.normalize_newlines,
+                    normalizeSlashN: args.normalize_slash_n,
+                });
+                if (!g.ok) return g;
+                value = g.value;
+                if (g.notes.length) greetingNotes.push(...g.notes);
+            }
         }
         fields[formKey] = value;
     }
@@ -365,7 +383,7 @@ export function normalizeCharacterCreateArgs(args = {}) {
         }
         fields.fav = fav;
     }
-    return { ok: true, chName, fields };
+    return { ok: true, chName, fields, greetingNotes: greetingNotes.length ? greetingNotes : undefined };
 }
 
 /** 备用开场白/深度提示等复杂字段长度上限。 */
@@ -373,20 +391,68 @@ const CHARACTER_GREETING_MAX = 20000;
 const CHARACTER_DEPTH_PROMPT_MAX = 20000;
 
 /**
+ * v0.37 开场白换行格式对齐 ST 原生。
+ * ST 原生 first_mes 是普通字符串：textarea 回车产生真实换行 U+000A（JSON 存储/传输时转义显示为 `\n`），
+ * `*动作*` 是 Markdown 斜体（由 message-formatter/showdown 渲染为 <em>）；ST 原生**不使用字面 `/n`（斜杠 n）**。
+ * 本函数保守修复 Agent 常见误写：
+ *  - 字面反斜杠+n（`\n` 两字符，多为 JSON 双重转义残留，即工具参数里写 `\\n`）→ 真实换行；
+ *  - 可选 normalizeSlashN：字面 `/n`（斜杠 n，被当作换行占位）→ 真实换行（默认关，避免误伤 URL/路径如 `C:/n`）。
+ * 不改动 `*` 标记与其他文本；已经是真实换行的内容原样保留。
+ * @param {string} text
+ * @param {{normalizeNewlines?:boolean, normalizeSlashN?:boolean}} [opts]
+ * @returns {{ok:true,value:string,converted:number,slashConverted:number,notes:string[]} | {ok:false,error:string,message:string}}
+ */
+export function normalizeGreetingText(text, opts = {}) {
+    if (typeof text !== 'string') {
+        return { ok: false, error: 'INVALID_ARGS', message: '开场白必须是字符串。' };
+    }
+    const normalizeNewlines = opts.normalizeNewlines !== false;
+    const normalizeSlashN = opts.normalizeSlashN === true;
+    let value = text;
+    let converted = 0;
+    let slashConverted = 0;
+    const notes = [];
+
+    if (normalizeNewlines) {
+        // 匹配字面反斜杠+r/n（\r\n）或反斜杠+n（\n），替换为真实换行符。
+        value = value.replace(/\\r\\n|\\n/g, () => { converted += 1; return '\n'; });
+    }
+    if (normalizeSlashN) {
+        // 仅在 /n 两侧不是字母数字时转换，降低误伤路径/URL 的概率。
+        value = value.replace(/(?<![A-Za-z0-9])\/n(?![A-Za-z0-9])/g, () => { slashConverted += 1; return '\n'; });
+    }
+    if (!normalizeSlashN && /(?<![A-Za-z0-9])\/n(?![A-Za-z0-9])/.test(value)) {
+        notes.push('检测到字面 “/n”（斜杠 n）；ST 原生换行是真实回车（JSON 中写作 \\n）。若 “/n” 确为换行占位，可传 normalize_slash_n=true 自动转换；若为 URL/路径片段请忽略。');
+    }
+    const starCount = (value.match(/\*/g) || []).length;
+    if (starCount % 2 === 1) {
+        notes.push('开场白中 “*” 数量为奇数，Markdown 斜体可能未闭合（动作描写请成对使用 *…*）。');
+    }
+    return { ok: true, value, converted, slashConverted, notes };
+}
+
+/**
  * 规范化备用开场白（ST V2 `data.alternate_greetings`，字符串数组）。
  * 开场白本身可多行，故字符串入参视为「单条」而不按逗号/换行拆分；多条必须传数组。
  * @returns {{ok:true, value:string[]|null}} null 表示未提供（不更新）；空数组表示显式清空。
  */
-export function normalizeAlternateGreetings(value) {
-    if (value === undefined || value === null) return { ok: true, value: null };
+export function normalizeAlternateGreetings(value, opts = {}) {
+    if (value === undefined || value === null) return { ok: true, value: null, converted: 0, notes: [] };
     const list = Array.isArray(value) ? value : [value];
     const out = [];
+    const notes = [];
+    let converted = 0;
     for (const item of list) {
         if (item == null) continue;
-        const text = truncateChars(String(item).trim(), CHARACTER_GREETING_MAX);
-        if (text) out.push(text);
+        const raw = truncateChars(String(item).trim(), CHARACTER_GREETING_MAX);
+        if (!raw) continue;
+        const g = normalizeGreetingText(raw, opts);
+        if (!g.ok) return g;
+        converted += g.converted + g.slashConverted;
+        notes.push(...g.notes);
+        out.push(g.value);
     }
-    return { ok: true, value: out };
+    return { ok: true, value: out, converted, notes };
 }
 
 /** 深度注入提示的角色取值（depth_prompt.role 在卡内以字符串存储，区别于 WI 的数字 role）。 */
@@ -468,6 +534,7 @@ export function buildCharacterMergeBody(args = {}, avatar = null) {
     const data = {};
     const extensions = {};
     const changed = [];
+    const greetingNotes = [];
 
     // 显示名（不重命名头像文件；avatar 定位不变）。
     if (args.name !== undefined && args.name !== null && String(args.name).trim()) {
@@ -479,8 +546,17 @@ export function buildCharacterMergeBody(args = {}, avatar = null) {
 
     for (const [inputKey, v1Key, dataKey] of CHARACTER_TEXT_BODY_MAP) {
         if (args[inputKey] === undefined || args[inputKey] === null) continue;
-        const text = truncateChars(String(args[inputKey]).trim(), CHARACTER_TEXT_MAX);
+        let text = truncateChars(String(args[inputKey]).trim(), CHARACTER_TEXT_MAX);
         if (!text) continue; // 空串跳过，避免误清空（清空请在 ST 编辑器操作或用 unset 哨兵）。
+        if (inputKey === 'firstMessage') {
+            const g = normalizeGreetingText(text, {
+                normalizeNewlines: args.normalize_newlines,
+                normalizeSlashN: args.normalize_slash_n,
+            });
+            if (!g.ok) return g;
+            text = g.value;
+            if (g.notes.length) greetingNotes.push(...g.notes);
+        }
         data[dataKey] = text;
         if (v1Key) v1[v1Key] = text;
         changed.push(inputKey);
@@ -520,10 +596,15 @@ export function buildCharacterMergeBody(args = {}, avatar = null) {
         changed.push('world');
     }
 
-    const alt = normalizeAlternateGreetings(args.alternateGreetings);
-    if (alt.ok && alt.value !== null) {
+    const alt = normalizeAlternateGreetings(args.alternateGreetings, {
+        normalizeNewlines: args.normalize_newlines,
+        normalizeSlashN: args.normalize_slash_n,
+    });
+    if (!alt.ok) return alt;
+    if (alt.value !== null) {
         data.alternate_greetings = alt.value;
         changed.push('alternateGreetings');
+        if (alt.notes && alt.notes.length) greetingNotes.push(...alt.notes);
     }
 
     const depth = normalizeDepthPrompt(args.depthPrompt);
@@ -541,7 +622,7 @@ export function buildCharacterMergeBody(args = {}, avatar = null) {
 
     const body = { ...v1, data };
     if (avatar) body.avatar = avatar;
-    return { ok: true, body, changed };
+    return { ok: true, body, changed, greetingNotes: greetingNotes.length ? greetingNotes : undefined };
 }
 
 /**
@@ -551,7 +632,11 @@ export function buildCharacterMergeBody(args = {}, avatar = null) {
 export function buildCharacterComplexData(args = {}) {
     const data = {};
     const extensions = {};
-    const alt = normalizeAlternateGreetings(args.alternateGreetings);
+    const alt = normalizeAlternateGreetings(args.alternateGreetings, {
+        normalizeNewlines: args.normalize_newlines,
+        normalizeSlashN: args.normalize_slash_n,
+    });
+    if (!alt.ok) return alt;
     if (alt.value && alt.value.length) data.alternate_greetings = alt.value;
     const depth = normalizeDepthPrompt(args.depthPrompt);
     if (!depth.ok) return depth;
