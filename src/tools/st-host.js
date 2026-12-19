@@ -2974,7 +2974,9 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             } catch { /* fall through */ }
         }
         const mod = await loadQrSetModule();
-        if (mod?.QuickReplySet && Array.isArray(mod.QuickReplySet.list)) {
+        // 仅当客户端内存列表非空时才采用；QR 扩展未初始化/无组时 list 为空数组，
+        // 必须继续回退到 /api/settings/get 实时目录，避免空数组短路掩盖磁盘数据。
+        if (mod?.QuickReplySet && Array.isArray(mod.QuickReplySet.list) && mod.QuickReplySet.list.length > 0) {
             return { sets: mod.QuickReplySet.list, source: 'client' };
         }
         const http = hostFetch(host);
@@ -3018,6 +3020,22 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
     };
 
     const readBackQrSet = async (host, name) => {
+        // 写后以服务端实时目录为权威读回源（客户端内存 list 不会因外部 fetch 写文件而刷新）。
+        const http = hostFetch(host);
+        if (typeof http === 'function') {
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                if (typeof host.getRequestHeaders === 'function') Object.assign(headers, host.getRequestHeaders() || {});
+                const resp = await http('/api/settings/get', { method: 'POST', headers, cache: 'no-cache', body: '{}' });
+                if (resp.ok) {
+                    const data = await resp.json().catch(() => null);
+                    if (data && Array.isArray(data.quickReplyPresets)) {
+                        const loc = locateQrSet(data.quickReplyPresets, name);
+                        if (loc.status === 'found') return loc.set;
+                    }
+                }
+            } catch { /* fall through to injected/client source */ }
+        }
         const src = await resolveQrSets(host);
         if (!src.sets) return null;
         const loc = locateQrSet(src.sets, name);
