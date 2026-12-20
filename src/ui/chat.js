@@ -11,6 +11,7 @@ import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summar
 import { renderMarkdown } from './markdown.js';
 import { extractIntentCard, intentCardSummary } from '../dsh/intent-card.js';
 import { PERMISSION_MODE_META, normalizePermissionMode } from '../dsh/permission-policy.js';
+import { extractUsageFromResponse } from '../dsh/token-meter.js';
 import { createCommandRegistry, matchCommands, matchCommandParams, commandArgHint, parseCommand } from './commands.js';
 import { exportSessionText, safeSessionFileName } from '../dsh/session-export.js';
 import { compactSession } from '../dsh/compact.js';
@@ -101,6 +102,18 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let modelPermAuditToggleEl = null;
     let modelPermAuditEl = null;
     let modelPermAuditCountEl = null;
+    let tokenMeterEl = null;
+    let tokenMeterFillEl = null;
+    let tokenMeterTextEl = null;
+    let tokenMeterDetailEl = null;
+    let tokenMeterUsedEl = null;
+    let tokenMeterWindowEl = null;
+    let tokenMeterRemainingEl = null;
+    let tokenMeterSourceEl = null;
+    let tokenMeterAdviceEl = null;
+    let tokenMeterWindowInputEl = null;
+    let tokenMeterToggleEl = null;
+    let tokenMeterRefreshTimer = null;
     let modelComposerBtn = null;
 
     // v0.10.0 @ 引用弹层
@@ -1026,6 +1039,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         refreshSessionList(sessionId);
         setBusy(false);
         closeSessionDrawer();
+        refreshTokenMeter();
     }
 
     function newSession() {
@@ -1047,6 +1061,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         restoreDraftForSession(session.id);
         renderQueueDock();
         refreshSessionList(currentSessionId);
+        refreshTokenMeter();
         inputEl?.focus();
     }
 
@@ -1372,6 +1387,113 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             '<span class="stdsh-model-pill">st</span>' +
             '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
         modelComposerBtn.title = '酒馆真实模型 st（点击查看模型与生成设置）';
+    }
+
+    /* ------------------------------ v0.44.0 上下文用量计量 ------------------------------ */
+    function formatTokenCount(n) {
+        const v = Math.max(0, Math.round(Number(n) || 0));
+        if (v >= 1000000) return `${(v / 1000000).toFixed(1)}M`;
+        if (v >= 1000) return `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k`;
+        return String(v);
+    }
+
+    /** best-effort 从 ST 宿主读取当前模型上下文窗口（ST 1.19 多路径，失败返回 null）。 */
+    function readStContextWindow() {
+        try {
+            const st = window.SillyTavern || {};
+            const ctx = (typeof st.getContext === 'function' ? st.getContext() : null) || window.getContext?.() || null;
+            const candidates = [
+                ctx?.getMaxContext?.(),
+                ctx?.oai_settings?.max_context,
+                ctx?.chatCompletionSettings?.max_context,
+            ];
+            for (const c of candidates) {
+                const n = Number(c);
+                if (Number.isFinite(n) && n >= 1024) return Math.round(n);
+            }
+            const oai = window.oai_settings;
+            if (oai && Number.isFinite(Number(oai.max_context)) && Number(oai.max_context) >= 1024) {
+                return Math.round(Number(oai.max_context));
+            }
+        } catch { /* 宿主不可用返回 null */ }
+        return null;
+    }
+
+    /** best-effort 从 ST 当前聊天最后一条助手消息读取 provider usage。 */
+    function readStLastUsage() {
+        try {
+            const st = window.SillyTavern || {};
+            const ctx = (typeof st.getContext === 'function' ? st.getContext() : null) || window.getContext?.() || null;
+            const chat = ctx?.chat || window.chat || [];
+            for (let i = chat.length - 1; i >= 0; i--) {
+                const m = chat[i];
+                if (!m || m.is_user) continue;
+                const u = m.usage || m.extra?.usage || m.extra?.tokenUsage;
+                const parsed = extractUsageFromResponse(u);
+                if (parsed) return parsed;
+            }
+        } catch { /* 忽略 */ }
+        return null;
+    }
+
+    function refreshTokenMeter() {
+        if (!tokenMeterEl) return;
+        const settings = getSettings();
+        if (settings.tokenMeterEnabled === false || !currentSessionId || !ctx.tokenMeter) {
+            tokenMeterEl.hidden = true;
+            return;
+        }
+        tokenMeterEl.hidden = false;
+        const session = ctx.sessions?.get?.(currentSessionId);
+        const messages = typeof session?.deriveMessages === 'function' ? session.deriveMessages() : [];
+
+        // 窗口优先级：用户手动设置 > ST 实时读取 > 服务默认保守值（标估算）。
+        const manualWindow = Number(settings.tokenContextWindow) > 0 ? Number(settings.tokenContextWindow) : null;
+        if (manualWindow) {
+            ctx.tokenMeter.recordContextWindow(currentSessionId, manualWindow, { source: 'manual' });
+        } else {
+            const stWindow = readStContextWindow();
+            if (stWindow) ctx.tokenMeter.recordContextWindow(currentSessionId, stWindow, { source: 'st' });
+        }
+
+        // turn 结束后 best-effort 锚定 ST 消息上的 provider usage；拿不到则服务回退估算。
+        const stUsage = readStLastUsage();
+        if (stUsage) {
+            ctx.tokenMeter.recordUsage(currentSessionId, stUsage, { session, model: readCurrentStModel?.() || null });
+        }
+
+        const pressure = ctx.tokenMeter.measure(currentSessionId, messages, { contextWindow: manualWindow || undefined });
+        const pct = Math.max(0, Math.min(100, pressure.ratio * 100));
+        if (tokenMeterFillEl) {
+            tokenMeterFillEl.style.width = `${pct.toFixed(1)}%`;
+            tokenMeterFillEl.classList.toggle('is-warn', pressure.level === 'warn');
+            tokenMeterFillEl.classList.toggle('is-critical', pressure.level === 'critical');
+        }
+        if (tokenMeterTextEl) tokenMeterTextEl.textContent = `${formatTokenCount(pressure.usedTokens)}/${formatTokenCount(pressure.contextWindow)}`;
+        if (tokenMeterUsedEl) tokenMeterUsedEl.textContent = `${formatTokenCount(pressure.usedTokens)} tokens`;
+        if (tokenMeterWindowEl) tokenMeterWindowEl.textContent = `${formatTokenCount(pressure.contextWindow)}${pressure.windowEstimated ? '（估算）' : ''}`;
+        if (tokenMeterRemainingEl) tokenMeterRemainingEl.textContent = `${formatTokenCount(pressure.remaining)} tokens`;
+        if (tokenMeterSourceEl) tokenMeterSourceEl.textContent = pressure.source === 'usage' ? 'Provider 实测' : '本地估算';
+        if (tokenMeterAdviceEl) {
+            if (pressure.level === 'critical') {
+                tokenMeterAdviceEl.textContent = '⚠ 上下文已接近窗口上限，建议立即 /compact 压缩历史，否则可能截断或报错。';
+                tokenMeterAdviceEl.className = 'stdsh-token-meter-advice is-critical';
+            } else if (pressure.level === 'warn') {
+                tokenMeterAdviceEl.textContent = '上下文占用较高，可在合适时机执行 /compact 压缩。';
+                tokenMeterAdviceEl.className = 'stdsh-token-meter-advice is-warn';
+            } else {
+                tokenMeterAdviceEl.textContent = '上下文余量充足。';
+                tokenMeterAdviceEl.className = 'stdsh-token-meter-advice';
+            }
+        }
+        if (tokenMeterWindowInputEl && document.activeElement !== tokenMeterWindowInputEl) {
+            tokenMeterWindowInputEl.value = manualWindow || '';
+        }
+    }
+
+    function scheduleTokenMeterRefresh() {
+        if (tokenMeterRefreshTimer) clearTimeout(tokenMeterRefreshTimer);
+        tokenMeterRefreshTimer = setTimeout(() => { tokenMeterRefreshTimer = null; refreshTokenMeter(); }, 300);
     }
 
     function openModelPicker() {
@@ -1704,6 +1826,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             if (appendUser && turnSessionId) {
                 try { void ctx.titles?.schedule?.(turnSessionId, { userText: text }); } catch { /* 标题调度失败不阻断 */ }
             }
+            try { refreshTokenMeter(); } catch { /* 用量条刷新失败不阻断 */ }
             // 当前 turn 结束：若队列有待发消息，自动续跑下一条（对齐 dsh inbox next-turn）
             if (sendQueue && sendQueue.size(currentSessionId) > 0) scheduleQueueDrain();
         }
@@ -2115,6 +2238,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 default:
                     break;
             }
+            scheduleTokenMeterRefresh();
         };
         const onApprovalRequest = (req) => renderApprovalCard(req);
         const onApprovalResolved = ({ requestId }) => {
@@ -2215,6 +2339,25 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                         <button type="button" class="stdsh-btn" id="stdsh-st-refresh">刷新状态</button>
                         <button type="button" class="stdsh-btn" id="stdsh-st-export">导出当前聊天</button>
                     </div>
+                </div>
+            </div>
+            <div class="stdsh-token-meter" id="stdsh-token-meter" hidden>
+                <button type="button" class="stdsh-token-meter-head" id="stdsh-token-meter-toggle" aria-expanded="false" title="查看上下文用量">
+                    <span class="stdsh-token-meter-label">上下文</span>
+                    <span class="stdsh-token-meter-track"><span class="stdsh-token-meter-fill" id="stdsh-token-meter-fill"></span></span>
+                    <span class="stdsh-token-meter-text" id="stdsh-token-meter-text">–</span>
+                </button>
+                <div class="stdsh-token-meter-detail" id="stdsh-token-meter-detail" hidden>
+                    <div class="stdsh-token-meter-grid">
+                        <div class="stdsh-token-meter-cell"><span>已用</span><b id="stdsh-token-meter-used">–</b></div>
+                        <div class="stdsh-token-meter-cell"><span>窗口</span><b id="stdsh-token-meter-window">–</b></div>
+                        <div class="stdsh-token-meter-cell"><span>剩余</span><b id="stdsh-token-meter-remaining">–</b></div>
+                        <div class="stdsh-token-meter-cell"><span>来源</span><b id="stdsh-token-meter-source">–</b></div>
+                    </div>
+                    <div class="stdsh-token-meter-advice" id="stdsh-token-meter-advice"></div>
+                    <label class="stdsh-token-meter-window-edit">模型上下文窗口（0=自动读取 / 未知按 32k 估算）
+                        <input type="number" id="stdsh-token-meter-window-input" min="0" step="1024" inputmode="numeric" placeholder="自动">
+                    </label>
                 </div>
             </div>
             <div class="stdsh-chat-scroll" id="stdsh-chat-scroll" aria-live="polite"></div>
@@ -2412,6 +2555,17 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         modelPermAuditToggleEl = root.querySelector('#stdsh-perm-audit-toggle');
         modelPermAuditEl = root.querySelector('#stdsh-perm-audit');
         modelPermAuditCountEl = root.querySelector('#stdsh-perm-audit-count');
+        tokenMeterEl = root.querySelector('#stdsh-token-meter');
+        tokenMeterFillEl = root.querySelector('#stdsh-token-meter-fill');
+        tokenMeterTextEl = root.querySelector('#stdsh-token-meter-text');
+        tokenMeterDetailEl = root.querySelector('#stdsh-token-meter-detail');
+        tokenMeterUsedEl = root.querySelector('#stdsh-token-meter-used');
+        tokenMeterWindowEl = root.querySelector('#stdsh-token-meter-window');
+        tokenMeterRemainingEl = root.querySelector('#stdsh-token-meter-remaining');
+        tokenMeterSourceEl = root.querySelector('#stdsh-token-meter-source');
+        tokenMeterAdviceEl = root.querySelector('#stdsh-token-meter-advice');
+        tokenMeterWindowInputEl = root.querySelector('#stdsh-token-meter-window-input');
+        tokenMeterToggleEl = root.querySelector('#stdsh-token-meter-toggle');
         modelComposerBtn = root.querySelector('#stdsh-chat-model');
         todoPanelEl = root.querySelector('#stdsh-todo-panel');
         todoListEl = root.querySelector('#stdsh-todo-list');
@@ -2670,6 +2824,21 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             modelPermAuditEl.hidden = !willOpen;
             if (willOpen) renderPermissionAudit();
         });
+        tokenMeterToggleEl?.addEventListener('click', () => {
+            if (!tokenMeterDetailEl) return;
+            const willOpen = tokenMeterDetailEl.hidden;
+            tokenMeterDetailEl.hidden = !willOpen;
+            tokenMeterToggleEl?.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+            if (willOpen) refreshTokenMeter();
+        });
+        tokenMeterWindowInputEl?.addEventListener('change', () => {
+            const n = Number(tokenMeterWindowInputEl.value);
+            const s = getSettings();
+            s.tokenContextWindow = Number.isFinite(n) && n >= 1024 ? Math.round(n) : 0;
+            saveSettings();
+            refreshTokenMeter();
+        });
+        try { refreshTokenMeter(); } catch { /* 初始刷新失败不阻断 */ }
 
         inputEl.addEventListener('keydown', (e) => {
             // 1) @ 引用弹层导航最高优先

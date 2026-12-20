@@ -3072,3 +3072,41 @@ select.stdsh-model-input { appearance: auto; }
     .stdsh-perm-audit-row { grid-template-columns: 58px 40px 1fr; }
     .stdsh-perm-audit-mode { display: none; }
 }
+
+/* ------------------------------ v0.44.0 上下文用量条 ------------------------------ */
+.stdsh-token-meter { margin: 0 10px 6px; }
+.stdsh-token-meter-head {
+    display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px;
+    border-radius: 9px; border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
+    background: rgba(255, 255, 255, 0.03); color: var(--SmartThemeBodyColor, #d7dce5); cursor: pointer;
+}
+.stdsh-token-meter-label { font-size: 11px; font-weight: 700; opacity: 0.8; flex: 0 0 auto; }
+.stdsh-token-meter-track { flex: 1 1 auto; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+.stdsh-token-meter-fill {
+    display: block; height: 100%; width: 0%; border-radius: 999px;
+    background: linear-gradient(90deg, #5b8cff, #7aaaff); transition: width 0.3s ease, background 0.2s;
+}
+.stdsh-token-meter-fill.is-warn { background: linear-gradient(90deg, #e0a93a, #ffd479); }
+.stdsh-token-meter-fill.is-critical { background: linear-gradient(90deg, #d94848, #ff7a7a); }
+.stdsh-token-meter-text { font-size: 11px; font-variant-numeric: tabular-nums; opacity: 0.85; flex: 0 0 auto; min-width: 64px; text-align: right; }
+.stdsh-token-meter-detail {
+    margin-top: 6px; padding: 10px; border-radius: 10px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1)); background: rgba(0, 0, 0, 0.2);
+}
+.stdsh-token-meter-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.stdsh-token-meter-cell { display: flex; flex-direction: column; gap: 2px; font-size: 11px; opacity: 0.75; }
+.stdsh-token-meter-cell b { font-size: 12.5px; opacity: 1; font-variant-numeric: tabular-nums; }
+.stdsh-token-meter-advice { margin-top: 8px; font-size: 11.5px; line-height: 1.55; opacity: 0.85; }
+.stdsh-token-meter-advice.is-warn { color: #ffd479; }
+.stdsh-token-meter-advice.is-critical { color: #ff9a9a; font-weight: 650; }
+.stdsh-token-meter-window-edit { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 11.5px; opacity: 0.85; flex-wrap: wrap; }
+.stdsh-token-meter-window-edit input {
+    width: 130px; min-height: 34px; padding: 4px 8px; border-radius: 8px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    background: rgba(0, 0, 0, 0.25); color: inherit; font-size: 13px;
+}
+@media (max-width: 640px) {
+    .stdsh-token-meter { margin: 0 8px 6px; }
+    .stdsh-token-meter-grid { grid-template-columns: repeat(2, 1fr); gap: 6px; }
+    .stdsh-token-meter-text { min-width: 56px; font-size: 10.5px; }
+}
