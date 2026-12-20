@@ -18,6 +18,7 @@ import { parseToolCalls, stripToolMarkup, buildToolSystemPrompt } from './tool-p
 import { buildStInjection } from './dsh/st-context.js';
 import { resolveTavernHelper, buildChatPresetConfig, describeUpstreamGenError, resolveChatChannel, readCurrentPresetName, serializeMessagesToQuietPrompt } from './dsh/st-ai-generate-read.js';
 import { buildIntentProtocolSection } from './dsh/intent-protocol.js';
+import { buildTitlePrompt } from './dsh/session-title.js';
 
 let cachedGenerateRaw;
 
@@ -451,5 +452,41 @@ export function createStLlmAdapter({
             }
             return response;
         },
+    };
+}
+
+/**
+ * v0.42.0 会话自动标题生成器工厂。
+ * 复用 createStPlanner 的三态通道（resolveChatChannel：tavern-helper / native-preset / raw），
+ * 但以极简单轮 prompt、无工具、关闭意图协议与 stContext 注入、强制非流式、小 maxTokens 调用，
+ * 避免标题生成污染主对话协议。返回的 generate({userText, signal}) 只回正文字符串。
+ *
+ * @param {object} [options]
+ * @param {boolean} [options.usePreset=true] 读取当前预设（native-preset=generateQuietPrompt 完整管线）
+ * @param {boolean} [options.useTavernHelper=false] 酒馆助手增强通道
+ * @param {string} [options.presetName='in_use']
+ * @param {number} [options.maxTokens=128]
+ * @param {object} [options.tavernHelper] 注入酒馆助手（单测）
+ * @param {Function} [options.generateRaw] 注入原生 generateRaw（单测）
+ * @param {Function} [options.generateQuietPrompt] 注入原生 generateQuietPrompt（单测）
+ * @returns {(opts:{userText?:string, signal?:AbortSignal}) => Promise<string>}
+ */
+export function createSessionTitleGenerator(options = {}) {
+    const plan = createStPlanner({
+        maxTokens: Number(options.maxTokens) || 128,
+        usePreset: options.usePreset !== false,
+        useTavernHelper: options.useTavernHelper === true,
+        stream: false,
+        intentProtocol: false,
+        stContext: null,
+        presetName: options.presetName || 'in_use',
+        tavernHelper: options.tavernHelper || null,
+        generateRaw: options.generateRaw || null,
+        generateQuietPrompt: options.generateQuietPrompt || null,
+    });
+    return async function generateSessionTitle({ userText = '', signal } = {}) {
+        const prompt = buildTitlePrompt(userText);
+        const response = await plan([{ role: 'user', content: prompt }], [], signal);
+        return String(response?.content || '');
     };
 }

@@ -97,6 +97,8 @@ function normalizeSummary(item) {
         pinned: false,
         archived: false,
         manualTitle: false,
+        titleSource: 'derived', // derived（首条消息截断）/ llm（模型自动生成）/ manual（用户重命名锁定）
+        titleGenerated: false,
         preview: '',
         empty: false,
         ...item,
@@ -230,11 +232,19 @@ export class PersistenceService {
         if (!summary) return null;
         summary.title = next;
         summary.manualTitle = true;
+        summary.titleSource = 'manual';
+        summary.titleGenerated = true;
         summary.updatedAt = Date.now();
         this._writeIndex();
         const session = this.ctx.getService?.('sessions')?.get?.(id) || this.loadSession(id);
         if (session) {
-            session.meta = { ...(session.meta || {}), title: next, manualTitle: true };
+            session.meta = {
+                ...(session.meta || {}),
+                title: next,
+                manualTitle: true,
+                titleSource: 'manual',
+                titleGenerated: true,
+            };
             this.saveSession(session);
         }
         return normalizeSummary(summary);
@@ -300,12 +310,18 @@ export class PersistenceService {
             this.backend.set(SESSION_KEY(session.id), JSON.stringify(data));
             const now = Date.now();
             const existing = this._index.find(item => item.id === session.id);
-            // 手动重命名标题优先；否则从首条用户消息派生。
+            // 标题来源优先级：手动重命名（manualTitle 锁定）> LLM 自动标题（meta.titleSource=llm）> 首条用户消息派生。
             const manualTitle = !!(session.meta?.manualTitle || existing?.manualTitle);
+            const llmTitle = !manualTitle && session.meta?.titleSource === 'llm' && !!session.meta?.title;
             const title = manualTitle
                 ? (session.meta?.title || existing?.title || summarizeTitle(session))
-                : summarizeTitle(session);
+                : llmTitle
+                    ? String(session.meta.title)
+                    : summarizeTitle(session);
             if (session.meta) session.meta.title = title;
+            const titleSource = manualTitle
+                ? 'manual'
+                : (llmTitle ? 'llm' : (session.meta?.titleSource || existing?.titleSource || 'derived'));
             const summary = {
                 id: session.id,
                 title,
@@ -315,6 +331,8 @@ export class PersistenceService {
                 pinned: !!(existing?.pinned || session.meta?.pinned),
                 archived: !!(existing?.archived || session.meta?.archived),
                 manualTitle,
+                titleSource,
+                titleGenerated: !!(session.meta?.titleGenerated || existing?.titleGenerated),
                 preview: extractPreview(session),
                 empty: (session.events || []).length === 0,
             };

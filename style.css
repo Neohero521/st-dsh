@@ -2211,6 +2211,9 @@ body.stdsh-lock {
     white-space: nowrap;
 }
 .stdsh-session-row-title svg { flex: 0 0 auto; color: var(--stdsh-primary-hover); }
+.stdsh-session-row-ai { flex: 0 0 auto; font-size: 11px; line-height: 1; opacity: .85; }
+.stdsh-session-row-title { min-width: 0; }
+.stdsh-session-row-title > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stdsh-session-row-meta {
     font-size: 11px;
     line-height: 1.45;

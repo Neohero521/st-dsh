@@ -6,7 +6,7 @@
 
 import { SESSION_EVENTS, APPROVAL_EVENTS, USER_QUESTIONS_EVENTS, TODO_EVENTS, AGENT_EVENTS, STREAM_PHASE } from '../dsh/events.js';
 import { getSettings, saveSettings } from '../settings.js';
-import { createStLlmAdapter } from '../planner.js';
+import { createStLlmAdapter, createSessionTitleGenerator } from '../planner.js';
 import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel, reduceTodos } from './chat-model.js';
 import { renderMarkdown } from './markdown.js';
 import { extractIntentCard, intentCardSummary } from '../dsh/intent-card.js';
@@ -93,6 +93,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let modelTavernHelperEl = null;
     let modelStreamEl = null;
     let modelIntentEl = null;
+    let modelAutoTitleEl = null;
     let modelComposerBtn = null;
 
     // v0.10.0 @ 引用弹层
@@ -1104,7 +1105,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         }
         return `<div class="stdsh-session-row${active ? ' active' : ''}${s.pinned ? ' is-pinned' : ''}${s.archived ? ' is-archived' : ''}${s.transient ? ' is-transient' : ''}" data-id="${escapeHtml(s.id)}">
             <button type="button" class="stdsh-session-row-main" data-action="switch" data-id="${escapeHtml(s.id)}">
-                <span class="stdsh-session-row-title">${s.pinned ? SESSION_ICONS.pinFill : ''}${escapeHtml(title)}</span>
+                <span class="stdsh-session-row-title">${s.pinned ? SESSION_ICONS.pinFill : ''}${escapeHtml(title)}${s.titleSource === 'llm' ? '<span class="stdsh-session-row-ai" title="AI 自动标题">✨</span>' : ''}</span>
                 <span class="stdsh-session-row-meta">${escapeHtml(meta)}</span>
             </button>
             ${actions}
@@ -1381,6 +1382,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (modelTavernHelperEl) modelTavernHelperEl.checked = settings.chatUseTavernHelper === true;
         if (modelStreamEl) modelStreamEl.checked = settings.chatStream === true;
         if (modelIntentEl) modelIntentEl.checked = settings.chatIntentFirst !== false;
+        if (modelAutoTitleEl) modelAutoTitleEl.checked = settings.chatAutoTitle !== false;
         updateTavernHelperEnabled();
         modelModalEl.removeAttribute('hidden');
         setTimeout(() => { try { modelMaxTokensEl?.focus?.(); } catch { /* ignore */ } }, 40);
@@ -1474,6 +1476,18 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             intentProtocol: settings.chatIntentFirst !== false,
             stContext,
         }));
+        // v0.42.0 会话自动标题：复用同一套当前通道设置（三态 resolveChatChannel），
+        // 标题生成器强制非流式/无工具/小 token，避免污染主对话。
+        try {
+            ctx.titles?.configure?.({
+                enabled: settings.chatAutoTitle !== false,
+                generate: createSessionTitleGenerator({
+                    usePreset: settings.chatUsePreset !== false,
+                    useTavernHelper: settings.chatUseTavernHelper === true,
+                    presetName: 'in_use',
+                }),
+            });
+        } catch { /* 标题服务不可用时不影响对话主链路 */ }
     }
 
     async function ensureAgent(sessionId) {
@@ -1580,6 +1594,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             const s = ctx.sessions?.create();
             currentSessionId = s.id;
         }
+        const turnSessionId = currentSessionId;
         setBusy(true);
         try {
             const agent = await ensureAgent(currentSessionId);
@@ -1604,6 +1619,11 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             currentAgent = null;
             setBusy(false);
             refreshSessionList(currentSessionId);
+            // v0.42.0 本轮为新发送（非重生成）时，异步调度 AI 自动标题；
+            // 手动锁定 / 已生成 / 失败回退均由 SessionTitleService 内部守卫，不 await、不阻塞队列续跑。
+            if (appendUser && turnSessionId) {
+                try { void ctx.titles?.schedule?.(turnSessionId, { userText: text }); } catch { /* 标题调度失败不阻断 */ }
+            }
             // 当前 turn 结束：若队列有待发消息，自动续跑下一条（对齐 dsh inbox next-turn）
             if (sendQueue && sendQueue.size(currentSessionId) > 0) scheduleQueueDrain();
         }
@@ -2066,6 +2086,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         ctx.on(USER_QUESTIONS_EVENTS.QUESTIONS_RESOLVED, onQuestionResolved);
         ctx.on(TODO_EVENTS.TODO_CHANGED, onTodoChanged);
         ctx.on(AGENT_EVENTS.AGENT_STREAM, onStreamEvent);
+        const onSessionTitle = () => { try { refreshSessionList(currentSessionId); } catch { /* 标题刷新失败不阻断 */ } };
+        ctx.on(SESSION_EVENTS.SESSION_TITLE, onSessionTitle);
         unsubscribers.push(() => ctx.off(SESSION_EVENTS.SESSION_EVENT, onSessionEvent));
         unsubscribers.push(() => ctx.off(APPROVAL_EVENTS.APPROVAL_REQUEST, onApprovalRequest));
         unsubscribers.push(() => ctx.off(APPROVAL_EVENTS.APPROVAL_RESOLVED, onApprovalResolved));
@@ -2073,6 +2095,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         unsubscribers.push(() => ctx.off(USER_QUESTIONS_EVENTS.QUESTIONS_RESOLVED, onQuestionResolved));
         unsubscribers.push(() => ctx.off(TODO_EVENTS.TODO_CHANGED, onTodoChanged));
         unsubscribers.push(() => ctx.off(AGENT_EVENTS.AGENT_STREAM, onStreamEvent));
+        unsubscribers.push(() => ctx.off(SESSION_EVENTS.SESSION_TITLE, onSessionTitle));
     }
 
     /* ------------------------------ 挂载 ------------------------------ */
@@ -2172,6 +2195,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                             <input type="checkbox" id="stdsh-model-intent">
                             <span>意图先行（回复前先输出「意图分析 / 执行计划」，并在对话中折叠为思考卡）</span>
                         </label>
+                        <label class="stdsh-model-check">
+                            <input type="checkbox" id="stdsh-model-autotitle">
+                            <span>AI 自动标题（首条消息后经当前通道生成 ≤20 字会话标题；手动重命名后锁定，生成失败自动回退首条消息摘要）</span>
+                        </label>
                         <p class="stdsh-hint">默认「读取当前预设」走 ST 原生完整预设管线 generateQuietPrompt（真正套用当前预设的提示词模板 / 采样 / 角色 / 世界书，不依赖酒馆助手，请求层非流式）；关闭它则走纯净 generateRaw（只发插件协议与历史，不套预设模板）。勾选「酒馆助手增强通道」且已装 JS-Slash-Runner 时改用酒馆助手 generate（真流式 / 结构化隔离）。若提示 reasoning_content / 模型退役 / Gone，请在酒馆「API 连接」更换模型。</p>
                     </div>
                     <div class="stdsh-model-actions">
@@ -2269,6 +2296,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         modelTavernHelperEl = root.querySelector('#stdsh-model-tavern-helper');
         modelStreamEl = root.querySelector('#stdsh-model-stream');
         modelIntentEl = root.querySelector('#stdsh-model-intent');
+        modelAutoTitleEl = root.querySelector('#stdsh-model-autotitle');
         modelComposerBtn = root.querySelector('#stdsh-chat-model');
         todoPanelEl = root.querySelector('#stdsh-todo-panel');
         todoListEl = root.querySelector('#stdsh-todo-list');
@@ -2495,6 +2523,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         modelIntentEl?.addEventListener('change', () => {
             const s = getSettings();
             s.chatIntentFirst = modelIntentEl.checked;
+            saveSettings();
+            registerStAdapter();
+        });
+        modelAutoTitleEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.chatAutoTitle = modelAutoTitleEl.checked;
             saveSettings();
             registerStAdapter();
         });

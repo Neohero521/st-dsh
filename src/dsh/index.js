@@ -12,6 +12,7 @@ import { AgentRegistry } from './agents.js';
 import { AgentLoopService } from './agent-loop.js';
 import { ApprovalService } from './approval.js';
 import { UserQuestionsService } from './user-questions.js';
+import { SessionTitleService } from './session-title.js';
 import { PersistenceService } from './persistence.js';
 import { TodoService } from './todo.js';
 import { registerEchoTool } from '../tools/echo.js';
@@ -31,6 +32,7 @@ export { AgentLoopService } from './agent-loop.js';
 export { ApprovalService, APPROVAL_DECISIONS, approvalPlugin } from './approval.js';
 export { UserQuestionsService, QUESTION_INTENTS, QUESTION_RESOLVE_KINDS, userQuestionsPlugin, normalizeQuestion, validateQuestions, normalizeAnswers, projectUserQuestions, buildQuestionRequest, formatAnswersForModel } from './user-questions.js';
 export { registerAskUserTool, ASK_USER_TOOL_NAME } from '../tools/ask-user.js';
+export { SessionTitleService, sessionTitlePlugin, TITLE_SOURCES, normalizeTitle, buildTitlePrompt, pickFirstUserText, shouldAutoTitle } from './session-title.js';
 export { PersistenceService, MemoryStorage, LocalStorageBackend, summarizeTitle, persistencePlugin } from './persistence.js';
 export { TodoService, normalizeTodos, replayTodos, todoPlugin, TODO_STATUSES } from './todo.js';
 export { registerTodoTool, TODO_WRITE_TOOL_NAME } from '../tools/todo.js';
@@ -45,6 +47,7 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {object} [options.approval] ApprovalService 配置 { autoApproveLow, defaultDenyHigh }
  * @param {object} [options.questions] UserQuestionsService 配置 { defaultTimeoutMs, noUiPolicy }
  * @param {object} [options.persistence] PersistenceService 配置 { enabled, backend, debounceMs }
+ * @param {object} [options.titles] SessionTitleService 配置 { enabled, maxChars, generate }
  * @param {object} [options.todo] TodoService 配置 { allowParallelInProgress }
  * @param {boolean} [options.todoTool=true] 是否注册 todo_write 工具
  * @param {boolean} [options.builtinTools=true] 是否注册 calculator/datetime 内置工具
@@ -68,6 +71,8 @@ export function mountDsh(ctx, options = {}) {
     root.plugin(TodoService, options.todo || {});
     // 持久化订阅 session/event，放在最后挂载以覆盖全部会话事件
     root.plugin(PersistenceService, options.persistence || {});
+    // 会话自动标题服务（依赖 persistence 落盘；generate 由 UI 装配层注入）
+    root.plugin(SessionTitleService, options.titles || {});
 
     if (options.echo !== false) {
         registerEchoTool(root);
