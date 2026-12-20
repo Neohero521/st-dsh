@@ -3134,3 +3134,27 @@ select.stdsh-model-input { appearance: auto; }
     .stdsh-compact-controls { gap: 6px 10px; }
     .stdsh-compact-now { margin-left: 0; width: 100%; }
 }
+
+/* v0.46.0 计划模式激活横幅（对话区顶部，琥珀色提示「仅规划·批准后执行」） */
+.stdsh-plan-banner {
+    display: flex; align-items: center; gap: 8px;
+    margin: 8px 12px 0; padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(240, 180, 80, 0.5);
+    background: linear-gradient(180deg, rgba(240, 180, 80, 0.14), rgba(240, 180, 80, 0.07));
+    color: #f3d9a8; font-size: 12px; line-height: 1.45;
+}
+.stdsh-plan-banner[hidden] { display: none; }
+.stdsh-plan-banner-icon { font-size: 15px; flex: 0 0 auto; }
+.stdsh-plan-banner-text { flex: 1 1 auto; min-width: 0; }
+.stdsh-plan-banner-exit {
+    flex: 0 0 auto; min-height: 32px; padding: 4px 12px; border-radius: 8px;
+    border: 1px solid rgba(240, 180, 80, 0.55); background: rgba(240, 180, 80, 0.16);
+    color: #f6ddab; font-size: 12px; font-weight: 650; cursor: pointer; white-space: nowrap;
+}
+.stdsh-plan-banner-exit:active { transform: translateY(1px); }
+@media (max-width: 640px) {
+    .stdsh-plan-banner { margin: 6px 8px 0; padding: 7px 10px; flex-wrap: wrap; }
+    .stdsh-plan-banner-text { flex-basis: 100%; order: 2; }
+    .stdsh-plan-banner-exit { margin-left: auto; }
+}

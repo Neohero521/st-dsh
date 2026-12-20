@@ -16,12 +16,14 @@ import { UserQuestionsService } from './user-questions.js';
 import { SessionTitleService } from './session-title.js';
 import { TokenMeterService } from './token-meter.js';
 import { CompactionService } from './compaction-service.js';
+import { PlanModeService } from './plan-mode.js';
 import { PersistenceService } from './persistence.js';
 import { TodoService } from './todo.js';
 import { registerEchoTool } from '../tools/echo.js';
 import { registerTodoTool } from '../tools/todo.js';
 import { registerBuiltinTools } from '../tools/builtin.js';
 import { registerAskUserTool } from '../tools/ask-user.js';
+import { registerExitPlanModeTool } from '../tools/exit-plan-mode.js';
 
 export { createContext } from './context.js';
 export { Context } from './context.js';
@@ -36,9 +38,11 @@ export { ApprovalService, APPROVAL_DECISIONS, approvalPlugin } from './approval.
 export { PERMISSION_MODES, PERMISSION_MODE_META, PERMISSION_MODE_ORDER, normalizePermissionMode, modeToApprovalConfig, resolveToolPolicy, buildAuditEntry } from './permission-policy.js';
 export { UserQuestionsService, QUESTION_INTENTS, QUESTION_RESOLVE_KINDS, userQuestionsPlugin, normalizeQuestion, validateQuestions, normalizeAnswers, projectUserQuestions, buildQuestionRequest, formatAnswersForModel } from './user-questions.js';
 export { registerAskUserTool, ASK_USER_TOOL_NAME } from '../tools/ask-user.js';
+export { registerExitPlanModeTool, EXIT_PLAN_MODE_TOOL_NAME, PLAN_REVIEW_QUESTION_ID, PLAN_APPROVE_LABEL, PLAN_REVISE_LABEL, PLAN_ABANDON_LABEL, resolvePlanReviewDecision } from '../tools/exit-plan-mode.js';
 export { SessionTitleService, sessionTitlePlugin, TITLE_SOURCES, normalizeTitle, buildTitlePrompt, pickFirstUserText, shouldAutoTitle } from './session-title.js';
 export { TokenMeterService, tokenMeterPlugin, TOKEN_METER_EVENTS, DEFAULT_CONTEXT_WINDOW, COMPACT_WARN_RATIO, COMPACT_CRITICAL_RATIO, estimateTextTokens, estimateContentTokens, estimateMessageTokens, estimateMessagesTokens, extractUsageFromResponse, normalizeContextWindow, computePressure } from './token-meter.js';
 export { CompactionService, compactionPlugin, COMPACTION_SERVICE_EVENTS } from './compaction-service.js';
+export { PlanModeService, planModePlugin, PLAN_POLICY_ORDER, PLAN_POLICY_TEXT, validatePlanMarkdown } from './plan-mode.js';
 export { compactSession, recoverStaleCompactionLocks, DEFAULT_KEEP_RECENT, SUMMARY_MAX_TOKENS, DEFAULT_TOOL_RESULT_MAX_CHARS, serializeEventsForSummary, heuristicSummary, buildCompactMessages } from './compact.js';
 export { pruneToolResultText, pruneSessionToolResults, getPrunedContentMap, codePointLength, PRUNE_MARKER, DEFAULT_PRUNE_CONFIG } from './tool-result-pruner.js';
 export { offloadImagesInContent, offloadSessionImages, getOffloadedSeqSet, blocksToPlainText, IMAGE_PLACEHOLDER } from './image-offload.js';
@@ -60,10 +64,12 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {object} [options.titles] SessionTitleService 配置 { enabled, maxChars, generate }
  * @param {object} [options.tokenMeter] TokenMeterService 配置 { defaultContextWindow, warnRatio, criticalRatio, imageTokens }
  * @param {object} [options.compaction] CompactionService 配置 { enabled, autoCompact, autoCompactRatio, keepRecent, pruneToolResults, toolResultMaxChars, imageOffload, maxTokens, cooldownMs }
+ * @param {object} [options.planMode] PlanModeService 配置 { enabled, defaultActive, policyText }
  * @param {object} [options.todo] TodoService 配置 { allowParallelInProgress }
  * @param {boolean} [options.todoTool=true] 是否注册 todo_write 工具
  * @param {boolean} [options.builtinTools=true] 是否注册 calculator/datetime 内置工具
  * @param {boolean} [options.askUserTool=true] 是否注册 ask_user_question 澄清提问工具
+ * @param {boolean} [options.exitPlanTool=true] 是否注册 exit_plan_mode 计划评审工具
  * @returns {import('./context.js').Context}
  */
 export function mountDsh(ctx, options = {}) {
@@ -89,6 +95,8 @@ export function mountDsh(ctx, options = {}) {
     root.plugin(TokenMeterService, options.tokenMeter || {});
     // 上下文压缩服务（自动阈值 / 手动入口 / 崩溃锁恢复；运行时取 tokenMeter 信号与 compact 编排）
     root.plugin(CompactionService, options.compaction || {});
+    // 计划模式服务（plan:policy 段 order50 + plan/mode 持久事件；exit_plan_mode 工具依赖它与 questions）
+    root.plugin(PlanModeService, options.planMode || {});
 
     if (options.echo !== false) {
         registerEchoTool(root);
@@ -101,6 +109,9 @@ export function mountDsh(ctx, options = {}) {
     }
     if (options.askUserTool !== false) {
         registerAskUserTool(root);
+    }
+    if (options.exitPlanTool !== false) {
+        registerExitPlanModeTool(root);
     }
     return root;
 }

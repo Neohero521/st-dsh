@@ -301,6 +301,13 @@ export function createCommandRegistry(deps) {
             run: () => callView('compactCurrent'),
         },
         {
+            name: 'plan',
+            aliases: ['计划模式', '计划'],
+            description: '计划模式：/plan 开启（仅规划不执行）；/plan off 关闭；/plan <内容> 开启并把该消息提交给 agent',
+            usage: '/plan [off|消息]',
+            run: (args) => callView('planCommand', args.join(' ')),
+        },
+        {
             name: 'sessions',
             aliases: ['会话列表', '历史会话', '会话'],
             description: '打开会话管理抽屉（搜索/切换/重命名/置顶/归档/分叉/导出）',

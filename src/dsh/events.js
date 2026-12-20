@@ -24,6 +24,7 @@ export const SESSION_EVENTS = {
     IMAGE_OFFLOAD: 'image/offload',       // 图片转占位的持久决策（data.targets=[{seq,imageIndexes}]，对齐官方 image/offload）
     SESSION_TITLE: 'session/title', // 会话标题更新（追加式 log-only 事件，data.title/source；不进模型历史）
     APPROVAL_AUDIT: 'approval/audit', // 权限审计（full 档自动放行中高危）：追加式持久事件，随会话落盘，不进模型历史
+    PLAN_MODE: 'plan/mode', // 计划模式开关（log-only 整值替换，data.active；不进模型历史，对齐 dsh plan/mode）
 };
 
 // 任务清单实时域（UI 订阅；持久化与回放走 SESSION_EVENT 的 todo/write）。

@@ -64,6 +64,10 @@ export class AgentLoopService {
                     });
                 } catch { /* 自动压缩异常不阻断主循环 */ }
 
+                // P0-6 计划模式：组装本步系统提示前，按当前会话 plan/mode 状态幂等注册/移除
+                // plan:policy 段（order 50）。turn 进行中切换也在下一个 step 生效。
+                try { ctx.planMode?.applyPolicy?.(session); } catch { /* 计划策略注入失败不阻断主循环 */ }
+
                 // 冻结本步工具集（对应 ToolStep = ctx.tools.getAll(agent)）
                 const tools = toolsSvc ? toolsSvc.getAll() : [];
                 const toolSchemas = tools.map(tool => (tool.projectSchema ? tool.projectSchema() : tool));
@@ -134,6 +138,9 @@ export class AgentLoopService {
                         ? await toolsSvc.execute(normalizedCalls, { agent, session, signal, maxParallelToolCalls: this.maxParallelToolCalls })
                         : normalizedCalls.map(call => ({ callId: call.callId, name: call.name, ok: false, code: 'TOOL_REGISTRY_UNAVAILABLE', error: 'tools 服务未挂载' }));
 
+                    // 交互工具可在结果中要求结束当前轮（如 exit_plan_mode 放弃评审）；
+                    // 工具结果仍正常落盘，随后跳出 step 循环走 TURN_END completed。
+                    let stopAfterTools = false;
                     for (const result of results) {
                         const content = result.ok
                             ? (typeof result.result === 'string' ? result.result : JSON.stringify(result.result ?? null))
@@ -145,10 +152,12 @@ export class AgentLoopService {
                             isError: !result.ok,
                             code: result.code || null,
                         });
+                        if (result.ok && result.result && result.result.stopTurn) stopAfterTools = true;
                     }
 
                     session.append(SESSION_EVENTS.STEP_END, { step, toolCalls: normalizedCalls.length });
                     steps.push({ step, toolCalls: normalizedCalls.length, results });
+                    if (stopAfterTools) break;
                     continue;
                 }
 

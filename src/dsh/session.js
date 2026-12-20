@@ -188,6 +188,41 @@ export class Session {
     }
 
     /**
+     * 读取计划模式当前状态（plan/mode 事件整值替换，最后一条为准；无事件默认关闭）。
+     * 与上游一致：plan/mode 仅日志、不进 model transcript，恢复 / fork / 压缩后从事件日志回放。
+     * @returns {{active:boolean, seq:number|null, at:number|null, source:string|null}}
+     */
+    getPlanMode() {
+        for (let i = this.events.length - 1; i >= 0; i -= 1) {
+            const e = this.events[i];
+            if (e.type === SESSION_EVENTS.PLAN_MODE) {
+                return {
+                    active: e.data?.active === true,
+                    seq: e.seq,
+                    at: e.time,
+                    source: e.data?.source || null,
+                };
+            }
+        }
+        return { active: false, seq: null, at: null, source: null };
+    }
+
+    /**
+     * 写入计划模式开关（追加 log-only plan/mode 事件，整值替换、可持久化回放）。
+     * @param {boolean} active
+     * @param {object} [meta] { source, reason }
+     * @returns {object} 追加的事件
+     */
+    setPlanMode(active, meta = {}) {
+        return this.append(SESSION_EVENTS.PLAN_MODE, {
+            active: active === true,
+            source: meta.source || 'user',
+            reason: meta.reason || null,
+            at: Date.now(),
+        });
+    }
+
+    /**
      * 从日志投影模型历史。
      * 支持 system/user/assistant/tool 四种角色；assistant 可带 toolCalls。
      * 存在 compaction/summary 时：摘要作为 system 消息置于最前，seq<=throughSeq 的旧事件跳过（已被摘要覆盖）。

@@ -47,6 +47,7 @@ export const DEFAULT_SETTINGS = {
     compactPruneToolResults: true,   // v0.45.0 压缩前裁剪超长工具结果（保留头尾 + 中间裁剪标记）
     compactToolResultMaxChars: 12000, // v0.45.0 工具结果裁剪阈值（Unicode 码点）
     compactImageOffload: true,  // v0.45.0 压缩时把旧窗口图片转占位文本（保留最近窗口图片）
+    planMode: false,            // v0.46.0 计划模式偏好（默认关）；实际激活以当前会话 plan/mode 持久事件为准，/plan 或模型弹窗勾选切换
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

@@ -119,6 +119,9 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let compactPruneEl = null;
     let compactImageEl = null;
     let compactNowEl = null;
+    let planBannerEl = null;
+    let planBannerExitEl = null;
+    let modelPlanEl = null;
     let renderHistoryTimer = null;
     let modelComposerBtn = null;
 
@@ -1049,6 +1052,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         // 切换到从持久化重建的会话时，闭合崩溃遗留的压缩锁（start 无 end）。
         try { ctx.compaction?.recoverSession?.(session); } catch { /* 锁恢复失败不阻断切换 */ }
         refreshCompactSettings();
+        refreshPlanModeUI();
     }
 
     function newSession() {
@@ -1071,6 +1075,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         renderQueueDock();
         refreshSessionList(currentSessionId);
         refreshTokenMeter();
+        refreshPlanModeUI();
         inputEl?.focus();
     }
 
@@ -1513,6 +1518,68 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (compactImageEl) compactImageEl.checked = s.compactImageOffload !== false;
     }
 
+    /**
+     * 刷新计划模式 UI：横幅显隐 + 模型弹窗勾选。
+     * 权威状态是当前会话的 plan/mode 持久事件（session.getPlanMode）；无事件即关闭。
+     * settings.planMode 仅记录最近一次切换偏好（默认 false），不自动应用到新会话，
+     * 以保证 UI 勾选与 agent-loop 注入的 plan:policy 段始终一致（避免幽灵激活）。
+     */
+    function refreshPlanModeUI() {
+        const session = currentSession();
+        const active = !!(session && typeof session.getPlanMode === 'function' && session.getPlanMode().active === true);
+        if (planBannerEl) planBannerEl.hidden = !active;
+        if (modelPlanEl) modelPlanEl.checked = active;
+        return active;
+    }
+
+    /** 切换当前会话计划模式并持久化（写 plan/mode 事件 + settings 偏好），随后刷新 UI。 */
+    function setPlanModeActive(active, source = 'user') {
+        const session = currentSession();
+        if (!session) {
+            appendMessage({ kind: 'system', tone: 'warn', content: '当前没有会话，无法切换计划模式。' });
+            return false;
+        }
+        try {
+            ctx.planMode?.setActive?.(session, active, { source });
+        } catch (err) {
+            appendMessage({ kind: 'system', tone: 'error', content: `切换计划模式失败：${String(err?.message || err)}` });
+            return false;
+        }
+        const s = getSettings();
+        s.planMode = active;
+        saveSettings();
+        refreshPlanModeUI();
+        appendMessage({
+            kind: 'system',
+            tone: active ? 'info' : 'info',
+            content: active
+                ? '📋 已进入计划模式：模型将只做规划与只读勘察，提交计划经你批准后才会执行。'
+                : '已退出计划模式，恢复正常执行。',
+        });
+        return true;
+    }
+
+    /** /plan 命令入口：无参切换；off 关闭；其余文本开启并作为用户消息提交。 */
+    async function planCommand(rawArgs) {
+        const text = String(rawArgs || '').trim();
+        if (!text) {
+            const session = currentSession();
+            const active = session && typeof session.getPlanMode === 'function'
+                ? session.getPlanMode().active === true
+                : getSettings().planMode === true;
+            setPlanModeActive(!active, 'slash');
+            return { ok: true };
+        }
+        if (text.toLowerCase() === 'off') {
+            setPlanModeActive(false, 'slash-off');
+            return { ok: true };
+        }
+        // /plan <消息>：先激活，再把文本作为本轮用户消息提交（复用主发送链路）。
+        setPlanModeActive(true, 'slash-message');
+        await runUserTurn(text);
+        return { ok: true };
+    }
+
     /** 自动压缩在 turn 中落盘后防抖全量重绘（插入压缩卡片），避免高频重建。 */
     function scheduleRenderHistory() {
         if (renderHistoryTimer) clearTimeout(renderHistoryTimer);
@@ -1539,6 +1606,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (modelStreamEl) modelStreamEl.checked = settings.chatStream === true;
         if (modelIntentEl) modelIntentEl.checked = settings.chatIntentFirst !== false;
         if (modelAutoTitleEl) modelAutoTitleEl.checked = settings.chatAutoTitle !== false;
+        if (modelPlanEl) modelPlanEl.checked = refreshPlanModeUI();
         refreshPermissionPicker();
         updateTavernHelperEnabled();
         modelModalEl.removeAttribute('hidden');
@@ -2279,6 +2347,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                         refreshSessionList(currentSessionId);
                     }
                     break;
+                case SESSION_EVENTS.PLAN_MODE:
+                    // 计划模式开关实时变化（/plan、模型弹窗、exit_plan_mode 批准退出）：刷新横幅与勾选。
+                    refreshPlanModeUI();
+                    break;
                 default:
                     break;
             }
@@ -2418,6 +2490,11 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                     </div>
                 </div>
             </div>
+            <div class="stdsh-plan-banner" id="stdsh-plan-banner" hidden>
+                <span class="stdsh-plan-banner-icon">📋</span>
+                <span class="stdsh-plan-banner-text">计划模式进行中 · 模型仅规划与只读勘察，提交计划经你批准后才会执行</span>
+                <button type="button" class="stdsh-plan-banner-exit" id="stdsh-plan-banner-exit">退出计划模式</button>
+            </div>
             <div class="stdsh-chat-scroll" id="stdsh-chat-scroll" aria-live="polite"></div>
             <div class="stdsh-session-drawer-mask" id="stdsh-session-drawer-mask" hidden></div>
             <aside class="stdsh-session-drawer" id="stdsh-session-drawer" role="dialog" aria-label="会话管理" hidden>
@@ -2479,6 +2556,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                         <label class="stdsh-model-check">
                             <input type="checkbox" id="stdsh-model-autotitle">
                             <span>AI 自动标题（首条消息后经当前通道生成 ≤20 字会话标题；手动重命名后锁定，生成失败自动回退首条消息摘要）</span>
+                        </label>
+                        <label class="stdsh-model-check">
+                            <input type="checkbox" id="stdsh-model-plan">
+                            <span>计划模式（仅规划与只读勘察，模型提交完整计划经你批准后才执行；激活后输入框上方显示横幅，也可用 /plan 切换）</span>
                         </label>
                         <div class="stdsh-model-field stdsh-perm-field">
                             <label class="stdsh-model-field-label">工具权限模式
@@ -2629,6 +2710,9 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         compactPruneEl = root.querySelector('#stdsh-compact-prune');
         compactImageEl = root.querySelector('#stdsh-compact-image');
         compactNowEl = root.querySelector('#stdsh-compact-now');
+        planBannerEl = root.querySelector('#stdsh-plan-banner');
+        planBannerExitEl = root.querySelector('#stdsh-plan-banner-exit');
+        modelPlanEl = root.querySelector('#stdsh-model-plan');
         modelComposerBtn = root.querySelector('#stdsh-chat-model');
         todoPanelEl = root.querySelector('#stdsh-todo-panel');
         todoListEl = root.querySelector('#stdsh-todo-list');
@@ -2717,6 +2801,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 regenerateLast,
                 editLastUser,
                 compactCurrent,
+                planCommand,
                 showQueue: () => {
                     renderQueueDock();
                     const n = sendQueue?.size(currentSessionId) || 0;
@@ -2926,7 +3011,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             ctx.compaction?.configure?.({ imageOffload: s.compactImageOffload });
         });
         compactNowEl?.addEventListener('click', () => { void compactCurrent(); });
+        planBannerExitEl?.addEventListener('click', () => { setPlanModeActive(false, 'banner-exit'); });
+        modelPlanEl?.addEventListener('change', () => { setPlanModeActive(!!modelPlanEl.checked, 'model-picker'); });
         refreshCompactSettings();
+        refreshPlanModeUI();
         try { refreshTokenMeter(); } catch { /* 初始刷新失败不阻断 */ }
 
         inputEl.addEventListener('keydown', (e) => {
