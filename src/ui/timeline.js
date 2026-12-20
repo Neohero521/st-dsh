@@ -366,7 +366,7 @@ export function openTimelineModal(ctx, deps = {}) {
     });
 
     const onTimelineKey = (e) => { if (e.key === 'Escape') closeTimeline(); };
-    const closeTimeline = () => { overlay.remove(); document.removeEventListener('keydown', onTimelineKey); };
+    const closeTimeline = () => { stopReplay(); overlay.remove(); document.removeEventListener('keydown', onTimelineKey); };
     $('stdsh-tl-close').addEventListener('click', closeTimeline);
     overlay.addEventListener('click', (e) => { if (e.target === overlay) closeTimeline(); });
     document.addEventListener('keydown', onTimelineKey);

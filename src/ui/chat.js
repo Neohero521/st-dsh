@@ -3266,7 +3266,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         });
         modelModalEl?.addEventListener('click', (e) => { if (e.target === modelModalEl) closeModelPicker(); });
         root.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && modelModalEl && !modelModalEl.hidden) { e.preventDefault(); closeModelPicker(); }
+            if (e.key !== 'Escape') return;
+            if (modelModalEl && !modelModalEl.hidden) { e.preventDefault(); closeModelPicker(); return; }
+            // 会话抽屉是 panel 内 aside（非 body 级模态），其 Escape 监听挂在 root；修复抽屉打开时 Esc 不关闭。
+            if (sessionDrawerEl && !sessionDrawerEl.hidden) { e.preventDefault(); closeSessionDrawer(); }
         });
         modelMaxTokensEl?.addEventListener('change', () => {
             const n = Number(modelMaxTokensEl.value);

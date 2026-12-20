@@ -176,7 +176,7 @@ test('ui.js 面板含对话/AI补全/日志三 tab 并挂载 chat 视图，保�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.60.1'",
+        "VERSION = '0.60.2'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少三 tab/导出标记：${missing.join(', ')}`);
@@ -792,4 +792,24 @@ test('v0.60.1 真机目检修复：body 模态层级 / 警示条 / 横屏 compos
         assert.ok(src.includes(`removeEventListener('keydown', on${closeFn.slice(5)}Key)`), `${name} close 应移除 keydown 监听`);
         assert.ok(src.includes(closeFn), `${name} 应有统一 close 函数`);
     }
+});
+
+test('v0.60.2 全量巡检修复：timeline 关闭清回放 / 会话抽屉 Escape / 桌面 overlay 隐藏', () => {
+    // 1) timeline 关闭模态时必须先停止回放定时器，避免 interval 空转并持有已脱离 DOM 的元素
+    const timeline = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'timeline.js'), 'utf8');
+    const closeTimelineHead = timeline.slice(timeline.indexOf('const closeTimeline'), timeline.indexOf('const closeTimeline') + 420);
+    assert.ok(/stopReplay\(\)/.test(closeTimelineHead), 'closeTimeline 应先调用 stopReplay() 清理回放定时器');
+
+    // 2) 会话抽屉（panel 内 aside，非 body 级模态）Escape 应经 root keydown 调用 closeSessionDrawer
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    assert.ok(
+        /sessionDrawerEl\s*&&\s*!sessionDrawerEl\.hidden[\s\S]{0,220}closeSessionDrawer\(\)/.test(chat),
+        'root keydown 应在会话抽屉打开时调用 closeSessionDrawer',
+    );
+
+    // 3) 桌面精细指针隐藏 overlay（桌面 panel 为非模态浮窗）；触屏平板(pointer:coarse)不受影响
+    assert.ok(
+        /@media\s*\(min-width:\s*601px\)\s*and\s*\(pointer:\s*fine\)[\s\S]*?\.stdsh-overlay\.open\s*\{[^}]*display:\s*none/.test(css),
+        '桌面精细指针应隐藏 .stdsh-overlay.open',
+    );
 });

@@ -4522,6 +4522,16 @@ select.stdsh-model-input { appearance: auto; }
 
 /* v0.60.1 真机目检修复层结束 */
 
+/* ============================================================
+   v0.60.2 全量巡检修复层（2026-12-20）
+   1) 桌面精细指针(>600px)：.stdsh-overlay 仅作移动端模态遮罩；桌面端 panel 为非模态浮窗，
+      隐藏 .open 全屏遮罩，避免拦截 ST 原生操作（与 ui.js isMobileLayout 的
+      (max-width:600px) OR (pointer:coarse) 取反对齐）。平板触屏(pointer:coarse)保留遮罩与背景锁。
+   ============================================================ */
+@media (min-width: 601px) and (pointer: fine) {
+    .stdsh-overlay.open { display: none; }
+}
+
 
 
 
