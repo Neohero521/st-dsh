@@ -4462,6 +4462,66 @@ select.stdsh-model-input { appearance: auto; }
 
 /* v0.60.0 移动端设计系统精修层结束 */
 
+/* ============================================================
+   v0.60.1 真机 CDP 目检修复层（2026-12-20）
+   1) body 级 --top 模态 z-index 恢复最高（避免被满宽 panel 盖住）
+   2) 权限警示条改 block，修复混合内联文本/strong 被 flex 横排重叠
+   3) 横屏小高度 composer 紧凑（末尾媒体查询，覆盖通用层对旧横屏值的覆盖）
+   4) checkbox 深色定制（panel 内 + body 级模态）
+   5) [hidden] 通用保护，防止 display 覆盖 UA hidden（如 aigen 空结果条）
+   ============================================================ */
+
+/* 1) z-index：--top body 模态必须盖过 .stdsh-panel(2147483646) */
+.stdsh-modal-mask.stdsh-modal-mask--top { z-index: 2147483647 !important; }
+
+/* 2) 权限警示条：文本与内联 <strong> 正常换行，不做 flex 横排 */
+.stdsh-perm-warn { display: block; gap: 0; align-items: initial; }
+
+/* 3) 横屏小高度（手机横屏 844×390 等，宽>600 但高≤500）composer 紧凑 */
+@media (max-height: 500px) and (orientation: landscape) {
+    .stdsh-composer { padding: 5px 10px calc(5px + env(safe-area-inset-bottom)); gap: 6px; }
+    .stdsh-composer-card { border-radius: 14px; padding: 6px 9px; }
+    .stdsh-composer-card .stdsh-chat-input { min-height: 32px; padding: 6px 8px; font-size: 14px; line-height: 1.4; }
+    .stdsh-composer-row { gap: 6px; }
+    .stdsh-composer .stdsh-composer-actions .stdsh-btn { width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
+    .stdsh-composer-tool { width: 32px; height: 32px; }
+    .stdsh-composer-model { height: 32px; }
+}
+
+/* 4) checkbox 深色定制（appearance:none + SVG 对勾；老内核回退原生） */
+.stdsh-panel input[type="checkbox"],
+.stdsh-modal-mask input[type="checkbox"] {
+    -webkit-appearance: none; appearance: none;
+    width: 18px; height: 18px; flex: 0 0 auto; margin: 0;
+    border: 1.5px solid var(--stdsh-line-strong); border-radius: 5px;
+    background-color: var(--stdsh-surface-0);
+    background-repeat: no-repeat; background-position: center; background-size: 12px 12px;
+    cursor: pointer; vertical-align: middle;
+    transition: background-color var(--stdsh-dur-fast) var(--stdsh-ease-out), border-color var(--stdsh-dur-fast) var(--stdsh-ease-out), box-shadow var(--stdsh-dur-fast) var(--stdsh-ease-out);
+}
+.stdsh-panel input[type="checkbox"]:hover,
+.stdsh-modal-mask input[type="checkbox"]:hover { border-color: var(--stdsh-primary); }
+.stdsh-panel input[type="checkbox"]:checked,
+.stdsh-modal-mask input[type="checkbox"]:checked {
+    background-color: var(--stdsh-primary);
+    border-color: var(--stdsh-primary);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='3.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E");
+    box-shadow: 0 2px 8px rgba(65, 118, 230, .4);
+}
+.stdsh-panel input[type="checkbox"]:focus-visible,
+.stdsh-modal-mask input[type="checkbox"]:focus-visible { outline: 2px solid rgba(122, 170, 255, .6); outline-offset: 2px; }
+
+/* 5) [hidden] 保护：作者 display 不得覆盖 UA 的 display:none */
+.stdsh-panel [hidden],
+.stdsh-modal-mask [hidden],
+.stdsh-panel[hidden],
+.stdsh-modal-mask[hidden],
+.stdsh-session-drawer[hidden],
+.stdsh-session-drawer-mask[hidden],
+.stdsh-queue-dock[hidden] { display: none !important; }
+
+/* v0.60.1 真机目检修复层结束 */
+
 
 
 

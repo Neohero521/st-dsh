@@ -365,8 +365,11 @@ export function openTimelineModal(ctx, deps = {}) {
         startReplay();
     });
 
-    $('stdsh-tl-close').addEventListener('click', () => overlay.remove());
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    const onTimelineKey = (e) => { if (e.key === 'Escape') closeTimeline(); };
+    const closeTimeline = () => { overlay.remove(); document.removeEventListener('keydown', onTimelineKey); };
+    $('stdsh-tl-close').addEventListener('click', closeTimeline);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) closeTimeline(); });
+    document.addEventListener('keydown', onTimelineKey);
 
     // 初始化
     (async function init() {

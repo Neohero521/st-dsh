@@ -176,7 +176,7 @@ test('ui.js 面板含对话/AI补全/日志三 tab 并挂载 chat 视图，保�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.60.0'",
+        "VERSION = '0.60.1'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少三 tab/导出标记：${missing.join(', ')}`);
@@ -739,4 +739,57 @@ test('v0.57.0 模态 dvh、平板宽度放宽、归档 checkbox 主题统一', (
     assert.ok(tablet.includes('min(600px, 94vw)'), '平板（601–1000px）面板应放宽到 600px');
     assert.ok(css.includes('#stdsh-session-show-archived'), '会话抽屉归档 checkbox 应纳入统一 accent 样式');
     assert.ok(css.includes('.stdsh-drawer-archived-toggle'), '归档开关 label 应有触控/排版样式');
+});
+
+test('v0.60.1 真机目检修复：body 模态层级 / 警示条 / 横屏 composer / checkbox / hidden / Escape', () => {
+    // 1) --top body 模态必须显式恢复最高 z-index，防止末尾通用层压低被满宽 panel 遮盖
+    assert.ok(
+        /\.stdsh-modal-mask\.stdsh-modal-mask--top\s*\{[^}]*z-index:\s*2147483647/.test(css),
+        'v0.60.1 应显式保证 --top 模态 z-index=2147483647 盖过 panel(2147483646)',
+    );
+
+    // 2) v0.60.1 修复层内权限警示条改回 block（修复混合文本/strong 被 flex 横排重叠）
+    const fixLayer = css.slice(css.indexOf('v0.60.1 真机 CDP 目检修复层'));
+    assert.ok(fixLayer.length > 0, '应存在 v0.60.1 修复层注释标记');
+    assert.ok(/\.stdsh-perm-warn\s*\{[^}]*display:\s*block/.test(fixLayer), '权限警示条应在修复层 display:block');
+
+    // 3) 修复层末尾横屏小高度块必须重新紧凑 composer（覆盖通用层对旧横屏值的后写覆盖）
+    assert.ok(
+        /@media\s*\(max-height:\s*500px\)\s*and\s*\(orientation:\s*landscape\)[\s\S]*?\.stdsh-composer-card\s*\{[^}]*padding:\s*6px\s+9px/.test(fixLayer),
+        '横屏修复块应紧凑 .stdsh-composer-card padding',
+    );
+    assert.ok(
+        /@media\s*\(max-height:\s*500px\)\s*and\s*\(orientation:\s*landscape\)[\s\S]*?\.stdsh-composer\s*\{[^}]*padding:\s*5px\s+10px/.test(fixLayer),
+        '横屏修复块应紧凑 .stdsh-composer 外层 padding',
+    );
+
+    // 4) checkbox 深色定制：appearance:none + 选中 SVG 对勾（面板内与 body 模态）
+    assert.ok(/input\[type="checkbox"\][^}]*appearance:\s*none/.test(css), 'checkbox 应 appearance:none 深色定制');
+    assert.ok(
+        /input\[type="checkbox"\]:checked[^}]*background-image:\s*url\("data:image\/svg\+xml/.test(css),
+        '选中 checkbox 应有 SVG 对勾背景图',
+    );
+
+    // 5) [hidden] 通用保护：作者 display 不得覆盖 UA display:none（修 aigen 空结果绿条）
+    assert.ok(
+        /\.stdsh-panel\s+\[hidden\][^}]*display:\s*none\s*!important/.test(css),
+        '应保护 panel 内 [hidden] 不被 display 覆盖',
+    );
+    assert.ok(
+        /\.stdsh-modal-mask\s+\[hidden\][^}]*display:\s*none\s*!important/.test(css),
+        '应保护 body 模态内 [hidden] 不被 display 覆盖',
+    );
+
+    // 6) timeline / web-tools 两个 body 模态补 Escape 关闭（与 mcp/goal/tool-plugins 一致）
+    const timeline = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'timeline.js'), 'utf8');
+    const web = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'web-tools.js'), 'utf8');
+    for (const [name, src, closeFn] of [
+        ['timeline', timeline, 'closeTimeline'],
+        ['web-tools', web, 'closeWeb'],
+    ]) {
+        assert.ok(src.includes("e.key === 'Escape'"), `${name} 应在 Escape 时关闭`);
+        assert.ok(src.includes(`addEventListener('keydown', on${closeFn.slice(5)}Key)`), `${name} 应注册 keydown 监听`);
+        assert.ok(src.includes(`removeEventListener('keydown', on${closeFn.slice(5)}Key)`), `${name} close 应移除 keydown 监听`);
+        assert.ok(src.includes(closeFn), `${name} 应有统一 close 函数`);
+    }
 });

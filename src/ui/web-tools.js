@@ -193,8 +193,11 @@ export function openWebToolsManager(ctx, deps = {}) {
         }
     });
 
-    $('stdsh-web-close').addEventListener('click', () => overlay.remove());
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    const onWebKey = (e) => { if (e.key === 'Escape') closeWeb(); };
+    const closeWeb = () => { overlay.remove(); document.removeEventListener('keydown', onWebKey); };
+    $('stdsh-web-close').addEventListener('click', closeWeb);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) closeWeb(); });
+    document.addEventListener('keydown', onWebKey);
 
     function showOutput(text) {
         outEl.textContent = text;
