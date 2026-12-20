@@ -103,6 +103,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let modelStreamEl = null;
     let modelIntentEl = null;
     let modelAutoTitleEl = null;
+    let modelRepeatGuardEl = null;
+    let modelRepeatThresholdsEl = null;
     let modelPermCurrentEl = null;
     let modelPermSessionOnlyEl = null;
     let modelPermWarnEl = null;
@@ -1743,6 +1745,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (modelStreamEl) modelStreamEl.checked = settings.chatStream === true;
         if (modelIntentEl) modelIntentEl.checked = settings.chatIntentFirst !== false;
         if (modelAutoTitleEl) modelAutoTitleEl.checked = settings.chatAutoTitle !== false;
+        if (modelRepeatGuardEl) modelRepeatGuardEl.checked = settings.repeatGuardEnabled !== false;
+        if (modelRepeatThresholdsEl) {
+            modelRepeatThresholdsEl.value = Array.isArray(settings.repeatGuardThresholds) && settings.repeatGuardThresholds.length
+                ? settings.repeatGuardThresholds.join(',') : '3,5,8';
+            modelRepeatThresholdsEl.disabled = settings.repeatGuardEnabled === false;
+        }
         if (modelPlanEl) modelPlanEl.checked = refreshPlanModeUI();
         if (modelSubagentEl) modelSubagentEl.checked = settings.subagentEnabled !== false;
         if (modelSkillsEl) modelSkillsEl.checked = settings.skillsEnabled !== false;
@@ -2721,6 +2729,15 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                             <input type="checkbox" id="stdsh-model-skills">
                             <span>技能系统（模型可经 skill 工具按名加载酒馆创作规范与 ST DSH 工作流技能；目录渐进披露，关闭后不注入技能目录）</span>
                         </label>
+                        <label class="stdsh-model-check">
+                            <input type="checkbox" id="stdsh-model-repeat-guard">
+                            <span>重复调用护栏（模型用完全相同参数连续重复调用同一工具时，下一步注入温和 / 详细提醒；只提醒不阻断，默认阈值 3,5,8）</span>
+                        </label>
+                        <div class="stdsh-model-field" id="stdsh-repeat-threshold-field">
+                            <label class="stdsh-model-field-label">重复提醒阈值（逗号分隔整数，≥2，如 3,5,8；首档温和、后续详细）
+                                <input type="text" class="stdsh-model-input" id="stdsh-model-repeat-thresholds" inputmode="numeric" placeholder="3,5,8" autocomplete="off">
+                            </label>
+                        </div>
                         <div class="stdsh-model-field stdsh-perm-field">
                             <label class="stdsh-model-field-label">工具权限模式
                                 <span class="stdsh-perm-current" id="stdsh-perm-current">标准</span>
@@ -2852,6 +2869,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         modelStreamEl = root.querySelector('#stdsh-model-stream');
         modelIntentEl = root.querySelector('#stdsh-model-intent');
         modelAutoTitleEl = root.querySelector('#stdsh-model-autotitle');
+        modelRepeatGuardEl = root.querySelector('#stdsh-model-repeat-guard');
+        modelRepeatThresholdsEl = root.querySelector('#stdsh-model-repeat-thresholds');
         modelPermCurrentEl = root.querySelector('#stdsh-perm-current');
         modelPermSessionOnlyEl = root.querySelector('#stdsh-perm-session-only');
         modelPermWarnEl = root.querySelector('#stdsh-perm-warn');
@@ -3130,6 +3149,25 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             s.chatAutoTitle = modelAutoTitleEl.checked;
             saveSettings();
             registerStAdapter();
+        });
+        modelRepeatGuardEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.repeatGuardEnabled = modelRepeatGuardEl.checked;
+            saveSettings();
+            if (modelRepeatThresholdsEl) modelRepeatThresholdsEl.disabled = !modelRepeatGuardEl.checked;
+            ctx.repeatGuard?.configure?.({ enabled: s.repeatGuardEnabled });
+        });
+        modelRepeatThresholdsEl?.addEventListener('change', () => {
+            const parsed = String(modelRepeatThresholdsEl.value || '')
+                .split(/[,，\s]+/)
+                .map(x => parseInt(x, 10))
+                .filter(n => Number.isInteger(n) && n >= 2);
+            const thresholds = parsed.length ? [...new Set(parsed)].sort((a, b) => a - b) : [3, 5, 8];
+            const s = getSettings();
+            s.repeatGuardThresholds = thresholds;
+            modelRepeatThresholdsEl.value = thresholds.join(',');
+            saveSettings();
+            ctx.repeatGuard?.configure?.({ thresholds });
         });
         modelModalEl?.querySelector('.stdsh-perm-seg')?.addEventListener('click', (e) => {
             const btn = e.target.closest?.('[data-perm]');

@@ -9,7 +9,7 @@ import { createContext, mountDsh } from './src/dsh/index.js';
 import { createStLlmAdapter } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.54.1';
+const VERSION = '0.55.0';
 
 function initialize() {
     loadSettings();
@@ -55,6 +55,14 @@ function initialize() {
             fetchMaxChars: Number(settings.webFetchMaxChars) || 12000,
             searchMaxResults: Number(settings.webSearchMaxResults) || 8,
             searchSummaryChars: Number(settings.webSearchSummaryChars) || 600,
+        },
+        repeatGuard: {
+            enabled: settings.repeatGuardEnabled !== false,
+            thresholds: Array.isArray(settings.repeatGuardThresholds) ? settings.repeatGuardThresholds : [3, 5, 8],
+            include: Array.isArray(settings.repeatGuardInclude) ? settings.repeatGuardInclude : [],
+            exclude: Array.isArray(settings.repeatGuardExclude) ? settings.repeatGuardExclude : [],
+            restartCountAfter: Array.isArray(settings.repeatGuardRestartAfter) ? settings.repeatGuardRestartAfter : [],
+            argumentsPreviewChars: Number(settings.repeatGuardPreviewChars) || 500,
         },
     });
 

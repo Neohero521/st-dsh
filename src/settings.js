@@ -77,6 +77,13 @@ export const DEFAULT_SETTINGS = {
     webFetchMaxChars: 12000,
     webSearchMaxResults: 8,
     webSearchSummaryChars: 600,
+    // v0.55.0 重复工具调用护栏（精简移植 dsh guard/repeat-tool-reminder；只提醒不否决，阈值默认 [3,5,8]）
+    repeatGuardEnabled: true,          // 重复调用提醒总开关（关闭后 post-execute 不计数、pre-step 不注入）
+    repeatGuardThresholds: [3, 5, 8],  // 连续重复次数触发阈值（整数≥2，去重升序；首档温和、后续详细）
+    repeatGuardInclude: [],            // 仅跟踪这些工具名（* 通配；空=全部跟踪）
+    repeatGuardExclude: [],           // 透明工具名（* 通配；既不计数也不重置）
+    repeatGuardRestartAfter: [],       // 成功调用即删链的工具名（如 wait/job 读状态；* 通配）
+    repeatGuardPreviewChars: 500,      // 详细提醒参数预览最大字符数（链 key 始终用完整参数）
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

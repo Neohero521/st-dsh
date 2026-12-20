@@ -26,6 +26,7 @@ import { SessionQueryService } from './session-query.js';
 import { WebToolsService } from './web-tools.js';
 import { PersistenceService } from './persistence.js';
 import { TodoService } from './todo.js';
+import { RepeatGuardService } from './repeat-guard.js';
 import { registerEchoTool } from '../tools/echo.js';
 import { registerTodoTool } from '../tools/todo.js';
 import { registerBuiltinTools } from '../tools/builtin.js';
@@ -71,6 +72,7 @@ export { SessionQueryService, sessionQueryPlugin, SESSION_QUERY_ERROR_CODES, nor
 export { registerSessionQueryTools, SESSION_SEARCH_NAME, SESSION_READ_NAME, SESSION_REFERENCE_NAME } from '../tools/session-query.js';
 export { WebToolsService, webToolsPlugin, WEB_TOOLS_ERROR_CODES, WEB_SEARCH_PROVIDERS, normalizeWebUrl, htmlToText, decodeHtmlEntities, extractHtmlTitle, parseSearxngResults, parseDuckDuckGoResults, normalizeSearchResponse, buildFetchOutput, buildSearchOutput } from './web-tools.js';
 export { registerWebTools, WEB_FETCH_NAME, WEB_SEARCH_NAME } from '../tools/web.js';
+export { RepeatGuardService, repeatGuardPlugin, DEFAULT_REPEAT_GUARD_CONFIG, GENTLE_REMINDER, sortJsonValue, canonicalize, wildcardToRegExp, validateThresholds, normalizeThresholds, normalizePatternList, previewArguments, normalizeRepeatGuardConfig, isToolTracked, advanceRepeatChain, buildDetailedReminder } from './repeat-guard.js';
 export { compactSession, recoverStaleCompactionLocks, DEFAULT_KEEP_RECENT, SUMMARY_MAX_TOKENS, DEFAULT_TOOL_RESULT_MAX_CHARS, serializeEventsForSummary, heuristicSummary, buildCompactMessages } from './compact.js';
 export { pruneToolResultText, pruneSessionToolResults, getPrunedContentMap, codePointLength, PRUNE_MARKER, DEFAULT_PRUNE_CONFIG } from './tool-result-pruner.js';
 export { offloadImagesInContent, offloadSessionImages, getOffloadedSeqSet, blocksToPlainText, IMAGE_PLACEHOLDER } from './image-offload.js';
@@ -106,6 +108,7 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {boolean} [options.sessionQueryTool=true] 是否注册 session_search/read/reference 只读工具
  * @param {object} [options.webTools] WebToolsService 配置 { enabled, fetchEnabled, searchEnabled, searchProvider, searxngBaseUrl, fetchMaxChars, searchMaxResults, searchSummaryChars, timeoutMs, preferStProxy }
  * @param {boolean} [options.webTool=true] 是否注册 web_fetch/web_search 只读工具
+ * @param {object} [options.repeatGuard] RepeatGuardService 配置 { enabled, thresholds, include, exclude, restartCountAfter, argumentsPreviewChars }
  * @param {object} [options.todo] TodoService 配置 { allowParallelInProgress }
  * @param {boolean} [options.todoTool=true] 是否注册 todo_write 工具
  * @param {boolean} [options.builtinTools=true] 是否注册 calculator/datetime 内置工具
@@ -125,6 +128,8 @@ export function mountDsh(ctx, options = {}) {
     root.plugin(AgentLoopService, options.loop || {});
     // 审批在工具管线之后挂载（pre-execute 监听器按注册顺序执行，approval 需在 execute 前决策）
     root.plugin(ApprovalService, options.approval || {});
+    // 重复工具调用护栏（post-execute 观察入队 + pre-step 瞬态提醒注入；只提醒不否决，v0.55.0）
+    root.plugin(RepeatGuardService, options.repeatGuard || {});
     // 澄清提问服务（ask_user_question 工具依赖它，需在注册工具前挂载）
     root.plugin(UserQuestionsService, options.questions || {});
     // 通用动作卡服务（action_card 工具依赖它，需在注册工具前挂载；与 questions/approval 同构交互 seam）

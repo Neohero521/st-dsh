@@ -113,6 +113,11 @@ export const ACTION_CARDS_EVENTS = {
     CARD_UPDATED: 'action-cards/updated',      // emit：进度等卡片状态更新（不结算）
 };
 
+// 工具护栏域（v0.55.0 重复调用提醒；只观察增强，绝不否决/改写工具调用）。
+export const GUARD_EVENTS = {
+    REPEAT_REMINDER: 'guard/repeat-reminder', // emit：检测到连续重复调用并生成提醒（UI 可渲染轻量提示）
+};
+
 export const ALL_EVENTS = {
     ...SESSION_EVENTS,
     ...AGENT_EVENTS,
@@ -120,6 +125,7 @@ export const ALL_EVENTS = {
     ...APPROVAL_EVENTS,
     ...USER_QUESTIONS_EVENTS,
     ...ACTION_CARDS_EVENTS,
+    ...GUARD_EVENTS,
     ...TODO_EVENTS,
     ...SUBAGENT_EVENTS,
     ...SKILL_EVENTS,
