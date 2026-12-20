@@ -39,6 +39,7 @@ export const DEFAULT_SETTINGS = {
     chatStream: false,         // 对话回复流式总开关：true=请求 should_stream + 逐字动画；false=非流式一次性返回
     chatIntentFirst: true,      // v0.39.2 意图先行：回复前先输出【意图分析/执行计划】，UI 折叠为思考卡；false=关闭协议注入
     chatAutoTitle: true,        // v0.42.0 首条消息后经当前通道异步生成 ≤20 字会话标题；手动重命名后锁定，失败回退首条消息派生
+    permissionMode: 'standard', // v0.43.0 工具权限模式：safe=低危也审批 / standard=低危自动·中高危确认 / full=全自动·中高危审计（纯浏览器扩展，无 OS 沙箱）
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

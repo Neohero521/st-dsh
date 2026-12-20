@@ -12,7 +12,13 @@
 // 对中高危工具调用 approval.request；UI 监听 approval/request 事件渲染卡片，
 // 用户点击后调用 ctx.approval.resolve(requestId, decision)。
 
-import { TOOL_EVENTS, APPROVAL_EVENTS } from './events.js';
+import { TOOL_EVENTS, APPROVAL_EVENTS, SESSION_EVENTS } from './events.js';
+import {
+    normalizePermissionMode,
+    modeToApprovalConfig,
+    resolveToolPolicy,
+    buildAuditEntry,
+} from './permission-policy.js';
 
 export const APPROVAL_DECISIONS = {
     ALLOWED_ONCE: 'allowed-once',
@@ -38,14 +44,27 @@ function normalizeRisk(risk) {
 export class ApprovalService {
     constructor(ctx, config = {}) {
         this.ctx = ctx;
-        this.config = {
-            autoApproveLow: config.autoApproveLow !== false,
-            defaultDenyHigh: config.defaultDenyHigh !== false,
-        };
+        // 权限模式：显式传入 permissionMode 时以三档映射为权威；否则沿用旧 autoApproveLow/defaultDenyHigh 配置（向后兼容旧装配与 Node 测试）。
+        this._modeExplicit = config.permissionMode !== undefined && config.permissionMode !== null;
+        this.permissionMode = normalizePermissionMode(config.permissionMode, 'standard');
+        if (this._modeExplicit) {
+            const mapped = modeToApprovalConfig(this.permissionMode);
+            this.config = { autoApproveLow: mapped.autoApproveLow, defaultDenyHigh: mapped.defaultDenyHigh };
+        } else {
+            this.config = {
+                autoApproveLow: config.autoApproveLow !== false,
+                defaultDenyHigh: config.defaultDenyHigh !== false,
+            };
+        }
         /** @type {Map<string, {resolve:(d:string)=>void, request:object}>} */
         this.pending = new Map();
         /** 本会话内“始终允许”的工具名集合。 */
         this.alwaysAllow = new Set();
+        /** 逐会话权限覆盖：sessionId -> safe|standard|full（优先于全局 permissionMode）。 */
+        this.sessionModes = new Map();
+        /** 审计日志（内存最近 auditLimit 条；同时 append 到会话事件持久化）。 */
+        this.auditLog = [];
+        this.auditLimit = Number.isFinite(config.auditLimit) ? config.auditLimit : 200;
         this.requestCounter = 0;
         ctx.service('approval', this);
 
@@ -77,15 +96,81 @@ export class ApprovalService {
         });
     }
 
-    /** 更新运行时配置（设置变更后调用）。 */
+    /** 更新运行时配置（设置变更后调用）。permissionMode 切换会同步映射 autoApproveLow/defaultDenyHigh。 */
     configure(patch = {}) {
+        if (patch.permissionMode !== undefined && patch.permissionMode !== null) {
+            this.permissionMode = normalizePermissionMode(patch.permissionMode, this.permissionMode);
+            this._modeExplicit = true;
+            const mapped = modeToApprovalConfig(this.permissionMode);
+            this.config.autoApproveLow = mapped.autoApproveLow;
+            this.config.defaultDenyHigh = mapped.defaultDenyHigh;
+        }
         if (typeof patch.autoApproveLow === 'boolean') this.config.autoApproveLow = patch.autoApproveLow;
         if (typeof patch.defaultDenyHigh === 'boolean') this.config.defaultDenyHigh = patch.defaultDenyHigh;
+        if (Number.isFinite(patch.auditLimit)) this.auditLimit = patch.auditLimit;
+    }
+
+    /** 设置某会话的权限模式覆盖（mode 传 null/空清除覆盖，回退全局）。 */
+    setSessionMode(sessionId, mode) {
+        const id = String(sessionId || '');
+        if (!id) return false;
+        if (mode === null || mode === undefined || mode === '') {
+            return this.sessionModes.delete(id);
+        }
+        const normalized = normalizePermissionMode(mode, null);
+        if (!normalized) return false;
+        this.sessionModes.set(id, normalized);
+        return true;
+    }
+
+    /** 读取某会话的有效权限模式（会话覆盖优先，否则全局）。 */
+    getSessionMode(sessionId) {
+        const id = String(sessionId || '');
+        if (id && this.sessionModes.has(id)) return this.sessionModes.get(id);
+        return this.permissionMode;
+    }
+
+    /** 清除某会话的权限覆盖。 */
+    clearSessionMode(sessionId) {
+        return this.sessionModes.delete(String(sessionId || ''));
+    }
+
+    /** 某会话是否存在独立权限覆盖条目（即使值与全局相同也算）。 */
+    isSessionOverridden(sessionId) {
+        return this.sessionModes.has(String(sessionId || ''));
+    }
+
+    /** 审计记录查询（默认最近 50 条，可按 sessionId 过滤）。 */
+    getAuditLog({ sessionId = null, limit = 50 } = {}) {
+        const rows = sessionId ? this.auditLog.filter((e) => e.sessionId === sessionId) : this.auditLog;
+        return rows.slice(0, Math.max(0, limit));
     }
 
     /** 清空“始终允许”记忆。 */
     resetAlways() {
         this.alwaysAllow.clear();
+    }
+
+    /** 写入一条审计：内存环形缓冲 + 实时事件 + 追加到会话持久事件（不进模型历史）。 */
+    _recordAudit(req, effectiveMode) {
+        const entry = buildAuditEntry({
+            name: req.name,
+            risk: req.risk,
+            mode: effectiveMode,
+            sessionId: req.session?.id || null,
+            callId: req.callId,
+            arguments: req.arguments,
+            decision: 'auto-allowed',
+        });
+        this.auditLog.unshift(entry);
+        if (this.auditLog.length > this.auditLimit) this.auditLog.length = this.auditLimit;
+        this.ctx.emit(APPROVAL_EVENTS.APPROVAL_AUDIT, entry);
+        try {
+            if (req.session && typeof req.session.append === 'function') {
+                req.session.append(SESSION_EVENTS.APPROVAL_AUDIT, entry);
+            }
+        } catch { /* 会话不可写时仅保留内存审计 */ }
+        return entry;
     }
 
     /**
@@ -102,17 +187,27 @@ export class ApprovalService {
             return Promise.resolve(APPROVAL_DECISIONS.ALLOWED_ALWAYS);
         }
 
-        // 2) 低危且开启自动放行
-        if (risk === 'low' && this.config.autoApproveLow) {
+        // 2) 权限策略：会话覆盖优先于全局模式；旧装配（未显式传 mode）下 low 仍以 autoApproveLow 为准。
+        const effectiveMode = this.getSessionMode(req.session?.id);
+        const policy = resolveToolPolicy({ mode: this.permissionMode, risk, sessionMode: effectiveMode });
+        let action = policy.action;
+        if (!this._modeExplicit && risk === 'low') {
+            action = this.config.autoApproveLow ? 'allow' : 'ask';
+        }
+
+        // 3) 策略放行：standard 低危 / full 全部；full 中高危额外写审计。
+        if (action === 'allow') {
+            if (policy.audit) this._recordAudit(req, effectiveMode);
             return Promise.resolve(APPROVAL_DECISIONS.ALLOWED_ONCE);
         }
 
-        // 3) 中高危（或关闭自动放行的低危）：需要 UI 决策
+        // 4) 需要 UI 决策（safe 全量 / standard 中高危 / 关闭自动放行的低危）
         const requestId = `apr_${Date.now().toString(36)}_${++this.requestCounter}`;
         const request = {
             requestId,
             name,
             risk,
+            mode: effectiveMode,
             arguments: req.arguments || {},
             callId: req.callId || null,
             sessionId: req.session?.id || null,

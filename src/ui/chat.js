@@ -10,6 +10,7 @@ import { createStLlmAdapter, createSessionTitleGenerator } from '../planner.js';
 import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel, reduceTodos } from './chat-model.js';
 import { renderMarkdown } from './markdown.js';
 import { extractIntentCard, intentCardSummary } from '../dsh/intent-card.js';
+import { PERMISSION_MODE_META, normalizePermissionMode } from '../dsh/permission-policy.js';
 import { createCommandRegistry, matchCommands, matchCommandParams, commandArgHint, parseCommand } from './commands.js';
 import { exportSessionText, safeSessionFileName } from '../dsh/session-export.js';
 import { compactSession } from '../dsh/compact.js';
@@ -94,6 +95,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let modelStreamEl = null;
     let modelIntentEl = null;
     let modelAutoTitleEl = null;
+    let modelPermCurrentEl = null;
+    let modelPermSessionOnlyEl = null;
+    let modelPermWarnEl = null;
+    let modelPermAuditToggleEl = null;
+    let modelPermAuditEl = null;
+    let modelPermAuditCountEl = null;
     let modelComposerBtn = null;
 
     // v0.10.0 @ 引用弹层
@@ -1383,6 +1390,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (modelStreamEl) modelStreamEl.checked = settings.chatStream === true;
         if (modelIntentEl) modelIntentEl.checked = settings.chatIntentFirst !== false;
         if (modelAutoTitleEl) modelAutoTitleEl.checked = settings.chatAutoTitle !== false;
+        refreshPermissionPicker();
         updateTavernHelperEnabled();
         modelModalEl.removeAttribute('hidden');
         setTimeout(() => { try { modelMaxTokensEl?.focus?.(); } catch { /* ignore */ } }, 40);
@@ -1390,6 +1398,78 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
     function closeModelPicker() {
         modelModalEl?.setAttribute('hidden', '');
+    }
+
+    /** 当前弹窗 seg 选中的权限模式（兜底全局设置）。 */
+    function currentSelectedPermMode() {
+        const active = modelModalEl?.querySelector('.stdsh-perm-opt[aria-checked="true"]');
+        return normalizePermissionMode(active?.dataset?.perm, getSettings().permissionMode || 'standard');
+    }
+
+    /** 刷新权限模式弹窗：seg 选中态、当前模式文案、full 警示、会话覆盖勾选、审计计数。 */
+    function refreshPermissionPicker() {
+        if (!modelModalEl) return;
+        const settings = getSettings();
+        const globalMode = normalizePermissionMode(settings.permissionMode, 'standard');
+        const overridden = !!(currentSessionId && ctx.approval?.isSessionOverridden?.(currentSessionId));
+        const sessionMode = overridden ? ctx.approval.getSessionMode(currentSessionId) : null;
+        const activeMode = overridden ? sessionMode : globalMode;
+
+        modelModalEl.querySelectorAll('.stdsh-perm-opt').forEach((btn) => {
+            const on = btn.dataset.perm === activeMode;
+            btn.classList.toggle('is-active', on);
+            btn.setAttribute('aria-checked', on ? 'true' : 'false');
+        });
+        if (modelPermCurrentEl) {
+            const meta = PERMISSION_MODE_META[activeMode];
+            modelPermCurrentEl.textContent = `${meta?.label || activeMode}${overridden ? ' · 本会话覆盖' : ''}`;
+            modelPermCurrentEl.classList.toggle('is-danger', activeMode === 'full');
+        }
+        if (modelPermSessionOnlyEl) modelPermSessionOnlyEl.checked = overridden;
+        if (modelPermWarnEl) modelPermWarnEl.hidden = activeMode !== 'full';
+        if (modelPermAuditCountEl) {
+            const n = ctx.approval?.getAuditLog?.({ limit: 50 }).length || 0;
+            modelPermAuditCountEl.textContent = n ? `内存最近 ${n} 条（完整记录随会话持久化）` : '';
+        }
+        if (modelPermAuditEl && !modelPermAuditEl.hidden) renderPermissionAudit();
+    }
+
+    /** 应用权限模式：勾选「仅当前会话」走会话覆盖，否则写全局并即时生效。 */
+    function applyPermissionMode(mode) {
+        const normalized = normalizePermissionMode(mode, 'standard');
+        const sessionOnly = !!modelPermSessionOnlyEl?.checked && !!currentSessionId;
+        if (sessionOnly) {
+            ctx.approval?.setSessionMode?.(currentSessionId, normalized);
+        } else {
+            if (currentSessionId) ctx.approval?.clearSessionMode?.(currentSessionId);
+            const s = getSettings();
+            s.permissionMode = normalized;
+            saveSettings();
+            ctx.approval?.configure?.({ permissionMode: normalized });
+            registerStAdapter();
+        }
+        refreshPermissionPicker();
+    }
+
+    /** 渲染审计列表（内存最近 30 条；完整记录在会话事件中持久化）。 */
+    function renderPermissionAudit() {
+        if (!modelPermAuditEl) return;
+        const rows = ctx.approval?.getAuditLog?.({ limit: 30 }) || [];
+        if (!rows.length) {
+            modelPermAuditEl.innerHTML = '<div class="stdsh-perm-audit-empty">暂无审计记录。仅「全自动」档放行中高危工具时会写入审计（随会话持久化）。</div>';
+            return;
+        }
+        modelPermAuditEl.innerHTML = rows.map((e) => {
+            const t = new Date(e.time).toLocaleTimeString('zh-CN', { hour12: false });
+            const riskCls = e.risk === 'high' ? 'stdsh-perm-audit-risk-high' : e.risk === 'medium' ? 'stdsh-perm-audit-risk-medium' : '';
+            return `<div class="stdsh-perm-audit-row">
+                <span class="stdsh-perm-audit-time">${escapeHtml(t)}</span>
+                <span class="stdsh-perm-audit-risk ${riskCls}">${escapeHtml(e.risk)}</span>
+                <span class="stdsh-perm-audit-tool">${escapeHtml(e.tool)}</span>
+                <span class="stdsh-perm-audit-mode">${escapeHtml(e.mode)}</span>
+                <code class="stdsh-perm-audit-args">${escapeHtml(e.argumentsPreview || '')}</code>
+            </div>`;
+        }).join('');
     }
 
     /** 清空当前会话事件（保留会话 id 与持久化索引），供 /clear 命令调用。 */
@@ -2199,6 +2279,35 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                             <input type="checkbox" id="stdsh-model-autotitle">
                             <span>AI 自动标题（首条消息后经当前通道生成 ≤20 字会话标题；手动重命名后锁定，生成失败自动回退首条消息摘要）</span>
                         </label>
+                        <div class="stdsh-model-field stdsh-perm-field">
+                            <label class="stdsh-model-field-label">工具权限模式
+                                <span class="stdsh-perm-current" id="stdsh-perm-current">标准</span>
+                            </label>
+                            <div class="stdsh-perm-seg" role="radiogroup" aria-label="工具权限模式">
+                                <button type="button" class="stdsh-perm-opt" data-perm="safe" role="radio" aria-checked="false">
+                                    <span class="stdsh-perm-opt-label">保守</span>
+                                    <span class="stdsh-perm-opt-desc">低危也确认</span>
+                                </button>
+                                <button type="button" class="stdsh-perm-opt" data-perm="standard" role="radio" aria-checked="false">
+                                    <span class="stdsh-perm-opt-label">标准</span>
+                                    <span class="stdsh-perm-opt-desc">低危自动·高危确认</span>
+                                </button>
+                                <button type="button" class="stdsh-perm-opt stdsh-perm-opt-danger" data-perm="full" role="radio" aria-checked="false">
+                                    <span class="stdsh-perm-opt-label">全自动</span>
+                                    <span class="stdsh-perm-opt-desc">全部自动·高危审计</span>
+                                </button>
+                            </div>
+                            <label class="stdsh-model-check">
+                                <input type="checkbox" id="stdsh-perm-session-only">
+                                <span>仅对当前会话覆盖（不改变全局默认；取消勾选即恢复全局模式）</span>
+                            </label>
+                            <div class="stdsh-perm-warn" id="stdsh-perm-warn" hidden>⚠ 全自动模式：模型可不经确认执行高危工具（写文件 / 执行命令 / 改设置等）。本扩展运行在酒馆页面内，<b>没有操作系统级沙箱</b>；审计仅记录、不拦截，风险由你承担。</div>
+                            <div class="stdsh-perm-audit-head">
+                                <button type="button" class="stdsh-btn stdsh-perm-audit-toggle" id="stdsh-perm-audit-toggle">查看最近审计</button>
+                                <span class="stdsh-perm-audit-count" id="stdsh-perm-audit-count"></span>
+                            </div>
+                            <div class="stdsh-perm-audit" id="stdsh-perm-audit" hidden></div>
+                        </div>
                         <p class="stdsh-hint">默认「读取当前预设」走 ST 原生完整预设管线 generateQuietPrompt（真正套用当前预设的提示词模板 / 采样 / 角色 / 世界书，不依赖酒馆助手，请求层非流式）；关闭它则走纯净 generateRaw（只发插件协议与历史，不套预设模板）。勾选「酒馆助手增强通道」且已装 JS-Slash-Runner 时改用酒馆助手 generate（真流式 / 结构化隔离）。若提示 reasoning_content / 模型退役 / Gone，请在酒馆「API 连接」更换模型。</p>
                     </div>
                     <div class="stdsh-model-actions">
@@ -2297,6 +2406,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         modelStreamEl = root.querySelector('#stdsh-model-stream');
         modelIntentEl = root.querySelector('#stdsh-model-intent');
         modelAutoTitleEl = root.querySelector('#stdsh-model-autotitle');
+        modelPermCurrentEl = root.querySelector('#stdsh-perm-current');
+        modelPermSessionOnlyEl = root.querySelector('#stdsh-perm-session-only');
+        modelPermWarnEl = root.querySelector('#stdsh-perm-warn');
+        modelPermAuditToggleEl = root.querySelector('#stdsh-perm-audit-toggle');
+        modelPermAuditEl = root.querySelector('#stdsh-perm-audit');
+        modelPermAuditCountEl = root.querySelector('#stdsh-perm-audit-count');
         modelComposerBtn = root.querySelector('#stdsh-chat-model');
         todoPanelEl = root.querySelector('#stdsh-todo-panel');
         todoListEl = root.querySelector('#stdsh-todo-list');
@@ -2531,6 +2646,29 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             s.chatAutoTitle = modelAutoTitleEl.checked;
             saveSettings();
             registerStAdapter();
+        });
+        modelModalEl?.querySelector('.stdsh-perm-seg')?.addEventListener('click', (e) => {
+            const btn = e.target.closest?.('[data-perm]');
+            if (!btn) return;
+            applyPermissionMode(btn.dataset.perm);
+        });
+        modelPermSessionOnlyEl?.addEventListener('change', () => {
+            const globalMode = normalizePermissionMode(getSettings().permissionMode, 'standard');
+            if (modelPermSessionOnlyEl.checked) {
+                // 建立覆盖条目（初始取当前 seg 模式），随后点 seg 即只改本会话。
+                const mode = currentSelectedPermMode();
+                if (currentSessionId) ctx.approval?.setSessionMode?.(currentSessionId, mode);
+            } else {
+                if (currentSessionId) ctx.approval?.clearSessionMode?.(currentSessionId);
+                ctx.approval?.configure?.({ permissionMode: globalMode });
+            }
+            refreshPermissionPicker();
+        });
+        modelPermAuditToggleEl?.addEventListener('click', () => {
+            if (!modelPermAuditEl) return;
+            const willOpen = modelPermAuditEl.hidden;
+            modelPermAuditEl.hidden = !willOpen;
+            if (willOpen) renderPermissionAudit();
         });
 
         inputEl.addEventListener('keydown', (e) => {

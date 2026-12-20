@@ -11,6 +11,7 @@ import { LlmService } from './llm.js';
 import { AgentRegistry } from './agents.js';
 import { AgentLoopService } from './agent-loop.js';
 import { ApprovalService } from './approval.js';
+import { PERMISSION_MODES, PERMISSION_MODE_META, PERMISSION_MODE_ORDER, normalizePermissionMode, modeToApprovalConfig, resolveToolPolicy, buildAuditEntry } from './permission-policy.js';
 import { UserQuestionsService } from './user-questions.js';
 import { SessionTitleService } from './session-title.js';
 import { PersistenceService } from './persistence.js';
@@ -30,6 +31,7 @@ export { LlmService } from './llm.js';
 export { AgentRegistry, AgentHandle } from './agents.js';
 export { AgentLoopService } from './agent-loop.js';
 export { ApprovalService, APPROVAL_DECISIONS, approvalPlugin } from './approval.js';
+export { PERMISSION_MODES, PERMISSION_MODE_META, PERMISSION_MODE_ORDER, normalizePermissionMode, modeToApprovalConfig, resolveToolPolicy, buildAuditEntry } from './permission-policy.js';
 export { UserQuestionsService, QUESTION_INTENTS, QUESTION_RESOLVE_KINDS, userQuestionsPlugin, normalizeQuestion, validateQuestions, normalizeAnswers, projectUserQuestions, buildQuestionRequest, formatAnswersForModel } from './user-questions.js';
 export { registerAskUserTool, ASK_USER_TOOL_NAME } from '../tools/ask-user.js';
 export { SessionTitleService, sessionTitlePlugin, TITLE_SOURCES, normalizeTitle, buildTitlePrompt, pickFirstUserText, shouldAutoTitle } from './session-title.js';
@@ -46,6 +48,7 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {boolean} [options.echo=true] 是否注册内置 echo 工具
  * @param {object} [options.approval] ApprovalService 配置 { autoApproveLow, defaultDenyHigh }
  * @param {object} [options.questions] UserQuestionsService 配置 { defaultTimeoutMs, noUiPolicy }
+ * @param {object} [options.approval] ApprovalService 配置 { permissionMode, autoApproveLow, defaultDenyHigh, auditLimit }
  * @param {object} [options.persistence] PersistenceService 配置 { enabled, backend, debounceMs }
  * @param {object} [options.titles] SessionTitleService 配置 { enabled, maxChars, generate }
  * @param {object} [options.todo] TodoService 配置 { allowParallelInProgress }

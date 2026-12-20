@@ -3014,3 +3014,61 @@ select.stdsh-model-input { appearance: auto; }
     .stdsh-aigen-actions .stdsh-btn { min-height: 42px; }
     .stdsh-aigen-field textarea { font-size: 16px; } /* 防 iOS 聚焦缩放 */
 }
+
+/* ------------------------------ v0.43.0 工具权限模式预设 ------------------------------ */
+.stdsh-perm-field { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1)); }
+.stdsh-perm-current { font-size: 12px; font-weight: 700; color: var(--stdsh-primary-hover, #7aaaff); margin-left: 6px; }
+.stdsh-perm-current.is-danger { color: #ff7a7a; }
+.stdsh-perm-seg { display: flex; gap: 6px; margin: 8px 0 10px; }
+.stdsh-perm-opt {
+    flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px;
+    padding: 9px 6px; min-height: 46px; border-radius: 10px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    background: rgba(255, 255, 255, 0.04); color: var(--SmartThemeBodyColor, #d7dce5);
+    cursor: pointer; transition: background 0.15s, border-color 0.15s, transform 0.05s;
+}
+.stdsh-perm-opt:active { transform: scale(0.98); }
+.stdsh-perm-opt-label { font-size: 13px; font-weight: 700; line-height: 1.2; }
+.stdsh-perm-opt-desc { font-size: 10.5px; opacity: 0.72; line-height: 1.25; text-align: center; }
+.stdsh-perm-opt.is-active {
+    border-color: var(--stdsh-primary, #5b8cff); background: rgba(91, 140, 255, 0.16); color: #fff;
+    box-shadow: inset 0 0 0 1px rgba(91, 140, 255, 0.35);
+}
+.stdsh-perm-opt-danger.is-active {
+    border-color: #ff6b6b; background: rgba(255, 107, 107, 0.16);
+    box-shadow: inset 0 0 0 1px rgba(255, 107, 107, 0.35);
+}
+.stdsh-perm-warn {
+    margin: 6px 0 8px; padding: 9px 10px; border-radius: 9px; font-size: 11.5px; line-height: 1.6;
+    color: #ffd2d2; background: rgba(255, 90, 90, 0.12); border: 1px solid rgba(255, 107, 107, 0.4);
+}
+.stdsh-perm-audit-head { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.stdsh-perm-audit-toggle { min-height: 34px; padding: 5px 12px; font-size: 12px; }
+.stdsh-perm-audit-count { font-size: 11px; opacity: 0.65; }
+.stdsh-perm-audit {
+    margin-top: 8px; max-height: 220px; overflow-y: auto;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
+    border-radius: 9px; background: rgba(0, 0, 0, 0.22);
+}
+.stdsh-perm-audit-empty { padding: 12px; font-size: 11.5px; opacity: 0.65; line-height: 1.6; }
+.stdsh-perm-audit-row {
+    display: grid; grid-template-columns: 64px 44px 1fr auto; gap: 6px; align-items: center;
+    padding: 7px 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); font-size: 11.5px;
+}
+.stdsh-perm-audit-row:last-child { border-bottom: 0; }
+.stdsh-perm-audit-time { opacity: 0.6; font-variant-numeric: tabular-nums; }
+.stdsh-perm-audit-risk { font-size: 10px; font-weight: 700; text-align: center; padding: 1px 0; border-radius: 5px; background: rgba(255, 255, 255, 0.08); }
+.stdsh-perm-audit-risk-high { color: #ff9a9a; background: rgba(255, 90, 90, 0.18); }
+.stdsh-perm-audit-risk-medium { color: #ffd479; background: rgba(255, 196, 80, 0.16); }
+.stdsh-perm-audit-tool { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stdsh-perm-audit-mode { font-size: 10px; opacity: 0.7; }
+.stdsh-perm-audit-args {
+    grid-column: 1 / -1; font-size: 10.5px; opacity: 0.6; white-space: pre-wrap; word-break: break-all;
+    background: rgba(0, 0, 0, 0.25); border-radius: 6px; padding: 5px 7px; margin: 0;
+}
+@media (max-width: 640px) {
+    .stdsh-perm-opt { min-height: 48px; padding: 8px 4px; }
+    .stdsh-perm-opt-desc { font-size: 10px; }
+    .stdsh-perm-audit-row { grid-template-columns: 58px 40px 1fr; }
+    .stdsh-perm-audit-mode { display: none; }
+}

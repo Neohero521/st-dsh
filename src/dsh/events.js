@@ -19,6 +19,7 @@ export const SESSION_EVENTS = {
     TODO_WRITE: 'todo/write', // 任务清单整体快照（log-only UI 状态，不进模型历史，对齐 dsh todo/write）
     COMPACTION_SUMMARY: 'compaction/summary', // 上下文压缩摘要（追加式，data.throughSeq 标记被覆盖边界，对齐官方 compaction/summary）
     SESSION_TITLE: 'session/title', // 会话标题更新（追加式 log-only 事件，data.title/source；不进模型历史）
+    APPROVAL_AUDIT: 'approval/audit', // 权限审计（full 档自动放行中高危）：追加式持久事件，随会话落盘，不进模型历史
 };
 
 // 任务清单实时域（UI 订阅；持久化与回放走 SESSION_EVENT 的 todo/write）。
@@ -56,6 +57,7 @@ export const TOOL_EVENTS = {
 export const APPROVAL_EVENTS = {
     APPROVAL_REQUEST: 'approval/request',   // emit：UI 监听后渲染审批卡片
     APPROVAL_RESOLVED: 'approval/resolved',   // emit：决策完成（allowed/rejected/cancelled）
+    APPROVAL_AUDIT: 'approval/audit',       // emit：full 档自动放行中高危的审计记录（实时域）
 };
 
 // 通用澄清提问域（对应 dsh interaction/user-questions + tool-ask-user 的浏览器精简版）。
