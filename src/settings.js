@@ -95,6 +95,15 @@ export const DEFAULT_SETTINGS = {
     stAutoSyncToChat: false,        // 总开关：助手最终回复自动写入当前 ST 聊天（默认关）
     stAutoSyncSkipManual: true,     // 本轮已成功调用 st_send_message 时不重复写入（防重复楼层）
     stAutoSyncStripIntent: true,    // 写入前剥离「意图分析/执行计划」思考区，只同步最终正文
+    // v0.59.0 大工具结果溢出（spill）：超长字符串工具结果落 IndexedDB，会话事件只留首尾预览+locator，
+    // 避免 localStorage 被完整工具输出撑爆；模型经 spill_read 按 locator 读回全文。
+    spillEnabled: true,             // 溢出总开关（IDB 不可用时自动降级内存/头尾裁剪，不阻断对话）
+    spillMaxInlineChars: 12000,     // 触发溢出的码点阈值（与 compactToolResultMaxChars 对齐）
+    spillHeadChars: 3000,           // 预览保留头部码点数
+    spillTailChars: 1200,           // 预览保留尾部码点数（页脚 locator 落在尾部）
+    spillReadMaxChars: 20000,       // spill_read 单次读回硬上限（码点）
+    spillRedactSecrets: false,      // spill_read 读回时是否对明显密钥模式脱敏（默认关）
+    spillDeleteOnSessionDelete: true, // 删除会话时清理其 IDB 溢出产物
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

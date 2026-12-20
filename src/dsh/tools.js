@@ -273,9 +273,12 @@ export class ToolsService {
                 outcome = { ok: false, code: classifyError(err, execCtx.signal), error: String(err?.message || err) };
             }
 
-            // 6) post-execute 环绕（可检查/替换结果）
+            // 6) post-execute 环绕（可检查/替换结果）。
+            //    必须把 waterfall 最终 outcome 写回局部变量：SpillService 等监听器会经
+            //    next({...payload, outcome:newOutcome}) 替换结果；若丢弃返回值，替换不会进入
+            //    6.5 JSON 清洗 / TOOLS_RESULT 事件 / results（v0.59.0 修复，此前替换被静默丢弃）。
             try {
-                await this.ctx.waterfall(TOOL_EVENTS.TOOLS_POST_EXECUTE, { ...base, outcome }, async payload => payload.outcome);
+                outcome = await this.ctx.waterfall(TOOL_EVENTS.TOOLS_POST_EXECUTE, { ...base, outcome }, async payload => payload.outcome);
             } catch (err) {
                 outcome = { ok: false, code: TOOL_ERROR_CODES.TOOL_ERROR, error: `post-execute 失败：${String(err?.message || err)}` };
             }

@@ -3382,3 +3382,21 @@ select.stdsh-model-input { appearance: auto; }
 @media (max-width: 600px) {
     .stdsh-autosync-sub { margin-left: 12px; padding-left: 10px; }
 }
+
+/* ============================================================
+   v0.59.0 大工具结果溢出（spill）：模型弹窗内子选项缩进 / 禁用态
+   复用 .stdsh-autosync-sub 的左竖线视觉；数值输入占满宽度，禁用时整体淡化。
+   ============================================================ */
+.stdsh-spill-sub {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 6px 0 2px 26px;
+    padding-left: 12px;
+    border-left: 2px solid var(--stdsh-border, rgba(148, 163, 184, 0.22));
+}
+.stdsh-spill-sub.is-disabled { opacity: 0.55; }
+.stdsh-spill-sub .stdsh-model-input { width: 100%; box-sizing: border-box; margin-top: 4px; }
+@media (max-width: 600px) {
+    .stdsh-spill-sub { margin-left: 12px; padding-left: 10px; }
+}

@@ -9,7 +9,7 @@ import { createContext, mountDsh } from './src/dsh/index.js';
 import { createStLlmAdapter } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.58.0';
+const VERSION = '0.59.0';
 
 function initialize() {
     loadSettings();
@@ -71,6 +71,16 @@ function initialize() {
             injectContext: settings.goalInjectContext !== false,
         },
         goalTool: settings.goalToolEnabled !== false,
+        spill: {
+            enabled: settings.spillEnabled !== false,
+            maxInlineChars: Number(settings.spillMaxInlineChars) || 12000,
+            headChars: Number(settings.spillHeadChars) || 3000,
+            tailChars: Number(settings.spillTailChars) || 1200,
+            readMaxChars: Number(settings.spillReadMaxChars) || 20000,
+            redactSecrets: settings.spillRedactSecrets === true,
+            deleteOnSessionDelete: settings.spillDeleteOnSessionDelete !== false,
+        },
+        spillTool: true,
     });
 
     // 2) 注册模型适配器：恒走酒馆 generateRaw（真实模型）；运行时 ensureAgent 会带酒馆上下文注入重新注册

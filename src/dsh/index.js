@@ -24,6 +24,7 @@ import { ToolPluginService } from './tool-plugins.js';
 import { McpServerService } from './mcp-client.js';
 import { SessionQueryService } from './session-query.js';
 import { WebToolsService } from './web-tools.js';
+import { SpillService } from './spill-service.js';
 import { PersistenceService } from './persistence.js';
 import { TodoService } from './todo.js';
 import { RepeatGuardService } from './repeat-guard.js';
@@ -41,6 +42,7 @@ import { registerToolPluginTool } from '../tools/tool-plugin.js';
 import { registerMcpTool } from '../tools/mcp.js';
 import { registerSessionQueryTools } from '../tools/session-query.js';
 import { registerWebTools } from '../tools/web.js';
+import { registerSpillReadTool } from '../tools/spill-read.js';
 
 export { createContext } from './context.js';
 export { Context } from './context.js';
@@ -74,6 +76,10 @@ export { SessionQueryService, sessionQueryPlugin, SESSION_QUERY_ERROR_CODES, nor
 export { registerSessionQueryTools, SESSION_SEARCH_NAME, SESSION_READ_NAME, SESSION_REFERENCE_NAME } from '../tools/session-query.js';
 export { WebToolsService, webToolsPlugin, WEB_TOOLS_ERROR_CODES, WEB_SEARCH_PROVIDERS, normalizeWebUrl, htmlToText, decodeHtmlEntities, extractHtmlTitle, parseSearxngResults, parseDuckDuckGoResults, normalizeSearchResponse, buildFetchOutput, buildSearchOutput } from './web-tools.js';
 export { registerWebTools, WEB_FETCH_NAME, WEB_SEARCH_NAME } from '../tools/web.js';
+export { SpillService, spillPlugin, SPILL_SERVICE_NAME } from './spill-service.js';
+export { registerSpillReadTool, SPILL_READ_NAME, SPILL_READ_ERROR_CODES } from '../tools/spill-read.js';
+export { DEFAULT_SPILL_CONFIG, resolveSpillConfig, shouldSpillText, buildSpillReplacement, buildSpillNotice, sanitizeName, sanitizeSessionId, buildLocator, parseLocator, estimateBytes, redactSecrets, SPILL_MARKER } from './spill.js';
+export { MemorySpillStore, IndexedDbSpillStore, createDefaultSpillStore, SpillStoreError, IDB_RETRIEVAL_HINT, MEM_RETRIEVAL_HINT } from './spill-store.js';
 export { RepeatGuardService, repeatGuardPlugin, DEFAULT_REPEAT_GUARD_CONFIG, GENTLE_REMINDER, sortJsonValue, canonicalize, wildcardToRegExp, validateThresholds, normalizeThresholds, normalizePatternList, previewArguments, normalizeRepeatGuardConfig, isToolTracked, advanceRepeatChain, buildDetailedReminder } from './repeat-guard.js';
 export { compactSession, recoverStaleCompactionLocks, DEFAULT_KEEP_RECENT, SUMMARY_MAX_TOKENS, DEFAULT_TOOL_RESULT_MAX_CHARS, serializeEventsForSummary, heuristicSummary, buildCompactMessages } from './compact.js';
 export { pruneToolResultText, pruneSessionToolResults, getPrunedContentMap, codePointLength, PRUNE_MARKER, DEFAULT_PRUNE_CONFIG } from './tool-result-pruner.js';
@@ -112,6 +118,8 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {boolean} [options.sessionQueryTool=true] 是否注册 session_search/read/reference 只读工具
  * @param {object} [options.webTools] WebToolsService 配置 { enabled, fetchEnabled, searchEnabled, searchProvider, searxngBaseUrl, fetchMaxChars, searchMaxResults, searchSummaryChars, timeoutMs, preferStProxy }
  * @param {boolean} [options.webTool=true] 是否注册 web_fetch/web_search 只读工具
+ * @param {object} [options.spill] SpillService 配置 { enabled, maxInlineChars, headChars, tailChars, readMaxChars, redactSecrets, deleteOnSessionDelete, store }
+ * @param {boolean} [options.spillTool=true] 是否注册 spill_read 只读工具
  * @param {object} [options.repeatGuard] RepeatGuardService 配置 { enabled, thresholds, include, exclude, restartCountAfter, argumentsPreviewChars }
  * @param {object} [options.todo] TodoService 配置 { allowParallelInProgress }
  * @param {boolean} [options.todoTool=true] 是否注册 todo_write 工具
@@ -166,6 +174,8 @@ export function mountDsh(ctx, options = {}) {
     root.plugin(SessionQueryService, options.sessionQuery || {});
     // 通用联网服务（web_fetch/web_search；ST 服务端代理优先 + 多 provider 搜索归一）
     root.plugin(WebToolsService, options.webTools || {});
+    // 大工具结果溢出服务（超长字符串落 IndexedDB，事件只留预览+locator；spill_read 工具依赖它，v0.59.0）
+    root.plugin(SpillService, options.spill || {});
 
     if (options.echo !== false) {
         registerEchoTool(root);
@@ -205,6 +215,9 @@ export function mountDsh(ctx, options = {}) {
     }
     if (options.webTool !== false) {
         registerWebTools(root);
+    }
+    if (options.spillTool !== false) {
+        registerSpillReadTool(root);
     }
     return root;
 }

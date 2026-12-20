@@ -112,6 +112,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let modelAutoSyncStripEl = null;
     let modelAutoSyncSubEl = null;
     let modelAutoSyncWarnEl = null;
+    let modelSpillEl = null;
+    let modelSpillMaxCharsEl = null;
+    let modelSpillReadMaxEl = null;
+    let modelSpillDeleteEl = null;
+    let modelSpillRedactEl = null;
+    let modelSpillSubEl = null;
     let modelRepeatGuardEl = null;
     let modelRepeatThresholdsEl = null;
     let modelPermCurrentEl = null;
@@ -1783,6 +1789,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (modelAutoSyncSkipEl) modelAutoSyncSkipEl.checked = settings.stAutoSyncSkipManual !== false;
         if (modelAutoSyncStripEl) modelAutoSyncStripEl.checked = settings.stAutoSyncStripIntent !== false;
         refreshAutoSyncUI();
+        if (modelSpillEl) modelSpillEl.checked = settings.spillEnabled !== false;
+        if (modelSpillMaxCharsEl) modelSpillMaxCharsEl.value = String(Number(settings.spillMaxInlineChars) || 12000);
+        if (modelSpillReadMaxEl) modelSpillReadMaxEl.value = String(Number(settings.spillReadMaxChars) || 20000);
+        if (modelSpillDeleteEl) modelSpillDeleteEl.checked = settings.spillDeleteOnSessionDelete !== false;
+        if (modelSpillRedactEl) modelSpillRedactEl.checked = settings.spillRedactSecrets === true;
+        refreshSpillUI();
         if (modelRepeatGuardEl) modelRepeatGuardEl.checked = settings.repeatGuardEnabled !== false;
         if (modelRepeatThresholdsEl) {
             modelRepeatThresholdsEl.value = Array.isArray(settings.repeatGuardThresholds) && settings.repeatGuardThresholds.length
@@ -1810,6 +1822,15 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             modelAutoSyncSubEl.querySelectorAll('input[type="checkbox"]').forEach((cb) => { cb.disabled = !on; });
         }
         if (modelAutoSyncWarnEl) modelAutoSyncWarnEl.hidden = !on;
+    }
+
+    /** v0.59.0 大结果溢出：主开关联动子选项（数值输入 + 复选）禁用态。 */
+    function refreshSpillUI() {
+        const on = !!modelSpillEl?.checked;
+        if (modelSpillSubEl) {
+            modelSpillSubEl.classList.toggle('is-disabled', !on);
+            modelSpillSubEl.querySelectorAll('input').forEach((inp) => { inp.disabled = !on; });
+        }
     }
 
     /** 当前弹窗 seg 选中的权限模式（兜底全局设置）。 */
@@ -2835,6 +2856,28 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                             </div>
                             <div class="stdsh-perm-warn" id="stdsh-autosync-warn" hidden>⚠ 开启后，助手每轮回复都会自动追加为当前酒馆聊天的新楼层并保存，无需逐条审批。请确认当前打开的是目标角色聊天；可随时关闭。</div>
                         </div>
+                        <div class="stdsh-model-field stdsh-spill-field" id="stdsh-spill-field">
+                            <label class="stdsh-model-check">
+                                <input type="checkbox" id="stdsh-model-spill">
+                                <span>大工具结果溢出到本地存储（超长工具输出自动存入浏览器 IndexedDB，会话只保留首尾预览与 locator，防止 localStorage 被撑爆；模型可用 spill_read 读回全文）</span>
+                            </label>
+                            <div class="stdsh-spill-sub" id="stdsh-spill-subfield">
+                                <label class="stdsh-model-field-label">触发阈值（字符，超过即溢出）
+                                    <input type="number" class="stdsh-model-input" id="stdsh-model-spill-maxchars" min="1000" max="200000" step="500" inputmode="numeric">
+                                </label>
+                                <label class="stdsh-model-field-label">spill_read 单次读回上限（字符）
+                                    <input type="number" class="stdsh-model-input" id="stdsh-model-spill-readmax" min="1000" max="200000" step="500" inputmode="numeric">
+                                </label>
+                                <label class="stdsh-model-check">
+                                    <input type="checkbox" id="stdsh-model-spill-delete">
+                                    <span>删除会话时一并清理其本地溢出内容</span>
+                                </label>
+                                <label class="stdsh-model-check">
+                                    <input type="checkbox" id="stdsh-model-spill-redact">
+                                    <span>spill_read 读回时对明显密钥（sk- / Bearer / api_key 等）脱敏</span>
+                                </label>
+                            </div>
+                        </div>
                         <div class="stdsh-model-field stdsh-perm-field">
                             <label class="stdsh-model-field-label">工具权限模式
                                 <span class="stdsh-perm-current" id="stdsh-perm-current">标准</span>
@@ -2972,6 +3015,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         modelAutoSyncStripEl = root.querySelector('#stdsh-model-autosync-stripintent');
         modelAutoSyncSubEl = root.querySelector('#stdsh-autosync-subfield');
         modelAutoSyncWarnEl = root.querySelector('#stdsh-autosync-warn');
+        modelSpillEl = root.querySelector('#stdsh-model-spill');
+        modelSpillMaxCharsEl = root.querySelector('#stdsh-model-spill-maxchars');
+        modelSpillReadMaxEl = root.querySelector('#stdsh-model-spill-readmax');
+        modelSpillDeleteEl = root.querySelector('#stdsh-model-spill-delete');
+        modelSpillRedactEl = root.querySelector('#stdsh-model-spill-redact');
+        modelSpillSubEl = root.querySelector('#stdsh-spill-subfield');
         modelRepeatGuardEl = root.querySelector('#stdsh-model-repeat-guard');
         modelRepeatThresholdsEl = root.querySelector('#stdsh-model-repeat-thresholds');
         modelPermCurrentEl = root.querySelector('#stdsh-perm-current');
@@ -3273,6 +3322,41 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             const s = getSettings();
             s.stAutoSyncStripIntent = modelAutoSyncStripEl.checked;
             saveSettings();
+        });
+        modelSpillEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.spillEnabled = modelSpillEl.checked;
+            saveSettings();
+            refreshSpillUI();
+            ctx.spillStore?.configure?.({ enabled: s.spillEnabled });
+        });
+        modelSpillMaxCharsEl?.addEventListener('change', () => {
+            const s = getSettings();
+            const n = parseInt(modelSpillMaxCharsEl.value, 10);
+            s.spillMaxInlineChars = Number.isInteger(n) && n >= 1000 ? n : 12000;
+            modelSpillMaxCharsEl.value = String(s.spillMaxInlineChars);
+            saveSettings();
+            ctx.spillStore?.configure?.({ maxInlineChars: s.spillMaxInlineChars });
+        });
+        modelSpillReadMaxEl?.addEventListener('change', () => {
+            const s = getSettings();
+            const n = parseInt(modelSpillReadMaxEl.value, 10);
+            s.spillReadMaxChars = Number.isInteger(n) && n >= 1000 ? n : 20000;
+            modelSpillReadMaxEl.value = String(s.spillReadMaxChars);
+            saveSettings();
+            ctx.spillStore?.configure?.({ readMaxChars: s.spillReadMaxChars });
+        });
+        modelSpillDeleteEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.spillDeleteOnSessionDelete = modelSpillDeleteEl.checked;
+            saveSettings();
+            ctx.spillStore?.configure?.({ deleteOnSessionDelete: s.spillDeleteOnSessionDelete });
+        });
+        modelSpillRedactEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.spillRedactSecrets = modelSpillRedactEl.checked;
+            saveSettings();
+            ctx.spillStore?.configure?.({ redactSecrets: s.spillRedactSecrets });
         });
         modelRepeatGuardEl?.addEventListener('change', () => {
             const s = getSettings();
