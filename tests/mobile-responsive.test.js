@@ -831,6 +831,8 @@ test('v0.60.3 移动端专项：会话名恢复 / 平板 sheet / 横屏压缩 / 
         /@media\s*\(min-width:\s*601px\)\s*and\s*\(max-width:\s*1100px\)\s*and\s*\(orientation:\s*portrait\)[\s\S]*?\.stdsh-panel\s*\{[\s\S]*?bottom:\s*0[\s\S]*?width:\s*100%/.test(layer),
         '平板竖屏 panel 应改为贴底满宽 sheet',
     );
+    assert.ok(/height:\s*94dvh/.test(layer), '平板 sheet 高度应自适应 94dvh（不设过小 px 上限）');
+    assert.ok(/label\.stdsh-drawer-archived-toggle/.test(layer), '归档开关应使用 class 选择器（label 本身无 id）');
 
     // 3) 手机横屏矮屏隐藏 token meter 并压缩头部，消息流保留 flex 高度
     assert.ok(

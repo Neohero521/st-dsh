@@ -4577,13 +4577,13 @@ select.stdsh-model-input { appearance: auto; }
 
     #stdsh-st-pill,
     #stdsh-token-meter-toggle,
-    #stdsh-drawer-archived-toggle,
+    label.stdsh-drawer-archived-toggle,
     #stdsh-perm-audit-toggle,
     .stdsh-drawer-new-btn { min-height: 40px; }
 
     #stdsh-st-pill { padding: 6px 13px; }
     #stdsh-token-meter-toggle { padding: 8px 10px; }
-    #stdsh-drawer-archived-toggle { padding: 6px 8px; }
+    label.stdsh-drawer-archived-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; }
     #stdsh-perm-audit-toggle { padding: 7px 14px; }
 }
 
@@ -4596,8 +4596,8 @@ select.stdsh-model-input { appearance: auto; }
         bottom: 0;
         width: 100%;
         max-width: 100%;
-        height: min(92dvh, 880px);
-        max-height: 92dvh;
+        height: 94dvh;
+        max-height: 94dvh;
         border-radius: 22px 22px 0 0;
         border-left: none;
         border-right: none;
