@@ -4,6 +4,8 @@
 // 把追加式事件会话投影为结构化消息、跨会话关键词检索，并生成可注入当前轮上下文的引用文本。
 // 模型面工具（session_search/session_read/session_reference）均为 low 只读；跨会话 @ 引用在 UI 层经 mentions.js 接入。
 
+import { safeStringify } from './safe-json.js';
+
 export const SESSION_QUERY_ERROR_CODES = {
     DISABLED: 'SESSION_QUERY_DISABLED',
     UNAVAILABLE: 'SESSION_QUERY_UNAVAILABLE',
@@ -119,7 +121,7 @@ export function sessionMessages(session, opts = {}) {
         const role = String(m.role || '').toLowerCase();
         if (roleSet && !roleSet.has(role)) continue;
         if (!includeTool && role === 'tool') continue;
-        let content = typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '');
+        let content = typeof m.content === 'string' ? m.content : safeStringify(m.content ?? '');
         content = clipText(content, maxChars);
         out.push({ role, content, ...(m.name ? { name: m.name } : {}) });
     }

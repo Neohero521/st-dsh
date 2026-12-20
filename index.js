@@ -9,7 +9,7 @@ import { createContext, mountDsh } from './src/dsh/index.js';
 import { createStLlmAdapter } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.56.0';
+const VERSION = '0.56.1';
 
 function initialize() {
     loadSettings();

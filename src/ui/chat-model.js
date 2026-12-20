@@ -4,6 +4,7 @@
 // 工具调用按 callId 聚合成卡片，审批请求单独成卡。
 
 import { SESSION_EVENTS } from '../dsh/events.js';
+import { safeStringify } from '../dsh/safe-json.js';
 
 /** HTML 转义，防止模型/工具输出注入。 */
 export function escapeHtml(value) {
@@ -137,7 +138,7 @@ export function reduceSessionEvents(events) {
 /** 工具参数摘要（卡片折叠态展示）。 */
 export function summarizeToolArgs(args) {
     try {
-        const text = JSON.stringify(args ?? {});
+        const text = safeStringify(args ?? {});
         return text.length > 80 ? `${text.slice(0, 80)}…` : text;
     } catch {
         return String(args);

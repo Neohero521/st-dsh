@@ -10,6 +10,8 @@
 // full 档的「自动放行」仅指不弹审批卡，工具仍受 ST 宿主能力与工具自身风险约束；
 // 审计只记录不拦截，用户选择 full 即显式承担模型可不经确认调用高危工具（写文件 / 执行命令 / 改设置等）的风险。
 
+import { safeStringify } from './safe-json.js';
+
 export const PERMISSION_MODES = {
     SAFE: 'safe',
     STANDARD: 'standard',
@@ -91,7 +93,7 @@ export function resolveToolPolicy({ mode = 'standard', risk = 'medium', sessionM
 
 function summarizeArgs(args) {
     try {
-        const s = JSON.stringify(args ?? {});
+        const s = safeStringify(args ?? {});
         return s.length > 500 ? `${s.slice(0, 500)}…` : s;
     } catch {
         return '';

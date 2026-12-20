@@ -7,6 +7,7 @@
 
 import { parseStCallArgs } from '../dsh/st-host-read.js';
 import { parseGoalCommand, renderGoalCommandResult, GoalError } from '../dsh/goal.js';
+import { safeStringify } from '../dsh/safe-json.js';
 
 /**
  * 解析一行输入为命令。
@@ -632,10 +633,10 @@ export function createCommandRegistry(deps) {
                             const r = await chatView.callStTool?.('st_mvu_read', { scope, name: name || undefined });
                             if (!r?.ok) { appendSystem(`读取变量失败：${r?.message || r?.error}`, 'warn'); return; }
                             if (name) {
-                                appendSystem(`${scope} 变量「${name}」：${r.found ? JSON.stringify(r.value) : '（不存在）'}`, 'info');
+                                appendSystem(`${scope} 变量「${name}」：${r.found ? safeStringify(r.value) : '（不存在）'}`, 'info');
                             } else {
                                 const entries = Object.entries(r.variables || {});
-                                appendSystem(`${scope} 变量（${r.count}）：\n${entries.map(([k, v]) => `${k} = ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join('\n') || '（空）'}`, 'info');
+                                appendSystem(`${scope} 变量（${r.count}）：\n${entries.map(([k, v]) => `${k} = ${typeof v === 'object' ? safeStringify(v) : String(v)}`).join('\n') || '（空）'}`, 'info');
                             }
                             return;
                         }
@@ -658,7 +659,7 @@ export function createCommandRegistry(deps) {
                         if (sub === 'settings') {
                             const r = await chatView.callStTool?.('st_settings_read', {});
                             if (!r?.ok) { appendSystem(`读取设置失败：${r?.message || r?.error}`, 'warn'); return; }
-                            const fmt = (g) => Object.entries(g || {}).map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join(', ') || '（无白名单字段）';
+                            const fmt = (g) => Object.entries(g || {}).map(([k, v]) => `${k}=${typeof v === 'object' ? safeStringify(v) : String(v)}`).join(', ') || '（无白名单字段）';
                             appendSystem(`聊天设置：${fmt(r.chat)}\n文本设置：${fmt(r.text)}\n高级设置：${fmt(r.power)}`, 'info');
                             return;
                         }
@@ -681,12 +682,12 @@ export function createCommandRegistry(deps) {
                             const tool = ctx.tools.get(fullName);
                             if (tool.risk === 'high') {
                                 const ok = typeof window !== 'undefined' && window.confirm
-                                    ? window.confirm(`将调用高危工具 ${fullName}，参数：${JSON.stringify(args).slice(0, 300)}。确认执行？`)
+                                    ? window.confirm(`将调用高危工具 ${fullName}，参数：${safeStringify(args).slice(0, 300)}。确认执行？`)
                                     : true;
                                 if (!ok) { appendSystem('已取消调用。', 'warn'); return; }
                             }
                             const r = await chatView.callStTool?.(fullName, args);
-                            if (r?.ok) appendSystem(`工具 ${fullName} 返回：\n${JSON.stringify(r, null, 2).slice(0, 2000)}`, 'info');
+                            if (r?.ok) appendSystem(`工具 ${fullName} 返回：\n${safeStringify(r, 2).slice(0, 2000)}`, 'info');
                             else appendSystem(`工具 ${fullName} 失败 [${r?.error || 'ERROR'}]：${r?.message || r?.error || '未知'}`, 'error');
                             return;
                         }

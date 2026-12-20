@@ -13,6 +13,7 @@
 // 取消 / 异常都会补记 turn/end，保证会话日志闭合。
 
 import { SESSION_EVENTS, AGENT_EVENTS, STREAM_PHASE } from './events.js';
+import { safeStringify } from './safe-json.js';
 
 const DEFAULT_MAX_STEPS = 8;
 
@@ -148,7 +149,7 @@ export class AgentLoopService {
                     let stopAfterTools = false;
                     for (const result of results) {
                         const content = result.ok
-                            ? (typeof result.result === 'string' ? result.result : JSON.stringify(result.result ?? null))
+                            ? (typeof result.result === 'string' ? result.result : safeStringify(result.result ?? null))
                             : (result.error || '');
                         session.append(SESSION_EVENTS.TOOL_RESULT, {
                             callId: result.callId,

@@ -6,6 +6,7 @@
 //   - deriveMessages() 把模型可见事件投影成聊天消息（model-visible means logged）。
 
 import { SESSION_EVENTS } from './events.js';
+import { safeStringify } from './safe-json.js';
 import { getPrunedContentMap } from './tool-result-pruner.js';
 import { getOffloadedSeqSet, offloadImagesInContent, blocksToPlainText } from './image-offload.js';
 
@@ -277,7 +278,7 @@ export class Session {
                     const pruned = prunedMap.get(d.callId);
                     const toolContent = pruned
                         ? pruned.content
-                        : (typeof d.content === 'string' ? d.content : JSON.stringify(d.content ?? ''));
+                        : (typeof d.content === 'string' ? d.content : safeStringify(d.content ?? ''));
                     messages.push({
                         role: 'tool',
                         name: d.name,

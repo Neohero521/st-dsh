@@ -10,6 +10,7 @@
 
 import { SESSION_EVENTS } from './events.js';
 import { Session, createSessionId } from './session.js';
+import { safeStringify, safeJsonClone } from './safe-json.js';
 
 export const STORAGE_PREFIX = 'st-dsh:';
 const INDEX_KEY = `${STORAGE_PREFIX}index`;
@@ -214,7 +215,7 @@ export class PersistenceService {
             const blob = (session.events || [])
                 .map(e => {
                     const d = e.data || {};
-                    return [d.content, d.name, JSON.stringify(d.arguments || {}), JSON.stringify(d.result ?? '')]
+                    return [d.content, d.name, safeStringify(d.arguments || {}), safeStringify(d.result ?? '')]
                         .join(' ');
                 })
                 .join('\n')
@@ -280,7 +281,7 @@ export class PersistenceService {
         const newId = createSessionId();
         const clonedEvents = (source.events || []).map(e => ({
             ...e,
-            data: e.data ? JSON.parse(JSON.stringify(e.data)) : {},
+            data: e.data ? safeJsonClone(e.data) : {},
         }));
         const explicitTitle = !!String(title || '').trim();
         const fork = new Session(newId, {
@@ -309,7 +310,7 @@ export class PersistenceService {
         if (session?.meta?.ephemeral) return false;
         try {
             const data = session.toJSON ? session.toJSON() : { id: session.id, meta: session.meta || {}, events: session.events || [] };
-            this.backend.set(SESSION_KEY(session.id), JSON.stringify(data));
+            this.backend.set(SESSION_KEY(session.id), safeStringify(data));
             const now = Date.now();
             const existing = this._index.find(item => item.id === session.id);
             // 标题来源优先级：手动重命名（manualTitle 锁定）> LLM 自动标题（meta.titleSource=llm）> 首条用户消息派生。

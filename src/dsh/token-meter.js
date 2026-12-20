@@ -11,6 +11,8 @@
 // 注意：本计量是用户可见的参考值，不是计费或硬门控；provider usage 为最近一次请求的
 // prompt 大小（不含输出），估算值为当前投影表层的保守近似。
 
+import { safeStringify } from './safe-json.js';
+
 export const TOKEN_METER_EVENTS = {
     UPDATED: 'token-meter/updated',
 };
@@ -59,14 +61,14 @@ function estimateBlockTokens(block, opts = {}) {
     if (type === 'tool_call') {
         const args = typeof block.arguments === 'string'
             ? block.arguments
-            : JSON.stringify(block.arguments ?? {});
+            : safeStringify(block.arguments ?? {});
         return estimateTextTokens(block.name || '') + estimateTextTokens(args) + BLOCK_OVERHEAD;
     }
     if (type === 'tool_result') {
         return estimateContentTokens(block.content ?? block.text ?? '', opts) + BLOCK_OVERHEAD;
     }
     // 未知块（含 tool_calls 等）保守按 JSON 结构计价。
-    return estimateTextTokens(JSON.stringify(block)) + BLOCK_OVERHEAD;
+    return estimateTextTokens(safeStringify(block)) + BLOCK_OVERHEAD;
 }
 
 /** 估算一段 content（字符串或 content blocks 数组）。 */
@@ -79,7 +81,7 @@ export function estimateContentTokens(content, opts = {}) {
         for (const block of content) total += estimateBlockTokens(block, opts);
         return total;
     }
-    if (typeof content === 'object') return estimateTextTokens(JSON.stringify(content));
+    if (typeof content === 'object') return estimateTextTokens(safeStringify(content));
     return 0;
 }
 
@@ -89,7 +91,7 @@ export function estimateMessageTokens(message, opts = {}) {
     let total = ROLE_OVERHEAD;
     total += estimateContentTokens(message.content, opts);
     if (Array.isArray(message.tool_calls) && message.tool_calls.length) {
-        total += estimateTextTokens(JSON.stringify(message.tool_calls));
+        total += estimateTextTokens(safeStringify(message.tool_calls));
     }
     if (message.name) total += estimateTextTokens(message.name);
     return total;

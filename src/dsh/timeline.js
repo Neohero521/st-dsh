@@ -5,6 +5,7 @@
 // UI 层（src/ui/timeline.js）只负责渲染、折叠与回放，不重复实现投影逻辑。
 
 import { SESSION_EVENTS } from './events.js';
+import { safeStringify } from './safe-json.js';
 
 export const TIMELINE_KINDS = {
     TURN: 'turn',
@@ -63,12 +64,12 @@ export function contentToPlainText(content) {
                 if (typeof block.text === 'string') return block.text;
                 if (typeof block.content === 'string') return block.content;
                 if (block.type === 'image') return '[图片]';
-                return JSON.stringify(block);
+                return safeStringify(block);
             }
             return '';
         }).join('\n');
     }
-    if (typeof content === 'object') return content.text || JSON.stringify(content);
+    if (typeof content === 'object') return content.text || safeStringify(content);
     return String(content);
 }
 
@@ -156,7 +157,7 @@ function eventSubtitle(event, kind) {
         case SESSION_EVENTS.ASSISTANT_MESSAGE:
             return clip(contentToPlainText(d.content), 140);
         case SESSION_EVENTS.TOOL_CALL:
-            return clip(JSON.stringify(d.arguments ?? {}), 140);
+            return clip(safeStringify(d.arguments ?? {}), 140);
         case SESSION_EVENTS.TOOL_RESULT:
             return clip(contentToPlainText(d.content ?? d.code ?? ''), 140);
         case SESSION_EVENTS.APPROVAL_AUDIT:
@@ -180,7 +181,7 @@ function eventDetail(event, kind) {
         return contentToPlainText(d.content);
     }
     if (event?.type === SESSION_EVENTS.TOOL_CALL) {
-        return `参数：\n${JSON.stringify(d.arguments ?? {}, null, 2)}`;
+        return `参数：\n${safeStringify(d.arguments ?? {}, 2)}`;
     }
     if (event?.type === SESSION_EVENTS.TOOL_RESULT) {
         const body = contentToPlainText(d.content ?? '');
@@ -196,7 +197,7 @@ function eventDetail(event, kind) {
         return d.todos.map((t, i) => `${i + 1}. [${t.status || 'pending'}] ${t.content || t.title || ''}`).join('\n');
     }
     try {
-        return Object.keys(d).length ? JSON.stringify(d, null, 2) : '';
+        return Object.keys(d).length ? safeStringify(d, 2) : '';
     } catch {
         return String(d);
     }

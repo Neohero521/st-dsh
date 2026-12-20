@@ -10,6 +10,7 @@
 // 结构化错误码对齐上游：UNKNOWN_TOOL / TOOL_DENIED / TOOL_TIMEOUT / ABORTED / TOOL_ERROR / INVALID_ARGS。
 
 import { TOOL_EVENTS } from './events.js';
+import { sanitizeForJson, safeStringify } from './safe-json.js';
 
 export const TOOL_ERROR_CODES = {
     UNKNOWN_TOOL: 'UNKNOWN_TOOL',
@@ -277,6 +278,27 @@ export class ToolsService {
                 await this.ctx.waterfall(TOOL_EVENTS.TOOLS_POST_EXECUTE, { ...base, outcome }, async payload => payload.outcome);
             } catch (err) {
                 outcome = { ok: false, code: TOOL_ERROR_CODES.TOOL_ERROR, error: `post-execute 失败：${String(err?.message || err)}` };
+            }
+
+            // 6.5) 出口 JSON 安全清洗：工具结果可能混入 window/DOM/宿主对象或循环引用
+            //      （真机崩溃：Converting circular structure to JSON ... constructor 'Window'），
+            //      统一深清洗为纯 JSON 数据，避免 agent-loop / token-meter / persistence 序列化抛错。
+            if (outcome.ok && outcome.result !== undefined) {
+                try {
+                    const { value: clean, issues } = sanitizeForJson(outcome.result);
+                    outcome.result = clean;
+                    if (issues.length) {
+                        const detail = issues.slice(0, 5)
+                            .map((i) => `${i.path}:${i.kind}${i.detail ? `(${i.detail})` : ''}`)
+                            .join('; ');
+                        console.warn(`[st-dsh] 工具 ${call.name} 返回值含不可 JSON 序列化内容，已安全清洗：${detail}`);
+                    }
+                } catch (err) {
+                    outcome.result = { __sanitize_error__: String(err?.message || err) };
+                }
+            }
+            if (!outcome.ok && outcome.error !== undefined && typeof outcome.error !== 'string') {
+                outcome.error = safeStringify(outcome.error);
             }
 
             // 7) result 只观察

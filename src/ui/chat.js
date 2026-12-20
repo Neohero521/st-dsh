@@ -12,6 +12,7 @@ import { renderMarkdown } from './markdown.js';
 import { extractIntentCard, intentCardSummary } from '../dsh/intent-card.js';
 import { PERMISSION_MODE_META, normalizePermissionMode } from '../dsh/permission-policy.js';
 import { extractUsageFromResponse } from '../dsh/token-meter.js';
+import { safeStringify } from '../dsh/safe-json.js';
 import { openToolPluginManager } from './tool-plugins.js';
 import { openMcpServerManager } from './mcp-servers.js';
 import { openWebToolsManager } from './web-tools.js';
@@ -523,7 +524,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             head.setAttribute('aria-expanded', String(open));
         });
         const resultEl = node.querySelector('.stdsh-tool-result');
-        if (card.result != null) resultEl.textContent = typeof card.result === 'string' ? card.result : JSON.stringify(card.result, null, 2);
+        if (card.result != null) resultEl.textContent = typeof card.result === 'string' ? card.result : safeStringify(card.result, 2);
         toolCardEls.set(card.callId, node);
         return node;
     }
@@ -541,7 +542,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         }
         if (patch.result != null) {
             const resultEl = node.querySelector('.stdsh-tool-result');
-            if (resultEl) resultEl.textContent = typeof patch.result === 'string' ? patch.result : JSON.stringify(patch.result, null, 2);
+            if (resultEl) resultEl.textContent = typeof patch.result === 'string' ? patch.result : safeStringify(patch.result, 2);
         }
     }
 
