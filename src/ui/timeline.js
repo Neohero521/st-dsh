@@ -95,7 +95,7 @@ export function openTimelineModal(ctx, deps = {}) {
     if (existing) existing.remove();
 
     const overlay = document.createElement('div');
-    overlay.className = 'stdsh-modal-mask';
+    overlay.className = 'stdsh-modal-mask stdsh-modal-mask--top';
     overlay.id = 'stdsh-timeline-modal';
     overlay.innerHTML = `
         <div class="stdsh-modal stdsh-tl-modal" role="dialog" aria-modal="true" aria-label="轨迹时间线">

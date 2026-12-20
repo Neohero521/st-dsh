@@ -58,7 +58,7 @@ export function openWebToolsManager(ctx, deps = {}) {
     if (existing) existing.remove();
 
     const overlay = document.createElement('div');
-    overlay.className = 'stdsh-modal-mask';
+    overlay.className = 'stdsh-modal-mask stdsh-modal-mask--top';
     overlay.id = 'stdsh-web-modal';
     overlay.innerHTML = `
         <div class="stdsh-modal stdsh-web-modal" role="dialog" aria-modal="true" aria-label="联网工具设置">

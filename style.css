@@ -239,7 +239,8 @@ body.stdsh-lock {
     position: fixed;
     right: 18px;
     bottom: calc(82px + env(safe-area-inset-bottom));
-    z-index: 2147483647;
+    /* 2147483646：给 body 级全屏模态 .stdsh-modal-mask--top(2147483647) 留最高层，仍远高于第三方浮动球 */
+    z-index: 2147483646;
     width: min(380px, calc(100vw - 24px));
     max-height: min(72vh, 660px);
     display: none;
@@ -2311,6 +2312,22 @@ textarea.stdsh-ac-input { min-height: 64px; resize: vertical; }
     -webkit-backdrop-filter: blur(3px);
 }
 .stdsh-modal-mask[hidden] { display: none !important; }
+/* body 级全屏模态（goal/timeline/web/mcp/tool-plugins）：overlay 直接 append 到 document.body，
+   必须 fixed 相对视口并使用 int32 最高 z-index 盖过 .stdsh-panel(2147483646)；
+   面板内模态（模型/重命名）仍用上方 absolute z-index:40 的局部层级，不要加本修饰类。 */
+.stdsh-modal-mask.stdsh-modal-mask--top {
+    position: fixed;
+    inset: 0;
+    z-index: 2147483647;
+}
+.stdsh-modal-mask.stdsh-modal-mask--top > .stdsh-modal {
+    max-height: calc(100vh - 40px);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+}
+@media (max-width: 600px) and (orientation: portrait) {
+    .stdsh-modal-mask.stdsh-modal-mask--top > .stdsh-modal { max-height: 94vh; }
+}
 .stdsh-modal {
     width: min(340px, 100%);
     background: var(--stdsh-bg-2);

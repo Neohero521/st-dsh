@@ -67,7 +67,7 @@ export function openMcpServerManager(ctx, deps = {}) {
     if (existing) existing.remove();
 
     const overlay = document.createElement('div');
-    overlay.className = 'stdsh-modal-mask';
+    overlay.className = 'stdsh-modal-mask stdsh-modal-mask--top';
     overlay.id = 'stdsh-mcp-modal';
     overlay.innerHTML = `
         <div class="stdsh-modal stdsh-mcp-modal" role="dialog" aria-modal="true" aria-label="MCP 服务器管理">

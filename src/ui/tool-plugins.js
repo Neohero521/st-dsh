@@ -66,7 +66,7 @@ export function openToolPluginManager(ctx, deps = {}) {
     if (existing) existing.remove();
 
     const overlay = document.createElement('div');
-    overlay.className = 'stdsh-modal-mask';
+    overlay.className = 'stdsh-modal-mask stdsh-modal-mask--top';
     overlay.id = 'stdsh-tp-modal';
     overlay.innerHTML = `
         <div class="stdsh-modal stdsh-tp-modal" role="dialog" aria-modal="true" aria-label="工具插件管理">

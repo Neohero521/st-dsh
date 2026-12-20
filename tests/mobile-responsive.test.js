@@ -632,3 +632,31 @@ test('v0.29.2 会话抽屉/遮罩层级必须高于酒馆状态条、低于模�
     const mMaskZ = Number(mMaskBody.match(/z-index:\s*(\d+)/)[1]);
     assert.ok(mMaskZ > bar, '竖屏抽屉遮罩不得回退到状态条 z-index 之下');
 });
+
+test('v0.56.0 body 级全屏模态必须 fixed 顶层并严格盖过面板（防被高 z-index 面板整体遮挡）', () => {
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '');
+    // 1) 顶层修饰类：fixed + 接近 int32 上限的 z，且严格高于面板
+    const topMatch = css.match(/\.stdsh-modal-mask\.stdsh-modal-mask--top\s*\{([^}]*)\}/);
+    assert.ok(topMatch, '应定义 .stdsh-modal-mask--top 顶层修饰类');
+    const topBody = stripComments(topMatch[1]);
+    assert.ok(/position:\s*fixed/.test(topBody), 'body 级模态必须 fixed 相对视口，避免被面板 overflow:hidden/max-height 裁剪');
+    const topZ = Number(topBody.match(/z-index:\s*(\d+)/)[1]);
+    assert.ok(topZ >= 2000000000, '顶层模态 z-index 应接近 int32 上限以压过第三方浮动球');
+    const panelMatch = css.match(/\.stdsh-panel\s*\{([^}]*)\}/);
+    assert.ok(panelMatch, '应存在 .stdsh-panel 规则');
+    const panelZ = Number(stripComments(panelMatch[1]).match(/z-index:\s*(\d+)/)[1]);
+    assert.ok(topZ > panelZ, `顶层模态 z-index(${topZ}) 必须严格高于面板(${panelZ})，否则 body 模态被面板整体盖住、真机不可见`);
+    // 2) 五个 append 到 document.body 的模态都必须挂 --top 类
+    const uiDir = path.join(repoRoot, 'src', 'ui');
+    for (const file of ['goal-card.js', 'timeline.js', 'web-tools.js', 'mcp-servers.js', 'tool-plugins.js']) {
+        const src = fs.readFileSync(path.join(uiDir, file), 'utf8');
+        assert.ok(
+            /overlay\.className\s*=\s*'[^']*stdsh-modal-mask--top'/.test(src),
+            `${file} 的 body 级 overlay 必须加 stdsh-modal-mask--top 类`
+        );
+    }
+    // 3) 面板内模态（模型/重命名）保持局部 absolute z40，不得误用 --top
+    const chat = fs.readFileSync(path.join(uiDir, 'chat.js'), 'utf8');
+    assert.ok(!/stdsh-modal-mask--top/.test(chat), 'chat.js 面板内模型/重命名模态保持局部层级，不应加 --top');
+});
