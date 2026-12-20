@@ -633,16 +633,21 @@ test('v0.29.2 会话抽屉/遮罩层级必须高于酒馆状态条、低于模�
     assert.ok(mMaskZ > bar, '竖屏抽屉遮罩不得回退到状态条 z-index 之下');
 });
 
-test('v0.56.0 body 级全屏模态必须 fixed 顶层并严格盖过面板（防被高 z-index 面板整体遮挡）', () => {
+test('v0.56.0 body 级全屏模态桌面 fixed 顶层、移动端 absolute 回退并严格盖过面板', () => {
     const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
     const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '');
-    // 1) 顶层修饰类：fixed + 接近 int32 上限的 z，且严格高于面板
+    // 1) 顶层修饰类：桌面 fixed + 接近 int32 上限的 z，且严格高于面板
     const topMatch = css.match(/\.stdsh-modal-mask\.stdsh-modal-mask--top\s*\{([^}]*)\}/);
     assert.ok(topMatch, '应定义 .stdsh-modal-mask--top 顶层修饰类');
     const topBody = stripComments(topMatch[1]);
-    assert.ok(/position:\s*fixed/.test(topBody), 'body 级模态必须 fixed 相对视口，避免被面板 overflow:hidden/max-height 裁剪');
+    assert.ok(/position:\s*fixed/.test(topBody), '桌面端 body 级模态默认 fixed 相对视口');
     const topZ = Number(topBody.match(/z-index:\s*(\d+)/)[1]);
     assert.ok(topZ >= 2000000000, '顶层模态 z-index 应接近 int32 上限以压过第三方浮动球');
+    // ST ≤1000px 时 <html> 挂 transform/perspective、body position:fixed，fixed 包含块塌缩为高度 0 的 <html>
+    // （真机 CDP 诊断：goal/web overlay computed fixed 但 rect.height=0、hit-test 穿透到模型弹窗）；
+    // 必须在 ≤1000px 媒体查询把 --top 回退为 absolute，相对盒尺寸=视口的 body 定位。
+    const mobileFallback = css.match(/@media\s*\(max-width:\s*1000px\)\s*\{[\s\S]*?\.stdsh-modal-mask\.stdsh-modal-mask--top\s*\{[^}]*position:\s*absolute/);
+    assert.ok(mobileFallback, '≤1000px 移动端必须把 --top 模态回退为 absolute，规避 ST html transform 导致的 fixed 高度塌缩');
     const panelMatch = css.match(/\.stdsh-panel\s*\{([^}]*)\}/);
     assert.ok(panelMatch, '应存在 .stdsh-panel 规则');
     const panelZ = Number(stripComments(panelMatch[1]).match(/z-index:\s*(\d+)/)[1]);

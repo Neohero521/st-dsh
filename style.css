@@ -419,6 +419,8 @@ body.stdsh-lock {
     .stdsh-overlay {
         position: absolute;
     }
+    /* 移动端 panel 也严格低于 body 级全屏模态 --top(2147483647)，避免同值依赖 DOM 顺序 */
+    .stdsh-panel { z-index: 2147483646; }
 }
 
 /* 触摸手势：ST 移动端 body 设 touch-action:none，需显式放开我们自己的交互区。
@@ -2327,6 +2329,13 @@ textarea.stdsh-ac-input { min-height: 64px; resize: vertical; }
 }
 @media (max-width: 600px) and (orientation: portrait) {
     .stdsh-modal-mask.stdsh-modal-mask--top > .stdsh-modal { max-height: 94vh; }
+}
+/* ST ≤1000px 时 <html> 挂 transform/perspective 且 body position:fixed（见上方 v0.3.3 注释），
+   fixed 包含块会塌缩为高度 0 的 <html>（goal/web 模态 rect.height=0、hit-test 穿透）；
+   body 级模态在移动端改 absolute 相对 body（盒尺寸=视口）定位，几何等同 fixed 且不坍缩。
+   桌面端(>1000px)不匹配本媒体查询，仍用上方 fixed。 */
+@media (max-width: 1000px) {
+    .stdsh-modal-mask.stdsh-modal-mask--top { position: absolute; }
 }
 .stdsh-modal {
     width: min(340px, 100%);
