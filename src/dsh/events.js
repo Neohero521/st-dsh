@@ -104,12 +104,22 @@ export const USER_QUESTIONS_EVENTS = {
     QUESTIONS_CANCELLED: 'user-questions/cancelled', // emit：turn 中止等外部取消
 };
 
+// 通用动作卡域（P1-8：确认 / 选择 / 表单 / 进度，与 approval、user-questions 同构的交互 seam）。
+// 模型通过 action_card 工具挂起 turn，UI 渲染动作卡；用户点动作/提交表单后结果回灌工具。
+export const ACTION_CARDS_EVENTS = {
+    CARD_REQUEST: 'action-cards/request',      // emit：UI 监听后渲染动作卡
+    CARD_RESOLVED: 'action-cards/resolved',    // emit：动作提交（answered/skipped/timedOut/cancelled）
+    CARD_CANCELLED: 'action-cards/cancelled',  // emit：turn 中止等外部取消
+    CARD_UPDATED: 'action-cards/updated',      // emit：进度等卡片状态更新（不结算）
+};
+
 export const ALL_EVENTS = {
     ...SESSION_EVENTS,
     ...AGENT_EVENTS,
     ...TOOL_EVENTS,
     ...APPROVAL_EVENTS,
     ...USER_QUESTIONS_EVENTS,
+    ...ACTION_CARDS_EVENTS,
     ...TODO_EVENTS,
     ...SUBAGENT_EVENTS,
     ...SKILL_EVENTS,

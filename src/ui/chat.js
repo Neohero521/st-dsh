@@ -4,7 +4,7 @@
 // 底部输入框与发送/中止、订阅内核 session/event 与 approval/request 实时渲染。
 // 所有类名 stdsh- 前缀；移动端由 style.css 的 bottom-sheet 规则适配。
 
-import { SESSION_EVENTS, APPROVAL_EVENTS, USER_QUESTIONS_EVENTS, TODO_EVENTS, AGENT_EVENTS, STREAM_PHASE } from '../dsh/events.js';
+import { SESSION_EVENTS, APPROVAL_EVENTS, USER_QUESTIONS_EVENTS, ACTION_CARDS_EVENTS, TODO_EVENTS, AGENT_EVENTS, STREAM_PHASE } from '../dsh/events.js';
 import { getSettings, saveSettings } from '../settings.js';
 import { createStLlmAdapter, createSessionTitleGenerator } from '../planner.js';
 import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel, reduceTodos } from './chat-model.js';
@@ -67,6 +67,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     const approvalCardEls = new Map();
     // requestId -> 澄清提问卡片 DOM
     const questionCardEls = new Map();
+    // requestId -> 通用动作卡 DOM（P1-8）
+    const actionCardEls = new Map();
     // 斜杠命令注册表（mount 时创建，依赖当前视图句柄）
     let commandRegistry = null;
     // 流式打字机临时气泡（瞬态，END/持久 assistant/message/切换会话时清理）
@@ -712,6 +714,118 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (node) { node.remove(); questionCardEls.delete(requestId); }
     }
 
+    /* ------------------------------ 通用动作卡（action_card，P1-8） ------------------------------ */
+
+    const ACTION_KIND_META = {
+        confirm: { title: '需要确认', badge: '确认', cls: 'stdsh-ac-badge-confirm' },
+        choice: { title: '请选择操作', badge: '动作', cls: 'stdsh-ac-badge-choice' },
+        form: { title: '填写表单', badge: '表单', cls: 'stdsh-ac-badge-form' },
+        progress: { title: '执行进度', badge: '进度', cls: 'stdsh-ac-badge-progress' },
+    };
+
+    function markActionDone(node, label) {
+        node.classList.add('stdsh-action-resolved');
+        node.querySelectorAll('button,input,textarea,select').forEach((el) => { el.disabled = true; });
+        const actions = node.querySelector('.stdsh-ac-actions');
+        if (actions) actions.innerHTML = `<span class="stdsh-ac-done">${escapeHtml(label)}</span>`;
+    }
+
+    function renderActionCard(req) {
+        if (!scrollEl) return;
+        if (actionCardEls.has(req.requestId)) return;
+        const meta = ACTION_KIND_META[req.kind] || ACTION_KIND_META.choice;
+        const node = h('div', 'stdsh-action-card');
+        node.dataset.requestId = req.requestId;
+        const actionMap = new Map((req.actions || []).map((a) => [a.id, a]));
+
+        const progressHtml = req.progress ? `
+            <div class="stdsh-ac-progress">
+                <div class="stdsh-ac-progress-bar"><div class="stdsh-ac-progress-fill" style="width:${Math.round((req.progress.current / req.progress.total) * 100)}%"></div></div>
+                <div class="stdsh-ac-progress-label">${escapeHtml(req.progress.label || `${req.progress.current}/${req.progress.total}`)}</div>
+            </div>` : '';
+
+        const fieldsHtml = (req.fields || []).map((f) => {
+            const reqStar = f.required ? '<span class="stdsh-ac-req">*</span>' : '';
+            const label = `<label class="stdsh-ac-field-label">${reqStar}${escapeHtml(f.label)}</label>`;
+            let control = '';
+            if (f.type === 'textarea') {
+                control = `<textarea class="stdsh-ac-input" data-field="${escapeHtml(f.id)}" rows="2" maxlength="${f.maxLength || ''}" placeholder="${escapeHtml(f.placeholder || '')}">${f.default !== undefined ? escapeHtml(String(f.default)) : ''}</textarea>`;
+            } else if (f.type === 'select') {
+                const opts = (f.options || []).map((o) => `<option value="${escapeHtml(String(o.value))}"${f.default !== undefined && String(f.default) === String(o.value) ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('');
+                control = `<select class="stdsh-ac-input" data-field="${escapeHtml(f.id)}"><option value="">请选择…</option>${opts}</select>`;
+            } else if (f.type === 'checkbox') {
+                const checked = f.default === true ? ' checked' : '';
+                control = `<label class="stdsh-ac-check"><input type="checkbox" data-field="${escapeHtml(f.id)}"${checked}/><span>${escapeHtml(f.placeholder || f.label)}</span></label>`;
+            } else {
+                const type = f.type === 'number' ? 'number' : 'text';
+                const min = f.min !== undefined ? ` min="${f.min}"` : '';
+                const max = f.max !== undefined ? ` max="${f.max}"` : '';
+                const valAttr = f.default !== undefined ? ` value="${escapeHtml(String(f.default))}"` : '';
+                control = `<input class="stdsh-ac-input" type="${type}" data-field="${escapeHtml(f.id)}"${valAttr}${min}${max} maxlength="${f.maxLength || ''}" placeholder="${escapeHtml(f.placeholder || '')}"/>`;
+            }
+            return `<div class="stdsh-ac-field">${label}${control}</div>`;
+        }).join('');
+
+        const actionsHtml = (req.actions || []).map((a) => {
+            const cls = a.style === 'primary' ? 'primary' : a.style === 'danger' ? 'stdsh-btn-danger' : a.style === 'ghost' ? 'stdsh-btn-ghost' : '';
+            return `<button type="button" class="stdsh-btn ${cls}" data-ac-action="${escapeHtml(a.id)}">${escapeHtml(a.label)}</button>`;
+        }).join('');
+
+        node.innerHTML = `
+            <div class="stdsh-ac-head">
+                <span class="stdsh-ac-title">🧩 ${escapeHtml(req.title)}</span>
+                <span class="stdsh-ac-badge ${meta.cls}">${escapeHtml(meta.badge)}</span>
+            </div>
+            ${req.body ? `<div class="stdsh-ac-body">${escapeHtml(req.body)}</div>` : ''}
+            ${progressHtml}
+            ${fieldsHtml ? `<div class="stdsh-ac-fields">${fieldsHtml}</div>` : ''}
+            <div class="stdsh-ac-error" hidden></div>
+            <div class="stdsh-ac-actions">${actionsHtml}
+                ${req.dismissible !== false ? '<button type="button" class="stdsh-btn stdsh-btn-ghost" data-ac-skip="1">跳过</button>' : ''}
+            </div>`;
+
+        const errorEl = node.querySelector('.stdsh-ac-error');
+        const showError = (msg) => { if (!errorEl) return; errorEl.hidden = false; errorEl.textContent = msg; };
+
+        const collectValues = () => {
+            const values = {};
+            node.querySelectorAll('[data-field]').forEach((el) => {
+                const id = el.dataset.field;
+                if (el.type === 'checkbox') values[id] = el.checked;
+                else if (el.type === 'number') values[id] = el.value === '' ? '' : Number(el.value);
+                else values[id] = el.value;
+            });
+            return values;
+        };
+
+        node.querySelectorAll('button[data-ac-action]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const actionId = btn.dataset.acAction;
+                const action = actionMap.get(actionId);
+                const actionValue = action ? action.value : actionId;
+                const values = collectValues();
+                const res = ctx.actionCards?.submit(req.requestId, { actionId, actionValue, values });
+                if (res && res.ok === false) { showError((res.errors || []).join('；')); return; }
+                node.dataset.localResolved = '1';
+                markActionDone(node, `已选择：${btn.textContent.trim()}`);
+            });
+        });
+        node.querySelector('button[data-ac-skip]')?.addEventListener('click', () => {
+            ctx.actionCards?.skip(req.requestId);
+            node.dataset.localResolved = '1';
+            markActionDone(node, '已跳过');
+        });
+
+        actionCardEls.set(req.requestId, node);
+        scrollEl.appendChild(node);
+        scrollToBottom();
+    }
+
+    function removeActionCard(requestId) {
+        const node = actionCardEls.get(requestId);
+        if (node) { node.remove(); actionCardEls.delete(requestId); }
+    }
+
     /* ------------------------------ Todo 任务面板 ------------------------------ */
 
     function renderTodoPanel(session) {
@@ -973,6 +1087,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         toolCardEls.clear();
         approvalCardEls.clear();
         questionCardEls.clear();
+        actionCardEls.clear();
         // 切换/重渲染会话：瞬态打字机气泡随旧 DOM 一起丢弃，重置引用
         streamingEl = null;
         streamingTextEl = null;
@@ -1086,6 +1201,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         toolCardEls.clear();
         approvalCardEls.clear();
         questionCardEls.clear();
+        actionCardEls.clear();
         restoreDraftForSession(session.id);
         renderQueueDock();
         refreshSessionList(currentSessionId);
@@ -1720,6 +1836,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         toolCardEls.clear();
         approvalCardEls.clear();
         questionCardEls.clear();
+        actionCardEls.clear();
         renderTodoPanel(session);
         try { ctx.persistence?.saveSession?.(session); } catch { /* 持久化可选 */ }
     }
@@ -2390,6 +2507,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             removeQuestionCard(requestId);
         };
 
+        const onActionRequest = (req) => renderActionCard(req);
+        const onActionResolved = ({ requestId } = {}) => {
+            const node = actionCardEls.get(requestId);
+            // 本地点击动作/跳过时已更新卡片并保留；仅外部取消/超时/无 UI 才移除。
+            if (node && node.dataset.localResolved === '1') return;
+            removeActionCard(requestId);
+        };
+
         const onTodoChanged = ({ session } = {}) => {
             if (currentSessionId && session?.id !== currentSessionId) return;
             const cur = ctx.sessions?.get?.(currentSessionId) || session;
@@ -2421,6 +2546,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         ctx.on(APPROVAL_EVENTS.APPROVAL_RESOLVED, onApprovalResolved);
         ctx.on(USER_QUESTIONS_EVENTS.QUESTIONS_REQUEST, onQuestionRequest);
         ctx.on(USER_QUESTIONS_EVENTS.QUESTIONS_RESOLVED, onQuestionResolved);
+        ctx.on(ACTION_CARDS_EVENTS.CARD_REQUEST, onActionRequest);
+        ctx.on(ACTION_CARDS_EVENTS.CARD_RESOLVED, onActionResolved);
         ctx.on(TODO_EVENTS.TODO_CHANGED, onTodoChanged);
         ctx.on(AGENT_EVENTS.AGENT_STREAM, onStreamEvent);
         const onSessionTitle = () => { try { refreshSessionList(currentSessionId); } catch { /* 标题刷新失败不阻断 */ } };
@@ -2430,6 +2557,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         unsubscribers.push(() => ctx.off(APPROVAL_EVENTS.APPROVAL_RESOLVED, onApprovalResolved));
         unsubscribers.push(() => ctx.off(USER_QUESTIONS_EVENTS.QUESTIONS_REQUEST, onQuestionRequest));
         unsubscribers.push(() => ctx.off(USER_QUESTIONS_EVENTS.QUESTIONS_RESOLVED, onQuestionResolved));
+        unsubscribers.push(() => ctx.off(ACTION_CARDS_EVENTS.CARD_REQUEST, onActionRequest));
+        unsubscribers.push(() => ctx.off(ACTION_CARDS_EVENTS.CARD_RESOLVED, onActionResolved));
         unsubscribers.push(() => ctx.off(TODO_EVENTS.TODO_CHANGED, onTodoChanged));
         unsubscribers.push(() => ctx.off(AGENT_EVENTS.AGENT_STREAM, onStreamEvent));
         unsubscribers.push(() => ctx.off(SESSION_EVENTS.SESSION_TITLE, onSessionTitle));

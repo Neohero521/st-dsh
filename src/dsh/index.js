@@ -13,6 +13,7 @@ import { AgentLoopService } from './agent-loop.js';
 import { ApprovalService } from './approval.js';
 import { PERMISSION_MODES, PERMISSION_MODE_META, PERMISSION_MODE_ORDER, normalizePermissionMode, modeToApprovalConfig, resolveToolPolicy, buildAuditEntry } from './permission-policy.js';
 import { UserQuestionsService } from './user-questions.js';
+import { ActionCardsService } from './action-cards.js';
 import { SessionTitleService } from './session-title.js';
 import { TokenMeterService } from './token-meter.js';
 import { CompactionService } from './compaction-service.js';
@@ -29,6 +30,7 @@ import { registerEchoTool } from '../tools/echo.js';
 import { registerTodoTool } from '../tools/todo.js';
 import { registerBuiltinTools } from '../tools/builtin.js';
 import { registerAskUserTool } from '../tools/ask-user.js';
+import { registerActionCardTool } from '../tools/action-card.js';
 import { registerExitPlanModeTool } from '../tools/exit-plan-mode.js';
 import { registerSubagentTool } from '../tools/subagent.js';
 import { registerSkillTool } from '../tools/skill.js';
@@ -49,6 +51,8 @@ export { AgentLoopService } from './agent-loop.js';
 export { ApprovalService, APPROVAL_DECISIONS, approvalPlugin } from './approval.js';
 export { PERMISSION_MODES, PERMISSION_MODE_META, PERMISSION_MODE_ORDER, normalizePermissionMode, modeToApprovalConfig, resolveToolPolicy, buildAuditEntry } from './permission-policy.js';
 export { UserQuestionsService, QUESTION_INTENTS, QUESTION_RESOLVE_KINDS, userQuestionsPlugin, normalizeQuestion, validateQuestions, normalizeAnswers, projectUserQuestions, buildQuestionRequest, formatAnswersForModel } from './user-questions.js';
+export { ActionCardsService, ACTION_CARD_KINDS, ACTION_CARD_RESOLVE_KINDS, actionCardsPlugin, normalizeAction, normalizeField, validateActionCard, buildActionCardRequest, normalizeCardSubmission, formatActionResultForModel, projectActionCards } from './action-cards.js';
+export { registerActionCardTool, ACTION_CARD_TOOL_NAME } from '../tools/action-card.js';
 export { registerAskUserTool, ASK_USER_TOOL_NAME } from '../tools/ask-user.js';
 export { registerExitPlanModeTool, EXIT_PLAN_MODE_TOOL_NAME, PLAN_REVIEW_QUESTION_ID, PLAN_APPROVE_LABEL, PLAN_REVISE_LABEL, PLAN_ABANDON_LABEL, resolvePlanReviewDecision } from '../tools/exit-plan-mode.js';
 export { SessionTitleService, sessionTitlePlugin, TITLE_SOURCES, normalizeTitle, buildTitlePrompt, pickFirstUserText, shouldAutoTitle } from './session-title.js';
@@ -83,6 +87,7 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {boolean} [options.echo=true] 是否注册内置 echo 工具
  * @param {object} [options.approval] ApprovalService 配置 { autoApproveLow, defaultDenyHigh }
  * @param {object} [options.questions] UserQuestionsService 配置 { defaultTimeoutMs, noUiPolicy }
+ * @param {object} [options.actionCards] ActionCardsService 配置 { defaultTimeoutMs, noUiPolicy }
  * @param {object} [options.approval] ApprovalService 配置 { permissionMode, autoApproveLow, defaultDenyHigh, auditLimit }
  * @param {object} [options.persistence] PersistenceService 配置 { enabled, backend, debounceMs }
  * @param {object} [options.titles] SessionTitleService 配置 { enabled, maxChars, generate }
@@ -105,6 +110,7 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {boolean} [options.todoTool=true] 是否注册 todo_write 工具
  * @param {boolean} [options.builtinTools=true] 是否注册 calculator/datetime 内置工具
  * @param {boolean} [options.askUserTool=true] 是否注册 ask_user_question 澄清提问工具
+ * @param {boolean} [options.actionCardTool=true] 是否注册 action_card 通用动作卡工具
  * @param {boolean} [options.exitPlanTool=true] 是否注册 exit_plan_mode 计划评审工具
  * @returns {import('./context.js').Context}
  */
@@ -121,6 +127,8 @@ export function mountDsh(ctx, options = {}) {
     root.plugin(ApprovalService, options.approval || {});
     // 澄清提问服务（ask_user_question 工具依赖它，需在注册工具前挂载）
     root.plugin(UserQuestionsService, options.questions || {});
+    // 通用动作卡服务（action_card 工具依赖它，需在注册工具前挂载；与 questions/approval 同构交互 seam）
+    root.plugin(ActionCardsService, options.actionCards || {});
     // 任务清单服务（todo_write 工具依赖它，需在注册工具前挂载）
     root.plugin(TodoService, options.todo || {});
     // 持久化订阅 session/event，放在最后挂载以覆盖全部会话事件
@@ -157,6 +165,9 @@ export function mountDsh(ctx, options = {}) {
     }
     if (options.askUserTool !== false) {
         registerAskUserTool(root);
+    }
+    if (options.actionCardTool !== false) {
+        registerActionCardTool(root);
     }
     if (options.exitPlanTool !== false) {
         registerExitPlanModeTool(root);
