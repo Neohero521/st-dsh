@@ -1396,11 +1396,17 @@ textarea.stdsh-ac-input { min-height: 64px; resize: vertical; }
     -webkit-font-smoothing: antialiased;
 }
 
-@media (min-width: 601px) {
+/* v0.57.0 横屏 P0 根因修复：桌面浮窗块必须同时满足高度 ≥501px，
+   否则手机横屏（如 844×390，宽>601 但高≤500）会误命中本块，
+   用固定 height/max-height 覆盖 588 行横屏右侧抽屉块的 height:auto/max-height:none，
+   导致面板被裁、composer 不可见。平板/桌面竖屏（高≥501）仍保留 430 浮窗。 */
+@media (min-width: 601px) and (min-height: 501px) {
     .stdsh-panel {
         width: min(430px, calc(100vw - 24px));
         height: min(680px, calc(100vh - 100px));
+        height: min(680px, calc(100dvh - 100px));
         max-height: min(84vh, 780px);
+        max-height: min(84dvh, 780px);
         border-radius: var(--stdsh-radius-panel);
     }
 }
@@ -3237,4 +3243,124 @@ select.stdsh-model-input { appearance: auto; }
     .stdsh-plan-banner { margin: 6px 8px 0; padding: 7px 10px; flex-wrap: wrap; }
     .stdsh-plan-banner-text { flex-basis: 100%; order: 2; }
     .stdsh-plan-banner-exit { margin-left: auto; }
+}
+
+/* ============================================================
+   v0.57.0 移动端专项（集中覆盖层，利用同特异性后定义胜出）
+   横屏 P0 根因修复见上方 @media (min-width:601px) and (min-height:501px)。
+   ============================================================ */
+
+/* 平板（601–1000px 宽且高度足够）面板放宽，避免 430px 浮窗过窄、两侧露太多 ST 界面 */
+@media (min-width: 601px) and (max-width: 1000px) and (min-height: 501px) {
+    .stdsh-panel { width: min(600px, 94vw); }
+}
+
+/* 触摸设备：顶栏 / 会话栏 / 抽屉头 / 状态弹层图标按钮统一 ≥40px 触控目标。
+   旧基础规则带父类高特异性（30–32px）会覆盖粗指针媒体块，这里用同等特异性 + 末尾定义纠正。 */
+@media (pointer: coarse) {
+    .stdsh-header-actions .stdsh-icon-btn,
+    .stdsh-session-bar .stdsh-icon-btn,
+    .stdsh-drawer-head .stdsh-icon-btn,
+    .stdsh-st-pop-head .stdsh-icon-btn { width: 40px; height: 40px; }
+    .stdsh-composer-model { min-height: 40px; height: 40px; }
+    .stdsh-composer-tool { min-width: 40px; min-height: 40px; }
+}
+
+/* iOS Safari 聚焦输入框字号 ≥16px，避免自动放大页面（补齐宏输入 / 会话下拉 / token 窗口 / 压缩下拉） */
+@media (max-width: 640px) {
+    .stdsh-st-macro-input,
+    .stdsh-session-select,
+    .stdsh-token-meter-window-edit input,
+    .stdsh-compact-check select { font-size: 16px; }
+}
+
+/* 复选框统一主题色与尺寸，未勾选态在深色背景下清晰可点（含会话抽屉归档、审批卡） */
+.stdsh-model-check input[type="checkbox"],
+.stdsh-compact-check input[type="checkbox"],
+.stdsh-ac-check input[type="checkbox"],
+#stdsh-session-show-archived {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--stdsh-primary, #5b8cff);
+    cursor: pointer;
+}
+.stdsh-drawer-archived-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 4px 6px;
+    font-size: 12.5px;
+    color: var(--stdsh-text-2, #aab3c5);
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+/* body 级模态高度用 dvh（不支持 dvh 的浏览器自动回退前面的 100vh 声明） */
+.stdsh-modal-mask.stdsh-modal-mask--top > .stdsh-modal { max-height: calc(100dvh - 40px); }
+@media (max-width: 600px) and (orientation: portrait) {
+    .stdsh-modal-mask.stdsh-modal-mask--top > .stdsh-modal { max-height: 94dvh; }
+}
+
+/* 模型与生成设置弹窗：触摸设备底部操作区 sticky + 两列网格，长表单无需滚到底即可操作 */
+@media (pointer: coarse) {
+    .stdsh-model-sheet { display: flex; flex-direction: column; }
+    .stdsh-model-actions {
+        position: sticky;
+        bottom: 0;
+        z-index: 3;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-top: 14px;
+        padding: 12px 0 2px;
+        background: var(--stdsh-bg-2, #141826);
+        border-top: 1px solid var(--stdsh-border, rgba(148, 163, 184, 0.18));
+    }
+    .stdsh-model-actions .stdsh-btn { min-height: 44px; padding: 0 10px; font-size: 13px; }
+    #stdsh-model-done { grid-column: 1 / -1; }
+}
+
+/* Hero 空状态：常用功能入口网格（工具插件 / MCP / 联网 / 轨迹 / 目标 / 会话），首屏直达 */
+.stdsh-hero-tools {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    width: 100%;
+    max-width: 360px;
+    margin-top: 14px;
+}
+.stdsh-hero-tool {
+    appearance: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 66px;
+    padding: 10px 6px;
+    border-radius: 14px;
+    border: 1px solid var(--stdsh-border, rgba(148, 163, 184, 0.18));
+    background: var(--stdsh-surface-2, rgba(255, 255, 255, 0.04));
+    color: var(--stdsh-text-2, #aab3c5);
+    font-family: var(--stdsh-font);
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.stdsh-hero-tool:hover {
+    border-color: var(--stdsh-primary, #4176e6);
+    color: var(--stdsh-text-1, #e9edf7);
+    background: var(--stdsh-primary-soft, rgba(65, 118, 230, 0.14));
+    transform: translateY(-1px);
+}
+.stdsh-hero-tool:active { transform: scale(0.96); }
+.stdsh-hero-tool-icon { font-size: 20px; line-height: 1; }
+@media (max-width: 360px) {
+    .stdsh-hero-tools { gap: 6px; }
+    .stdsh-hero-tool { min-height: 60px; font-size: 11px; }
+    .stdsh-hero-tool-icon { font-size: 18px; }
 }

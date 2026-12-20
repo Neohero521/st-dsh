@@ -587,7 +587,7 @@ export function createCommandRegistry(deps) {
                                 : true;
                             if (!ok) { appendSystem('已取消写入。', 'warn'); return; }
                             const r = await chatView.callStTool?.('st_send_message', { text, role: 'assistant' });
-                            if (r?.ok) appendSystem('已写入酒馆主聊天。', 'info');
+                            if (r?.ok) appendSystem(`已写入酒馆主聊天第 ${r.floor ?? (Number(r.index) + 1)} 楼（index=${r.index}）。`, 'info');
                             else appendSystem(`写入失败：${r?.message || r?.error}`, 'error');
                             return;
                         }

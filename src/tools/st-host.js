@@ -595,13 +595,16 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
     // 6) 向酒馆聊天追加消息（高危，审批）
     unregisters.push(ctx.tools.register(defineTool({
         name: 'st_send_message',
-        description: '向 SillyTavern 当前主聊天追加一条消息（addOneMessage）。会真实写入酒馆聊天记录，属于高危操作，需要用户审批。默认作为助手消息；role=user 时作为用户消息。',
+        description: '向 SillyTavern 当前主聊天末尾追加一条真实楼层消息：先 push 进 host.chat，再 addOneMessage 渲染并 saveChat 落盘。默认 assistant 消息；role=user 时作为用户消息。返回 index（chat 数组 0-based 下标）与 floor（酒馆界面楼层号=index+1），不要把追加消息的楼层报成 0。编辑已有楼层用 st_message_edit（id 来自 st_chat_list）。高危，需要用户审批。',
         risk: 'high',
+        timeoutMs: 30000,
         parameters: {
             type: 'object',
             properties: {
-                text: { type: 'string', description: '要写入聊天的消息文本' },
+                text: { type: 'string', description: '要写入聊天的消息文本（必填，最长 8000）' },
                 role: { type: 'string', enum: ['assistant', 'user'], description: '消息角色，默认 assistant' },
+                save: { type: 'boolean', description: '写入后是否 saveChat 持久化，默认 true' },
+                scroll: { type: 'boolean', description: '渲染后是否滚动到底部，默认 true' },
             },
             required: ['text'],
         },
@@ -610,19 +613,72 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             if (!host) return hostUnavailable();
             const text = requireString(args.text, 'text', 8000);
             const role = args.role === 'user' ? 'user' : 'assistant';
-            if (typeof host.addOneMessage !== 'function') {
-                return { ok: false, error: 'ST_SEND_UNAVAILABLE', message: '宿主未暴露 addOneMessage。' };
+            if (!Array.isArray(host.chat)) {
+                return { ok: false, error: 'ST_CHAT_UNAVAILABLE', message: '当前没有打开的酒馆聊天，无法写入楼层。请先在酒馆打开角色卡会话。' };
             }
+            const isUser = role === 'user';
+            const message = {
+                mes: text,
+                is_user: isUser,
+                name: isUser ? (host.name1 || '用户') : (host.name2 || '助手'),
+                send_date: new Date(),
+                extra: {},
+            };
+            const index = host.chat.length;
+            let rendered = false;
+            let renderWarning = null;
+            let events = 0;
+            const emit = async (key, idx) => {
+                const evName = host.eventTypes?.[key];
+                if (host.eventSource?.emit && evName) {
+                    try { await host.eventSource.emit(evName, idx); events += 1; } catch { /* 事件钩子失败不影响落盘 */ }
+                }
+            };
             try {
-                const message = {
-                    mes: text,
-                    is_user: role === 'user',
-                    name: role === 'user' ? (host.name1 || '用户') : (host.name2 || '助手'),
+                // ST 原生 addOneMessage 只负责渲染 DOM，chat 数组 push 由调用方负责（与 st_system_message 同一范式）。
+                host.chat.push(message);
+                await emit('MESSAGE_SENT', index);
+                if (typeof host.addOneMessage === 'function') {
+                    try {
+                        await host.addOneMessage(message, { scroll: args.scroll !== false });
+                        rendered = true;
+                    } catch (e) {
+                        renderWarning = String(e?.message || e);
+                    }
+                } else if (typeof host.reloadCurrentChat === 'function') {
+                    try { await host.reloadCurrentChat(); rendered = true; }
+                    catch (e) { renderWarning = String(e?.message || e); }
+                }
+                await emit('USER_MESSAGE_RENDERED', index);
+
+                let saved = false;
+                if (args.save !== false && typeof host.saveChat === 'function') {
+                    try {
+                        await host.saveChat();
+                        saved = true;
+                    } catch (e) {
+                        return {
+                            ok: false,
+                            error: 'ST_SEND_SAVE_FAILED',
+                            message: `消息已写入并渲染，但 saveChat 失败：${String(e?.message || e)}`,
+                            index, floor: index + 1, rendered, events,
+                        };
+                    }
+                }
+                return {
+                    ok: true,
+                    role,
+                    index,
+                    floor: index + 1,
+                    chatLength: host.chat.length,
+                    rendered,
+                    saved,
+                    events,
+                    name: message.name,
+                    ...(renderWarning ? { renderWarning } : {}),
                 };
-                const inserted = await host.addOneMessage(message, { scroll: true });
-                return { ok: true, role, inserted: inserted === undefined ? true : inserted };
             } catch (err) {
-                return { ok: false, error: 'ST_SEND_ERROR', message: String(err?.message || err) };
+                return { ok: false, error: 'ST_SEND_ERROR', message: String(err?.message || err), index, floor: index + 1 };
             }
         },
     })));
@@ -632,7 +688,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
     // 7) 聊天消息列表（只读）
     unregisters.push(ctx.tools.register(defineTool({
         name: 'st_chat_list',
-        description: '列出 SillyTavern 当前主聊天最近的消息（保留真实消息 id，供 st_message_delete 使用）。只读，不修改聊天。参数 limit 控制条数（默认 50，最大 200），includeSystem=true 时包含系统/元消息。',
+        description: '列出 SillyTavern 当前主聊天最近的消息（messages[].id 即 chat 数组 0-based 下标，可直接传给 st_message_edit/st_message_delete；酒馆界面显示的楼层号 = id + 1）。只读，不修改聊天。参数 limit 控制条数（默认 50，最大 200），includeSystem=true 时包含系统/元消息；默认只返回最近 limit 条，但 id 始终是全局真实下标。',
         risk: 'low',
         parameters: {
             type: 'object',
@@ -1627,7 +1683,7 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
     // 26) 编辑单条聊天消息（高危，审批；改 chat 数组 + 重渲染 + 持久化）
     unregisters.push(ctx.tools.register(defineTool({
         name: 'st_message_edit',
-        description: '编辑 SillyTavern 当前聊天中指定 id 消息的正文（id 来自 st_chat_list）。直接改写 chat 数组对应消息，调用 updateMessageBlock 重渲染并 saveChat 持久化。仅改正文 mes，不改角色/时间/滑动档；swipe 可选指定滑动档下标。不可恢复，高危，需要用户审批。',
+        description: '编辑 SillyTavern 当前聊天中指定 id 消息的正文（id 必须来自 st_chat_list 的 messages[].id，即 chat 数组 0-based 下标；酒馆 UI 楼层号 = id + 1，不要把 UI 楼层号直接当 id，需减 1）。直接改写 chat 数组对应消息，调用 updateMessageBlock 重渲染并 saveChat 持久化。仅改正文 mes，不改角色/时间/滑动档；swipe 可选指定滑动档下标。不可恢复，高危，需要用户审批。',
         risk: 'high',
         timeoutMs: 30000,
         parameters: {

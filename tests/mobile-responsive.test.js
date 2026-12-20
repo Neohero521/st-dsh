@@ -176,7 +176,7 @@ test('ui.js 面板含对话/AI补全/日志三 tab 并挂载 chat 视图，保�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.56.1'",
+        "VERSION = '0.57.0'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少三 tab/导出标记：${missing.join(', ')}`);
@@ -674,4 +674,69 @@ test('v0.56.0 body 级全屏模态桌面 fixed 顶层、移动端 absolute 回�
     const modalCard = css.match(/(?:^|\n)\s*\.stdsh-modal\s*\{([^}]*)\}/);
     assert.ok(modalCard, '应存在 .stdsh-modal 卡片规则');
     assert.ok(/background:\s*var\(--stdsh-bg-2\)/.test(modalCard[1]), '.stdsh-modal 卡片背景必须使用 :root 全局可用的 --stdsh-bg-2，不得透明');
+});
+
+// ===================== v0.57.0 移动端专项 =====================
+
+test('v0.57.0 横屏 P0 根因：桌面浮窗块收紧 min-height:501px，避免手机横屏误命中覆盖抽屉块', () => {
+    assert.ok(
+        /@media\s*\(min-width:\s*601px\)\s*and\s*\(min-height:\s*501px\)/.test(css),
+        '1399 桌面块必须加 min-height:501px 条件，手机横屏（高≤500）走横屏抽屉块'
+    );
+});
+
+test('v0.57.0 Hero 首屏功能入口网格：chat.js 接线 6 个入口，style.css 有网格样式', () => {
+    const chat = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'chat.js'), 'utf8');
+    assert.ok(chat.includes('stdsh-hero-tools'), 'Hero 应渲染功能网格容器');
+    for (const kind of ['plugins', 'mcp', 'web', 'timeline', 'goal', 'sessions']) {
+        assert.ok(chat.includes(`data-hero-tool="${kind}"`), `Hero 缺少入口 ${kind}`);
+    }
+    assert.ok(chat.includes('openToolPluginManager'), '应接线工具插件管理器');
+    assert.ok(chat.includes('openMcpServerManager'), '应接线 MCP 管理器');
+    assert.ok(chat.includes('openWebToolsManager'), '应接线联网管理器');
+    assert.ok(chat.includes('openTimelineModal'), '应接线轨迹时间线');
+    assert.ok(chat.includes('openGoalModal'), '应接线长期目标');
+    assert.ok(chat.includes('openSessionDrawer'), '应接线会话抽屉');
+    assert.ok(css.includes('.stdsh-hero-tools'), 'style.css 应有 Hero 功能网格样式');
+    assert.ok(/\.stdsh-hero-tool\s*\{[^}]*min-height:\s*66px/.test(css), 'Hero 功能按钮触控高度 ≥66px');
+});
+
+test('v0.57.0 模型弹窗触摸端 sticky 底栏 + 两列网格，长表单无需滚到底', () => {
+    const coarse = lastMediaBlock('(pointer: coarse)');
+    assert.ok(/\.stdsh-model-actions\s*\{[^}]*position:\s*sticky/.test(coarse), 'coarse 块模型操作区应 sticky 贴底');
+    assert.ok(/grid-template-columns:\s*1fr\s+1fr/.test(coarse), '模型操作区应为两列网格');
+    assert.ok(coarse.includes('#stdsh-model-done'), '完成按钮应跨整列');
+    assert.ok(/\.stdsh-model-actions\s+\.stdsh-btn\s*\{[^}]*min-height:\s*44px/.test(coarse), '模型操作按钮触控 ≥44px');
+});
+
+test('v0.57.0 iOS 输入字号补齐 16px，图标按钮触控 ≥40px', () => {
+    const mobile = lastMediaBlock('(max-width: 640px)');
+    for (const sel of [
+        '.stdsh-st-macro-input',
+        '.stdsh-session-select',
+        '.stdsh-token-meter-window-edit input',
+        '.stdsh-compact-check select',
+    ]) {
+        assert.ok(mobile.includes(sel), `移动端 640 块应覆盖 ${sel}`);
+    }
+    assert.ok(/font-size:\s*16px/.test(mobile), '移动端输入框字号应 ≥16px 防 iOS 缩放');
+
+    const coarse = lastMediaBlock('(pointer: coarse)');
+    for (const sel of [
+        '.stdsh-header-actions .stdsh-icon-btn',
+        '.stdsh-session-bar .stdsh-icon-btn',
+        '.stdsh-drawer-head .stdsh-icon-btn',
+        '.stdsh-st-pop-head .stdsh-icon-btn',
+    ]) {
+        assert.ok(coarse.includes(sel), `coarse 块应覆盖 ${sel} 高特异性旧规则`);
+    }
+    assert.ok(/width:\s*40px;\s*height:\s*40px/.test(coarse), '图标按钮触控目标应 ≥40px');
+});
+
+test('v0.57.0 模态 dvh、平板宽度放宽、归档 checkbox 主题统一', () => {
+    assert.ok(css.includes('100dvh - 40px'), 'body 级模态应使用 dvh 动态视口高度');
+    const tablet = lastMediaBlock('(min-width: 601px) and (max-width: 1000px) and (min-height: 501px)');
+    assert.ok(tablet.includes('min(600px, 94vw)'), '平板（601–1000px）面板应放宽到 600px');
+    assert.ok(css.includes('#stdsh-session-show-archived'), '会话抽屉归档 checkbox 应纳入统一 accent 样式');
+    assert.ok(css.includes('.stdsh-drawer-archived-toggle'), '归档开关 label 应有触控/排版样式');
 });

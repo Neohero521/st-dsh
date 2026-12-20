@@ -405,11 +405,36 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             </div>
             <div class="stdsh-hero-title">ST DSH</div>
             <div class="stdsh-hero-sub">酒馆内的 DeepSeek Harness 内核 · 角色卡 · 世界书 · 会话导入 · 流式工具调用</div>
-            <div class="stdsh-hero-chips">${renderHeroChipsHtml()}</div>`;
+            <div class="stdsh-hero-chips">${renderHeroChipsHtml()}</div>
+            <div class="stdsh-hero-tools" id="stdsh-hero-tools" role="group" aria-label="常用功能">
+                <button type="button" class="stdsh-hero-tool" data-hero-tool="plugins"><span class="stdsh-hero-tool-icon" aria-hidden="true">🧩</span><span>工具插件</span></button>
+                <button type="button" class="stdsh-hero-tool" data-hero-tool="mcp"><span class="stdsh-hero-tool-icon" aria-hidden="true">🔌</span><span>MCP</span></button>
+                <button type="button" class="stdsh-hero-tool" data-hero-tool="web"><span class="stdsh-hero-tool-icon" aria-hidden="true">🌐</span><span>联网</span></button>
+                <button type="button" class="stdsh-hero-tool" data-hero-tool="timeline"><span class="stdsh-hero-tool-icon" aria-hidden="true">🕒</span><span>轨迹</span></button>
+                <button type="button" class="stdsh-hero-tool" data-hero-tool="goal"><span class="stdsh-hero-tool-icon" aria-hidden="true">🎯</span><span>目标</span></button>
+                <button type="button" class="stdsh-hero-tool" data-hero-tool="sessions"><span class="stdsh-hero-tool-icon" aria-hidden="true">📋</span><span>会话</span></button>
+            </div>`;
         hero.querySelectorAll('.stdsh-hero-chip').forEach((btn) => {
             btn.addEventListener('click', () => {
                 const preset = getHeroPreset(btn.dataset.heroId);
                 if (preset) fillPreset(preset.prompt);
+            });
+        });
+        // v0.57.0 主界面功能入口前置：首屏直达工具插件 / MCP / 联网 / 轨迹 / 目标 / 会话，
+        // 复用模型弹窗底部同一批 open* 管理器，避免功能藏在深层弹窗里（移动端尤其明显）。
+        hero.querySelectorAll('.stdsh-hero-tool').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const kind = btn.dataset.heroTool;
+                try {
+                    if (kind === 'plugins') openToolPluginManager(ctx, { getSettings, saveSettings });
+                    else if (kind === 'mcp') openMcpServerManager(ctx, { getSettings, saveSettings });
+                    else if (kind === 'web') openWebToolsManager(ctx, { getSettings, saveSettings });
+                    else if (kind === 'timeline') openTimelineModal(ctx, { getSettings, saveSettings, getCurrentSessionId: () => currentSessionId });
+                    else if (kind === 'goal') openGoalModal(ctx, { getSettings, saveSettings, getCurrentSessionId: () => currentSessionId });
+                    else if (kind === 'sessions') openSessionDrawer();
+                } catch (err) {
+                    console.error('[st-dsh] Hero 功能入口打开失败：', err);
+                }
             });
         });
         emptyHint = hero;
