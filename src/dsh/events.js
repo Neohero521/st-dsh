@@ -25,6 +25,7 @@ export const SESSION_EVENTS = {
     SESSION_TITLE: 'session/title', // 会话标题更新（追加式 log-only 事件，data.title/source；不进模型历史）
     APPROVAL_AUDIT: 'approval/audit', // 权限审计（full 档自动放行中高危）：追加式持久事件，随会话落盘，不进模型历史
     PLAN_MODE: 'plan/mode', // 计划模式开关（log-only 整值替换，data.active；不进模型历史，对齐 dsh plan/mode）
+    GOAL_CHANGE: 'goal/change', // 长期目标变更（完整快照或 clear 墓碑；log-only 事件溯源，不进模型历史，对齐 dsh goal/change）
 };
 
 // 任务清单实时域（UI 订阅；持久化与回放走 SESSION_EVENT 的 todo/write）。
@@ -118,6 +119,12 @@ export const GUARD_EVENTS = {
     REPEAT_REMINDER: 'guard/repeat-reminder', // emit：检测到连续重复调用并生成提醒（UI 可渲染轻量提示）
 };
 
+// 长期目标域（v0.56.0 精简移植 dsh goal：事件溯源 + CAS + 四阶段生命周期 + 进程本地 activation）。
+export const GOAL_EVENTS = {
+    GOAL_CHANGED: 'goal/changed', // emit：一次获准的目标变更已提交（payload {session,change}）
+    GOAL_ACTIVATION_CHANGED: 'goal/activation-changed', // emit：进程本地续跑资格变化（不持久化）
+};
+
 export const ALL_EVENTS = {
     ...SESSION_EVENTS,
     ...AGENT_EVENTS,
@@ -126,6 +133,7 @@ export const ALL_EVENTS = {
     ...USER_QUESTIONS_EVENTS,
     ...ACTION_CARDS_EVENTS,
     ...GUARD_EVENTS,
+    ...GOAL_EVENTS,
     ...TODO_EVENTS,
     ...SUBAGENT_EVENTS,
     ...SKILL_EVENTS,

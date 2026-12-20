@@ -9,7 +9,7 @@ import { createContext, mountDsh } from './src/dsh/index.js';
 import { createStLlmAdapter } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.55.0';
+const VERSION = '0.56.0';
 
 function initialize() {
     loadSettings();
@@ -64,6 +64,13 @@ function initialize() {
             restartCountAfter: Array.isArray(settings.repeatGuardRestartAfter) ? settings.repeatGuardRestartAfter : [],
             argumentsPreviewChars: Number(settings.repeatGuardPreviewChars) || 500,
         },
+        goal: {
+            enabled: settings.goalEnabled !== false,
+            defaultMaxRounds: Number(settings.goalDefaultMaxRounds) || 256,
+            blockedAfterRounds: Number(settings.goalBlockedAfterRounds) || 0,
+            injectContext: settings.goalInjectContext !== false,
+        },
+        goalTool: settings.goalToolEnabled !== false,
     });
 
     // 2) 注册模型适配器：恒走酒馆 generateRaw（真实模型）；运行时 ensureAgent 会带酒馆上下文注入重新注册

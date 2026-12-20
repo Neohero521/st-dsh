@@ -84,6 +84,12 @@ export const DEFAULT_SETTINGS = {
     repeatGuardExclude: [],           // 透明工具名（* 通配；既不计数也不重置）
     repeatGuardRestartAfter: [],       // 成功调用即删链的工具名（如 wait/job 读状态；* 通配）
     repeatGuardPreviewChars: 500,      // 详细提醒参数预览最大字符数（链 key 始终用完整参数）
+    // v0.56.0 长期目标子系统（精简移植 dsh goal：跨 turn 单一目标 + 生命周期/轮次预算；事件溯源）
+    goalEnabled: true,             // 目标服务/工具/UI 总开关（关闭后不挂载、不注入上下文）
+    goalDefaultMaxRounds: 256,    // 新建目标未指定轮次上限时的默认值（正整数）
+    goalBlockedAfterRounds: 0,     // 模型自报 blocked 前所需连续目标轮数（0=不启用阈值；st-dsh 默认不自动续跑，故关闭）
+    goalInjectContext: true,       // 每 turn 第一步把 active 目标摘要作为瞬态上下文注入（不持久化）
+    goalToolEnabled: true,         // 注册 goal_get（只读）/ goal（写，高危审批）工具
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

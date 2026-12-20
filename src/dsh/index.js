@@ -27,8 +27,10 @@ import { WebToolsService } from './web-tools.js';
 import { PersistenceService } from './persistence.js';
 import { TodoService } from './todo.js';
 import { RepeatGuardService } from './repeat-guard.js';
+import { GoalService } from './goal.js';
 import { registerEchoTool } from '../tools/echo.js';
 import { registerTodoTool } from '../tools/todo.js';
+import { registerGoalTools } from '../tools/goal.js';
 import { registerBuiltinTools } from '../tools/builtin.js';
 import { registerAskUserTool } from '../tools/ask-user.js';
 import { registerActionCardTool } from '../tools/action-card.js';
@@ -79,6 +81,8 @@ export { offloadImagesInContent, offloadSessionImages, getOffloadedSeqSet, block
 export { PersistenceService, MemoryStorage, LocalStorageBackend, summarizeTitle, persistencePlugin } from './persistence.js';
 export { TodoService, normalizeTodos, replayTodos, todoPlugin, TODO_STATUSES } from './todo.js';
 export { registerTodoTool, TODO_WRITE_TOOL_NAME } from '../tools/todo.js';
+export { GoalService, goalPlugin, GoalError, GOAL_PHASES, GOAL_OPERATIONS, GOAL_ERROR_CODES, DEFAULT_GOAL_CONFIG, normalizeGoalConfig, foldGoal, projectGoalView, decodeGoalChange, applyGoalEvent, applyGoalChange, parseGoalCommand, renderGoalCommandResult, renderGoalRoundPrompt, buildGoalContextNotice, goalValueForTool, goalPhaseLabel, goalCommandHint, newGoalId, resolveObjective, resolveMaxGoalRounds, resolveBlockReason } from './goal.js';
+export { registerGoalTools, GOAL_GET_TOOL_NAME, GOAL_TOOL_NAME } from '../tools/goal.js';
 export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../tools/builtin.js';
 
 /**
@@ -111,6 +115,8 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {object} [options.repeatGuard] RepeatGuardService 配置 { enabled, thresholds, include, exclude, restartCountAfter, argumentsPreviewChars }
  * @param {object} [options.todo] TodoService 配置 { allowParallelInProgress }
  * @param {boolean} [options.todoTool=true] 是否注册 todo_write 工具
+ * @param {object} [options.goal] GoalService 配置 { enabled, defaultMaxRounds, blockedAfterRounds, injectContext }
+ * @param {boolean} [options.goalTool=true] 是否注册 goal_get（只读低危）/ goal（写操作高危审批）工具
  * @param {boolean} [options.builtinTools=true] 是否注册 calculator/datetime 内置工具
  * @param {boolean} [options.askUserTool=true] 是否注册 ask_user_question 澄清提问工具
  * @param {boolean} [options.actionCardTool=true] 是否注册 action_card 通用动作卡工具
@@ -136,6 +142,8 @@ export function mountDsh(ctx, options = {}) {
     root.plugin(ActionCardsService, options.actionCards || {});
     // 任务清单服务（todo_write 工具依赖它，需在注册工具前挂载）
     root.plugin(TodoService, options.todo || {});
+    // 长期目标服务（goal_get/goal 工具依赖它；事件溯源 + CAS + 四阶段生命周期 + pre-step 上下文注入，v0.56.0）
+    root.plugin(GoalService, options.goal || {});
     // 持久化订阅 session/event，放在最后挂载以覆盖全部会话事件
     root.plugin(PersistenceService, options.persistence || {});
     // 会话自动标题服务（依赖 persistence 落盘；generate 由 UI 装配层注入）
@@ -164,6 +172,9 @@ export function mountDsh(ctx, options = {}) {
     }
     if (options.todoTool !== false) {
         registerTodoTool(root);
+    }
+    if (options.goalTool !== false) {
+        registerGoalTools(root);
     }
     if (options.builtinTools !== false) {
         registerBuiltinTools(root);

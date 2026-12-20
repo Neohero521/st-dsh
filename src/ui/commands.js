@@ -6,6 +6,7 @@
 // 命令支持中英文别名（对齐官方 builtinCommandTokens 的 zh/en 双语拼写）。
 
 import { parseStCallArgs } from '../dsh/st-host-read.js';
+import { parseGoalCommand, renderGoalCommandResult, GoalError } from '../dsh/goal.js';
 
 /**
  * 解析一行输入为命令。
@@ -143,7 +144,7 @@ export function commandCatalog(registry) {
  * @returns {{list:Function, get:Function, execute:Function}}
  */
 export function createCommandRegistry(deps) {
-    const { ctx, chatView, getSettings, saveSettings, appendSystem, refreshTodo } = deps;
+    const { ctx, chatView, getSettings, saveSettings, appendSystem, refreshTodo, refreshGoal } = deps;
 
     /** 调用 chatView 可选方法并统一反馈；方法缺失（旧测试 mock）时静默不报错。 */
     function callView(method, ...args) {
@@ -226,6 +227,90 @@ export function createCommandRegistry(deps) {
                 const lines = todos.map((t, i) => `${mark[t.status] || '⬜'} ${i + 1}. ${t.content}（${t.status}）`);
                 const done = todos.filter(t => t.status === 'completed').length;
                 appendSystem(`任务清单（${done}/${todos.length} 完成）：\n${lines.join('\n')}`, 'info');
+                return { handled: true };
+            },
+        },
+        {
+            name: 'goal',
+            aliases: ['目标'],
+            description: '查看/设定长期目标；/goal <目标> 新建，edit/pause/resume/complete/clear 管理当前目标',
+            usage: '/goal [<目标>|edit <目标>|pause|resume|complete|clear]',
+            params: [{
+                name: 'action',
+                values: ['edit', 'pause', 'resume', 'complete', 'clear'],
+                labels: {
+                    edit: '编辑目标描述（/goal edit <内容>）',
+                    pause: '暂停当前目标',
+                    resume: '恢复当前目标',
+                    complete: '标记目标完成',
+                    clear: '清除目标（保留审计）',
+                },
+                description: '目标操作（直接输入目标文本=新建）',
+            }],
+            run: (args, parsed) => {
+                const session = ctx.sessions?.get?.(chatView.currentSessionId);
+                if (!session) {
+                    appendSystem('当前没有活动会话，请先发送一条消息创建会话后再使用 /goal。', 'warn');
+                    return { handled: true };
+                }
+                const svc = ctx.goals;
+                if (!svc) {
+                    appendSystem('目标服务未挂载（检查设置中的 goalEnabled / goalToolEnabled）。', 'warn');
+                    return { handled: true };
+                }
+                const raw = parsed?.args ?? (Array.isArray(args) ? args.join(' ') : '');
+                const cmd = parseGoalCommand(raw);
+                try {
+                    if (cmd.kind === 'show') {
+                        const view = svc.get(session);
+                        appendSystem(renderGoalCommandResult('🎯 当前目标', view), 'info');
+                        return { handled: true };
+                    }
+                    if (cmd.kind === 'invalid-edit') {
+                        appendSystem('用法：/goal edit <新目标描述>（裸 /goal edit 无效）。', 'warn');
+                        return { handled: true };
+                    }
+                    const current = svc.get(session);
+                    const ref = current ? { id: current.id, revision: current.revision } : null;
+                    const requireRef = () => {
+                        if (!ref) throw new GoalError('当前没有目标，请先用 /goal <目标描述> 新建。', 'GOAL_NOT_FOUND');
+                        return ref;
+                    };
+                    let view;
+                    switch (cmd.kind) {
+                        case 'create':
+                            view = svc.create(session, { objective: cmd.objective });
+                            break;
+                        case 'edit':
+                            view = svc.edit(session, requireRef(), { objective: cmd.objective });
+                            break;
+                        case 'pause':
+                            view = svc.pause(session, requireRef());
+                            break;
+                        case 'resume':
+                            view = svc.resume(session, requireRef());
+                            break;
+                        case 'complete':
+                            view = svc.complete(session, requireRef());
+                            break;
+                        case 'clear':
+                            if (!ref) {
+                                appendSystem('当前没有目标可清除。', 'info');
+                                return { handled: true };
+                            }
+                            svc.clear(session, ref);
+                            appendSystem('🎯 目标已清除（保留审计记录，不再注入上下文）。', 'info');
+                            refreshGoal?.();
+                            return { handled: true };
+                        default:
+                            appendSystem('未知 /goal 子命令。可用：/goal、/goal <目标>、edit、pause、resume、complete、clear。', 'warn');
+                            return { handled: true };
+                    }
+                    appendSystem(renderGoalCommandResult('🎯 目标已更新', view), 'info');
+                    refreshGoal?.();
+                } catch (err) {
+                    appendSystem(`/goal 操作失败：${String(err?.message || err)}`, 'error');
+                }
                 return { handled: true };
             },
         },
