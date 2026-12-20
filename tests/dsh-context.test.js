@@ -50,6 +50,34 @@ test('waterfall 环绕中间件：next 委托传递，不调 next 即短路', as
     assert.deepEqual(out2, { short: true });
 });
 
+test('waterfall 多监听器链：前序显式替换后，末位无参 next() 不得回退初始 payload', async () => {
+    // 真机回归（v0.56 CDP W9a/W9c）：repeatGuard 先向 agent/pre-step 注入 messages，
+    // 后注册的 GoalService 在无 session 时调无参 next()，旧实现会回退初始 payload 丢掉注入。
+    const ctx = createContext();
+    ctx.on('agent/pre-step', (p, next) => next({
+        ...p,
+        messages: [...(p.messages || []), { role: 'user', __stdshGuard: 'repeat-tool-reminder' }],
+    }));
+    ctx.on('agent/pre-step', (p, next) => next()); // 末位监听器不修改、无参透传
+    const out = await ctx.waterfall('agent/pre-step', { messages: [{ role: 'system', content: 'sys' }] }, async p => p);
+    assert.equal(out.messages.length, 2);
+    assert.equal(out.messages[1].__stdshGuard, 'repeat-tool-reminder');
+
+    // 显式替换在链中逐跳传递，中间无参 next() 不丢值
+    const ctx2 = createContext();
+    ctx2.on('e', (p, next) => next({ ...p, a: 1 }));
+    ctx2.on('e', (p, next) => next());
+    ctx2.on('e', (p, next) => next({ ...p, b: 2 }));
+    const out2 = await ctx2.waterfall('e', { a: 0 }, async p => p);
+    assert.deepEqual(out2, { a: 1, b: 2 });
+
+    // 单监听器无参 next() 透传初始载荷
+    const ctx3 = createContext();
+    ctx3.on('e', (p, next) => next());
+    const out3 = await ctx3.waterfall('e', { x: 1 }, async p => p);
+    assert.deepEqual(out3, { x: 1 });
+});
+
 test('bail 第一个非空返回值决定结果', async () => {
     const ctx = createContext();
     ctx.on('e', () => null);

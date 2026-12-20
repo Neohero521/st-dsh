@@ -126,12 +126,17 @@ export class Context {
     async waterfall(event, payload, terminal) {
         const list = [...(this._listeners.get(event) || [])];
         let index = 0;
+        // current 跟踪链上最新载荷：仅显式 next(value) 才替换；无参 next() 透传当前值。
+        // 否则末位监听器无参透传时会回退到初始 payload，覆盖前序监听器的替换
+        // （典型：repeatGuard 先注入 pre-step messages，后注册的 goal 无参 next() 把注入覆盖丢失）。
+        let current = payload;
         const next = async value => {
+            if (value !== undefined) current = value;
             if (index < list.length) {
                 const entry = list[index++];
-                return await entry.fn(value ?? payload, next);
+                return await entry.fn(current, next);
             }
-            return terminal ? await terminal(value ?? payload) : (value ?? payload);
+            return terminal ? await terminal(current) : current;
         };
         return await next(payload);
     }
