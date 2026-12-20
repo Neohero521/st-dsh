@@ -1352,8 +1352,13 @@ textarea.stdsh-ac-input { min-height: 64px; resize: vertical; }
    + deepseek 业务蓝 + 圆角/阴影/菜单表面。仅追加覆盖，不删除 v0.3–v0.6 契约。
    ============================================================================ */
 
-/* ---------- 设计令牌（作用域限定在扩展面板内，不污染酒馆全局） ---------- */
-.stdsh-panel {
+/* ---------- 设计令牌（:root 全局继承） ----------
+   主面板 .stdsh-panel 与 append 到 document.body 的 body 级模态
+   （goal/timeline/web/mcp/tool-plugins）都是 body 直接子元素、互为兄弟，
+   模态无法继承 .stdsh-panel 上的变量，曾导致 .stdsh-modal 背景 var(--stdsh-bg-2)
+   失效回退透明、底层设置列表穿透叠印。--stdsh-* 前缀独特，挂 :root 不与酒馆样式冲突；
+   面板专属视觉（渐变底/边框/阴影）仍保留在下方 .stdsh-panel 规则内。 */
+:root {
     --stdsh-bg-0: #0b0e17;
     --stdsh-bg-1: #10141f;
     --stdsh-bg-2: #161b29;
@@ -1379,7 +1384,9 @@ textarea.stdsh-ac-input { min-height: 64px; resize: vertical; }
     --stdsh-shadow-panel: 0 24px 70px rgba(0, 0, 0, 0.55);
     --stdsh-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
         "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+}
 
+.stdsh-panel {
     background: linear-gradient(180deg, #121624 0%, #0c0f19 100%);
     color: var(--stdsh-text-1);
     border: 1px solid var(--stdsh-border-strong);

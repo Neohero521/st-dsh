@@ -664,4 +664,14 @@ test('v0.56.0 body 级全屏模态桌面 fixed 顶层、移动端 absolute 回�
     // 3) 面板内模态（模型/重命名）保持局部 absolute z40，不得误用 --top
     const chat = fs.readFileSync(path.join(uiDir, 'chat.js'), 'utf8');
     assert.ok(!/stdsh-modal-mask--top/.test(chat), 'chat.js 面板内模型/重命名模态保持局部层级，不应加 --top');
+    // 4) 设计令牌必须挂 :root：五个 body 级模态是 .stdsh-panel 的兄弟节点（都 append 到 body），
+    //    无法继承 .stdsh-panel 作用域变量；曾导致 .stdsh-modal 的 var(--stdsh-bg-2) 失效、
+    //    卡片背景回退透明，底层设置列表穿透叠印（真机截图目检）。
+    const rootMatch = css.match(/:root\s*\{([^}]*)\}/);
+    assert.ok(rootMatch, '应在 :root 定义全局设计令牌，供 append 到 body 的模态继承');
+    assert.ok(/--stdsh-bg-2\s*:\s*#161b29/i.test(rootMatch[1]), ':root 必须定义 --stdsh-bg-2 不透明卡片底色');
+    // 锚定行首的基础 .stdsh-modal {，避免误匹配 “.stdsh-modal-mask--top > .stdsh-modal {” 子选择器块
+    const modalCard = css.match(/(?:^|\n)\s*\.stdsh-modal\s*\{([^}]*)\}/);
+    assert.ok(modalCard, '应存在 .stdsh-modal 卡片规则');
+    assert.ok(/background:\s*var\(--stdsh-bg-2\)/.test(modalCard[1]), '.stdsh-modal 卡片背景必须使用 :root 全局可用的 --stdsh-bg-2，不得透明');
 });
