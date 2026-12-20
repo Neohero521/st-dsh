@@ -9,7 +9,7 @@ import { createContext, mountDsh } from './src/dsh/index.js';
 import { createStLlmAdapter } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.47.0';
+const VERSION = '0.48.0';
 
 function initialize() {
     loadSettings();
@@ -27,6 +27,11 @@ function initialize() {
             maxConcurrent: Number(settings.subagentMaxConcurrent) || 4,
             defaultMaxSteps: Number(settings.subagentDefaultMaxSteps) || 8,
             timeoutMs: Number(settings.subagentTimeoutMs) || 600000,
+        },
+        skills: {
+            enabled: settings.skillsEnabled !== false,
+            catalogDescriptionMaxLength: Number(settings.skillsCatalogMaxLength) || 500,
+            settingsSkills: Array.isArray(settings.skillsCustom) ? settings.skillsCustom : [],
         },
     });
 

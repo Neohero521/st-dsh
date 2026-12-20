@@ -56,6 +56,12 @@ export const SUBAGENT_EVENTS = {
     SUBAGENT_END: 'subagent/end',
 };
 
+// 技能系统域（P1-2 渐进披露：目录同步 + 模型按名加载正文）。
+export const SKILL_EVENTS = {
+    SKILL_CATALOG: 'skill/catalog',
+    SKILL_LOADED: 'skill/loaded',
+};
+
 export const TOOL_EVENTS = {
     TOOLS_CHANGE: 'tools/change',
     TOOLS_PRE_EXECUTE: 'tools/pre-execute', // waterfall：allow / deny / ask
@@ -87,4 +93,5 @@ export const ALL_EVENTS = {
     ...USER_QUESTIONS_EVENTS,
     ...TODO_EVENTS,
     ...SUBAGENT_EVENTS,
+    ...SKILL_EVENTS,
 };

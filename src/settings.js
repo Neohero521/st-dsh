@@ -54,6 +54,10 @@ export const DEFAULT_SETTINGS = {
     subagentMaxConcurrent: 4,     // 并行子代理上限（spawnMany / 一条消息多个调用）
     subagentDefaultMaxSteps: 8,   // 子代理默认最大 agent step 数
     subagentTimeoutMs: 600000,    // 单个子代理超时（毫秒，上限 600000）
+    // v0.48.0 技能系统（skill 渐进披露：目录进系统提示，skill 工具按名加载完整正文）
+    skillsEnabled: true,          // 技能系统总开关（关闭后不注入目录、skill 工具返回 SKILLS_DISABLED）
+    skillsCatalogMaxLength: 500,  // 目录中每条技能简介最大字符数（≥3）
+    skillsCustom: [],             // 用户自定义技能：{name,description,content} 对象或 SKILL.md 字符串数组
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

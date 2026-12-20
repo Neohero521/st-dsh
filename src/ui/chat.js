@@ -123,6 +123,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let planBannerExitEl = null;
     let modelPlanEl = null;
     let modelSubagentEl = null;
+    let modelSkillsEl = null;
     let renderHistoryTimer = null;
     let modelComposerBtn = null;
 
@@ -1609,6 +1610,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (modelAutoTitleEl) modelAutoTitleEl.checked = settings.chatAutoTitle !== false;
         if (modelPlanEl) modelPlanEl.checked = refreshPlanModeUI();
         if (modelSubagentEl) modelSubagentEl.checked = settings.subagentEnabled !== false;
+        if (modelSkillsEl) modelSkillsEl.checked = settings.skillsEnabled !== false;
         refreshPermissionPicker();
         updateTavernHelperEnabled();
         modelModalEl.removeAttribute('hidden');
@@ -2567,6 +2569,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                             <input type="checkbox" id="stdsh-model-subagent">
                             <span>子代理委派（允许模型用 subagent 工具派生独立上下文的子代理并行处理子任务；子代理权限固定，需审批的写操作自动拒绝）</span>
                         </label>
+                        <label class="stdsh-model-check">
+                            <input type="checkbox" id="stdsh-model-skills">
+                            <span>技能系统（模型可经 skill 工具按名加载酒馆创作规范与 ST DSH 工作流技能；目录渐进披露，关闭后不注入技能目录）</span>
+                        </label>
                         <div class="stdsh-model-field stdsh-perm-field">
                             <label class="stdsh-model-field-label">工具权限模式
                                 <span class="stdsh-perm-current" id="stdsh-perm-current">标准</span>
@@ -2720,6 +2726,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         planBannerExitEl = root.querySelector('#stdsh-plan-banner-exit');
         modelPlanEl = root.querySelector('#stdsh-model-plan');
         modelSubagentEl = root.querySelector('#stdsh-model-subagent');
+        modelSkillsEl = root.querySelector('#stdsh-model-skills');
         modelComposerBtn = root.querySelector('#stdsh-chat-model');
         todoPanelEl = root.querySelector('#stdsh-todo-panel');
         todoListEl = root.querySelector('#stdsh-todo-list');
@@ -3025,6 +3032,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             s.subagentEnabled = !!modelSubagentEl.checked;
             saveSettings();
             try { ctx.subagents?.configure?.({ enabled: s.subagentEnabled }); } catch { /* 服务未挂载时仅持久化 */ }
+        });
+        modelSkillsEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.skillsEnabled = !!modelSkillsEl.checked;
+            saveSettings();
+            try { ctx.skills?.configure?.({ enabled: s.skillsEnabled }); } catch { /* 服务未挂载时仅持久化 */ }
         });
         refreshCompactSettings();
         refreshPlanModeUI();
