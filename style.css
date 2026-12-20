@@ -3364,3 +3364,21 @@ select.stdsh-model-input { appearance: auto; }
     .stdsh-hero-tool { min-height: 60px; font-size: 11px; }
     .stdsh-hero-tool-icon { font-size: 18px; }
 }
+
+/* ============================================================
+   v0.58.0 楼层自动同步（B2）：模型弹窗内子选项缩进 / 禁用态 / 警示间距
+   子复选框复用 .stdsh-model-check 既有主题与 :has(input:disabled) 淡化。
+   ============================================================ */
+.stdsh-autosync-sub {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 6px 0 2px 26px;
+    padding-left: 12px;
+    border-left: 2px solid var(--stdsh-border, rgba(148, 163, 184, 0.22));
+}
+.stdsh-autosync-sub.is-disabled { opacity: 0.55; }
+.stdsh-autosync-field .stdsh-perm-warn { margin-top: 8px; }
+@media (max-width: 600px) {
+    .stdsh-autosync-sub { margin-left: 12px; padding-left: 10px; }
+}

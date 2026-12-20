@@ -74,3 +74,26 @@ test('pre-step waterfall 可改写消息', async () => {
     const result = await agent.run('x');
     assert.equal(result.ok, true);
 });
+
+test('turn 正常结束时调用 actionCards.cancelAll 清理挂起动作卡', async () => {
+    const ctx = setup();
+    assert.ok(ctx.actionCards, 'mountDsh 应挂载 actionCards 服务');
+    const reasons = [];
+    const orig = ctx.actionCards.cancelAll.bind(ctx.actionCards);
+    ctx.actionCards.cancelAll = (reason) => { reasons.push(reason); return orig(reason); };
+    const agent = await ctx.agents.create({ agentOptions: { provider: 'demo' } });
+    await agent.run('自检');
+    assert.ok(reasons.includes('turn-ended'), '正常 turn 结束应结算挂起动作卡');
+});
+
+test('turn 中止时也调用 actionCards.cancelAll（避免动作卡悬挂到 5min 超时）', async () => {
+    const ctx = setup();
+    assert.ok(ctx.actionCards, 'mountDsh 应挂载 actionCards 服务');
+    const reasons = [];
+    const orig = ctx.actionCards.cancelAll.bind(ctx.actionCards);
+    ctx.actionCards.cancelAll = (reason) => { reasons.push(reason); return orig(reason); };
+    const agent = await ctx.agents.create({ agentOptions: { provider: 'demo' } });
+    agent.abort();
+    await agent.run('x');
+    assert.ok(reasons.includes('turn-ended'), '中止 turn 也应结算挂起动作卡');
+});

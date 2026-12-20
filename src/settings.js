@@ -90,6 +90,11 @@ export const DEFAULT_SETTINGS = {
     goalBlockedAfterRounds: 0,     // 模型自报 blocked 前所需连续目标轮数（0=不启用阈值；st-dsh 默认不自动续跑，故关闭）
     goalInjectContext: true,       // 每 turn 第一步把 active 目标摘要作为瞬态上下文注入（不持久化）
     goalToolEnabled: true,         // 注册 goal_get（只读）/ goal（写，高危审批）工具
+    // v0.58.0 楼层自动同步（B2）：每轮助手最终回复自动追加到当前打开的酒馆聊天楼层。
+    // 属高危写操作，默认关闭；开启即视为用户显式授权（直调写入内核，不走逐条审批）。
+    stAutoSyncToChat: false,        // 总开关：助手最终回复自动写入当前 ST 聊天（默认关）
+    stAutoSyncSkipManual: true,     // 本轮已成功调用 st_send_message 时不重复写入（防重复楼层）
+    stAutoSyncStripIntent: true,    // 写入前剥离「意图分析/执行计划」思考区，只同步最终正文
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

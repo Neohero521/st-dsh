@@ -43,6 +43,7 @@
 
 import { defineTool } from '../dsh/tools.js';
 import { getStHost, readStSnapshot, serializeChatTail, truncateChars } from '../dsh/st-context.js';
+import { appendMessageToStChat } from '../dsh/st-chat-write.js';
 import {
     projectChatList, searchChat, projectCharacterList, projectCharacterRead,
     projectGroupList, projectRegexList, projectMvuRead, projectGenerationStatus,
@@ -612,74 +613,13 @@ export function registerStHostTools(ctx, { getHost = null } = {}) {
             const host = resolveHost();
             if (!host) return hostUnavailable();
             const text = requireString(args.text, 'text', 8000);
-            const role = args.role === 'user' ? 'user' : 'assistant';
-            if (!Array.isArray(host.chat)) {
-                return { ok: false, error: 'ST_CHAT_UNAVAILABLE', message: '当前没有打开的酒馆聊天，无法写入楼层。请先在酒馆打开角色卡会话。' };
-            }
-            const isUser = role === 'user';
-            const message = {
-                mes: text,
-                is_user: isUser,
-                name: isUser ? (host.name1 || '用户') : (host.name2 || '助手'),
-                send_date: new Date(),
-                extra: {},
-            };
-            const index = host.chat.length;
-            let rendered = false;
-            let renderWarning = null;
-            let events = 0;
-            const emit = async (key, idx) => {
-                const evName = host.eventTypes?.[key];
-                if (host.eventSource?.emit && evName) {
-                    try { await host.eventSource.emit(evName, idx); events += 1; } catch { /* 事件钩子失败不影响落盘 */ }
-                }
-            };
-            try {
-                // ST 原生 addOneMessage 只负责渲染 DOM，chat 数组 push 由调用方负责（与 st_system_message 同一范式）。
-                host.chat.push(message);
-                await emit('MESSAGE_SENT', index);
-                if (typeof host.addOneMessage === 'function') {
-                    try {
-                        await host.addOneMessage(message, { scroll: args.scroll !== false });
-                        rendered = true;
-                    } catch (e) {
-                        renderWarning = String(e?.message || e);
-                    }
-                } else if (typeof host.reloadCurrentChat === 'function') {
-                    try { await host.reloadCurrentChat(); rendered = true; }
-                    catch (e) { renderWarning = String(e?.message || e); }
-                }
-                await emit('USER_MESSAGE_RENDERED', index);
-
-                let saved = false;
-                if (args.save !== false && typeof host.saveChat === 'function') {
-                    try {
-                        await host.saveChat();
-                        saved = true;
-                    } catch (e) {
-                        return {
-                            ok: false,
-                            error: 'ST_SEND_SAVE_FAILED',
-                            message: `消息已写入并渲染，但 saveChat 失败：${String(e?.message || e)}`,
-                            index, floor: index + 1, rendered, events,
-                        };
-                    }
-                }
-                return {
-                    ok: true,
-                    role,
-                    index,
-                    floor: index + 1,
-                    chatLength: host.chat.length,
-                    rendered,
-                    saved,
-                    events,
-                    name: message.name,
-                    ...(renderWarning ? { renderWarning } : {}),
-                };
-            } catch (err) {
-                return { ok: false, error: 'ST_SEND_ERROR', message: String(err?.message || err), index, floor: index + 1 };
-            }
+            // v0.58.0：写入内核抽取到 st-chat-write.js，与「楼层自动同步」共用同一官方 push/render/save 范式。
+            return appendMessageToStChat(host, {
+                text,
+                role: args.role,
+                save: args.save,
+                scroll: args.scroll,
+            });
         },
     })));
 

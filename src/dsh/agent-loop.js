@@ -183,8 +183,11 @@ export class AgentLoopService {
             session.append(SESSION_EVENTS.TURN_END, { agentId: agent.id, outcome: aborted ? 'aborted' : 'error', error: errorMessage });
             return { ok: false, error: errorMessage, aborted, steps, session };
         } finally {
-            // turn 结束（正常完成 / 中止 / 异常）时清理仍挂起的澄清提问，避免 Promise 泄漏。
+            // turn 结束（正常完成 / 中止 / 异常）时清理仍挂起的交互 Promise，避免泄漏到超时。
             try { ctx.questions?.cancelAll?.('turn-ended'); } catch { /* ignore */ }
+            // v0.58.0：动作卡与澄清提问同属交互 seam，turn 中止/异常时必须一并结算，
+            // 否则挂起的 action_card Promise 要等到 defaultTimeoutMs（5min）才超时。
+            try { ctx.actionCards?.cancelAll?.('turn-ended'); } catch { /* ignore */ }
         }
     }
 }

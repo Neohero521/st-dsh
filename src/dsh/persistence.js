@@ -25,12 +25,22 @@ export class MemoryStorage {
     keys() { return [...this.map.keys()]; }
 }
 
-/** 浏览器 localStorage 后端；容量超限/隐私模式下静默降级为内存，不影响主流程。 */
+/**
+ * 浏览器 localStorage 后端；容量超限/隐私模式下降级为内存，不影响主流程。
+ * 与旧实现的差异（v0.58.0 健壮性修复）：
+ *   - 运行时 QuotaExceeded 不再「静默」：置 degraded 标志、累计 failCount、首次 console.warn，
+ *     并通过 health() 暴露给 UI/测试，避免「以为已落盘、刷新全丢」；
+ *   - degraded 后新写直接进内存兜底（不再每轮抛异常），但 get 仍先读 localStorage 旧数据、
+ *     再读内存兜底，remove 同时清两处，keys 合并两处，保证降级期间读写删语义一致。
+ */
 export class LocalStorageBackend {
     constructor(prefix = STORAGE_PREFIX) {
         this.prefix = prefix;
         this.fallback = new MemoryStorage();
         this.available = false;
+        this.degraded = false;   // 运行时写入失败（配额/隐私）后进入内存降级
+        this.failCount = 0;
+        this.lastError = null;
         try {
             if (typeof globalThis !== 'undefined' && globalThis.localStorage) {
                 const probe = `${prefix}__probe__`;
@@ -42,29 +52,59 @@ export class LocalStorageBackend {
             this.available = false;
         }
     }
+    /** 存储健康快照（UI 可据此提示「本地存储已满，当前仅内存保存」）。 */
+    health() {
+        return {
+            backend: this.available && !this.degraded ? 'localStorage' : 'memory',
+            available: this.available,
+            degraded: !!this.degraded,
+            failCount: this.failCount,
+            lastError: this.lastError,
+        };
+    }
     get(key) {
         if (!this.available) return this.fallback.get(key);
-        try { return globalThis.localStorage.getItem(key); } catch { return this.fallback.get(key); }
+        try {
+            const v = globalThis.localStorage.getItem(key);
+            if (v != null) return v; // localStorage 旧数据优先
+        } catch { /* 读取异常落到内存兜底 */ }
+        return this.fallback.get(key);
     }
     set(key, value) {
-        if (!this.available) { this.fallback.set(key, value); return; }
-        try { globalThis.localStorage.setItem(key, String(value)); }
-        catch { this.fallback.set(key, value); } // QuotaExceeded / 隐私模式
+        if (!this.available || this.degraded) { this.fallback.set(key, value); return; }
+        try {
+            globalThis.localStorage.setItem(key, String(value));
+        } catch (e) {
+            // QuotaExceededError / 隐私模式 / 安全策略：降级到内存并显式上报（仅首次 warn）。
+            this.degraded = true;
+            this.failCount += 1;
+            this.lastError = String(e?.name || e?.message || e);
+            if (this.failCount === 1) {
+                try { console.warn('[st-dsh] localStorage 写入失败（容量超限或隐私模式），本次起降级为内存保存，刷新后可能丢失：', this.lastError); } catch { /* ignore */ }
+            }
+            this.fallback.set(key, value);
+        }
     }
     remove(key) {
-        if (!this.available) { this.fallback.remove(key); return; }
-        try { globalThis.localStorage.removeItem(key); } catch { this.fallback.remove(key); }
+        if (this.available && !this.degraded) {
+            try { globalThis.localStorage.removeItem(key); } catch { /* ignore */ }
+        }
+        this.fallback.remove(key); // 降级期间写入的内存副本也要清
     }
     keys() {
-        if (!this.available) return this.fallback.keys();
-        try {
-            const out = [];
-            for (let i = 0; i < globalThis.localStorage.length; i += 1) {
-                const k = globalThis.localStorage.key(i);
-                if (k && k.startsWith(this.prefix)) out.push(k);
-            }
-            return out;
-        } catch { return this.fallback.keys(); }
+        const out = new Set();
+        if (this.available) {
+            try {
+                for (let i = 0; i < globalThis.localStorage.length; i += 1) {
+                    const k = globalThis.localStorage.key(i);
+                    if (k && k.startsWith(this.prefix)) out.add(k);
+                }
+            } catch { /* 落到内存键 */ }
+        }
+        for (const k of this.fallback.keys()) {
+            if (k.startsWith(this.prefix)) out.add(k);
+        }
+        return [...out];
     }
 }
 
@@ -123,12 +163,74 @@ export class PersistenceService {
             ? 250
             : Math.max(0, Number(config.debounceMs) || 0);
         this._timers = new Map();
+        /** 防抖窗口内待写的会话引用，供 flushAll 立即落盘（删除/关页时不丢最后一轮）。 */
+        this._pendingSessions = new Map();
         this._index = this._readIndex();
+        this._lifecycleBound = false;
+        this._onVisibility = null;
+        this._onPageHide = null;
+        this._onBeforeUnload = null;
         ctx.service('persistence', this);
 
         if (this.enabled) {
             ctx.on(SESSION_EVENTS.SESSION_EVENT, (session) => this.scheduleSave(session));
+            this._bindLifecycle();
         }
+    }
+
+    /** 存储健康快照（代理后端，供 UI/事件日志提示配额降级）。 */
+    storageHealth() {
+        try { return this.backend?.health?.() || { backend: 'unknown', available: false, degraded: false }; }
+        catch { return { backend: 'unknown', available: false, degraded: false }; }
+    }
+
+    /**
+     * 绑定页面隐藏/关闭生命周期：防抖窗口（默认 250ms）内关页会丢最后一轮，
+     * visibilitychange(hidden)/pagehide/beforeunload 时同步 flushAll（localStorage 为同步写）。
+     * Node 测试环境无 document/window，安全跳过。
+     */
+    _bindLifecycle() {
+        if (this._lifecycleBound) return;
+        const g = typeof globalThis !== 'undefined' ? globalThis : null;
+        if (!g) return;
+        this._onVisibility = () => {
+            try { if (g.document?.visibilityState === 'hidden') this.flushAll(); } catch { /* ignore */ }
+        };
+        this._onPageHide = () => { try { this.flushAll(); } catch { /* ignore */ } };
+        this._onBeforeUnload = () => { try { this.flushAll(); } catch { /* ignore */ } };
+        try { g.document?.addEventListener?.('visibilitychange', this._onVisibility); } catch { /* ignore */ }
+        try { g.addEventListener?.('pagehide', this._onPageHide); } catch { /* ignore */ }
+        try { g.addEventListener?.('beforeunload', this._onBeforeUnload); } catch { /* ignore */ }
+        this._lifecycleBound = true;
+    }
+
+    /** 解绑生命周期并 flush（扩展 dispose / 测试清理用）。 */
+    dispose() {
+        try { this.flushAll(); } catch { /* ignore */ }
+        if (!this._lifecycleBound) return;
+        const g = typeof globalThis !== 'undefined' ? globalThis : null;
+        try { g?.document?.removeEventListener?.('visibilitychange', this._onVisibility); } catch { /* ignore */ }
+        try { g?.removeEventListener?.('pagehide', this._onPageHide); } catch { /* ignore */ }
+        try { g?.removeEventListener?.('beforeunload', this._onBeforeUnload); } catch { /* ignore */ }
+        this._lifecycleBound = false;
+    }
+
+    /**
+     * 立即把所有防抖窗口内的会话落盘（同步）。返回成功写入的会话数。
+     * 用于页面隐藏/关闭、扩展 dispose、删除前兜底。
+     */
+    flushAll() {
+        let flushed = 0;
+        for (const [id, timer] of [...this._timers]) {
+            clearTimeout(timer);
+            this._timers.delete(id);
+            const session = this._pendingSessions.get(id);
+            this._pendingSessions.delete(id);
+            if (session) {
+                try { if (this.saveSession(session)) flushed += 1; } catch { /* 单个失败不阻断其余 */ }
+            }
+        }
+        return flushed;
     }
 
     _createDefaultBackend() {
@@ -352,11 +454,13 @@ export class PersistenceService {
     /** 防抖保存（高频 turn/step 事件合并写盘）。 */
     scheduleSave(session) {
         if (!session?.id) return;
-        if (this.debounceMs <= 0) { this.saveSession(session); return; }
+        if (this.debounceMs <= 0) { this._pendingSessions.delete(session.id); this.saveSession(session); return; }
+        this._pendingSessions.set(session.id, session);
         const old = this._timers.get(session.id);
         if (old) clearTimeout(old);
         const timer = setTimeout(() => {
             this._timers.delete(session.id);
+            this._pendingSessions.delete(session.id);
             this.saveSession(session);
         }, this.debounceMs);
         this._timers.set(session.id, timer);
@@ -390,6 +494,11 @@ export class PersistenceService {
 
     /** 删除持久化会话并同步内存仓库。 */
     deleteSession(id) {
+        // 先取消该会话待触发的防抖写盘：否则删除后 pending timer 仍会 saveSession，把已删会话重新写回（删除复活）。
+        const pendingTimer = this._timers.get(id);
+        if (pendingTimer) clearTimeout(pendingTimer);
+        this._timers.delete(id);
+        this._pendingSessions.delete(id);
         this.backend.remove(SESSION_KEY(id));
         this._index = this._index.filter(item => item.id !== id);
         this._writeIndex();
@@ -410,6 +519,10 @@ export class PersistenceService {
 
     /** 清空全部持久化会话（危险操作，UI 需二次确认）。 */
     clearAll() {
+        // 取消全部待写防抖 timer，避免清空后被 pending save 重新写回。
+        for (const timer of this._timers.values()) clearTimeout(timer);
+        this._timers.clear();
+        this._pendingSessions.clear();
         for (const item of [...this._index]) this.backend.remove(SESSION_KEY(item.id));
         this._index = [];
         this._writeIndex();

@@ -28,6 +28,8 @@ import { createDraftStore } from './draft-store.js';
 import { createStBridge } from './st-bridge.js';
 import { registerStHostTools } from '../tools/st-host.js';
 import { getStHost, readStSnapshot, serializeChatTail, truncateChars } from '../dsh/st-context.js';
+import { appendMessageToStChat } from '../dsh/st-chat-write.js';
+import { planStChatSync } from '../dsh/st-chat-sync.js';
 import {
     loadMentionSources, filterMentionSources, detectMentionToken,
     insertMentionToken, mentionMarkerFor, buildMentionInjection, resolveMentions,
@@ -105,6 +107,11 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let modelStreamEl = null;
     let modelIntentEl = null;
     let modelAutoTitleEl = null;
+    let modelAutoSyncEl = null;
+    let modelAutoSyncSkipEl = null;
+    let modelAutoSyncStripEl = null;
+    let modelAutoSyncSubEl = null;
+    let modelAutoSyncWarnEl = null;
     let modelRepeatGuardEl = null;
     let modelRepeatThresholdsEl = null;
     let modelPermCurrentEl = null;
@@ -1772,6 +1779,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (modelStreamEl) modelStreamEl.checked = settings.chatStream === true;
         if (modelIntentEl) modelIntentEl.checked = settings.chatIntentFirst !== false;
         if (modelAutoTitleEl) modelAutoTitleEl.checked = settings.chatAutoTitle !== false;
+        if (modelAutoSyncEl) modelAutoSyncEl.checked = settings.stAutoSyncToChat === true;
+        if (modelAutoSyncSkipEl) modelAutoSyncSkipEl.checked = settings.stAutoSyncSkipManual !== false;
+        if (modelAutoSyncStripEl) modelAutoSyncStripEl.checked = settings.stAutoSyncStripIntent !== false;
+        refreshAutoSyncUI();
         if (modelRepeatGuardEl) modelRepeatGuardEl.checked = settings.repeatGuardEnabled !== false;
         if (modelRepeatThresholdsEl) {
             modelRepeatThresholdsEl.value = Array.isArray(settings.repeatGuardThresholds) && settings.repeatGuardThresholds.length
@@ -1789,6 +1800,16 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
 
     function closeModelPicker() {
         modelModalEl?.setAttribute('hidden', '');
+    }
+
+    /** v0.58.0 楼层自动同步：主开关联动子选项禁用态与高危警示。 */
+    function refreshAutoSyncUI() {
+        const on = !!modelAutoSyncEl?.checked;
+        if (modelAutoSyncSubEl) {
+            modelAutoSyncSubEl.classList.toggle('is-disabled', !on);
+            modelAutoSyncSubEl.querySelectorAll('input[type="checkbox"]').forEach((cb) => { cb.disabled = !on; });
+        }
+        if (modelAutoSyncWarnEl) modelAutoSyncWarnEl.hidden = !on;
     }
 
     /** 当前弹窗 seg 选中的权限模式（兜底全局设置）。 */
@@ -2084,6 +2105,9 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 // 中止提示由 TURN_END 事件渲染
             } else if (!result?.ok) {
                 appendMessage({ kind: 'system', tone: 'error', content: result?.error || '运行失败' });
+            } else {
+                // v0.58.0 楼层自动同步：开关开启时把本轮最终助手回复 best-effort 写入当前 ST 聊天。
+                try { await maybeAutoSyncToStChat(result); } catch { /* 同步失败不阻断 turn */ }
             }
         } catch (err) {
             appendMessage({ kind: 'system', tone: 'error', content: String(err?.message || err) });
@@ -2112,6 +2136,35 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         const session = currentSession();
         if (session && ctx.persistence) {
             try { ctx.persistence.saveSession(session); } catch { /* 落盘失败不阻断 UI */ }
+        }
+    }
+
+    /**
+     * v0.58.0 楼层自动同步（B2）：开关开启时，把本轮助手最终回复追加到当前打开的 ST 聊天。
+     * 直接复用 st_send_message 同一写入内核（push→addOneMessage→saveChat），但由用户设置开关显式授权，
+     * 不走逐条审批；best-effort，失败只在面板提示，不阻断 turn。防重复 / 剥离思考区由 planStChatSync 决策。
+     */
+    async function maybeAutoSyncToStChat(result) {
+        const settings = getSettings();
+        if (!settings.stAutoSyncToChat) return;
+        const host = getStHostSafe();
+        const hasChat = !!host && Array.isArray(host.chat);
+        const plan = planStChatSync({ settings, result, hasHost: !!host, hasChat });
+        if (!plan.should) {
+            if (plan.reason === 'no-chat') {
+                appendMessage({ kind: 'system', tone: 'warn', content: '自动同步到酒馆：当前没有打开的角色聊天，已跳过（请先在酒馆打开目标会话）。' });
+            }
+            return;
+        }
+        try {
+            const res = await appendMessageToStChat(host, { text: plan.text, role: 'assistant', save: true, scroll: true });
+            if (res?.ok) {
+                appendMessage({ kind: 'system', tone: 'info', content: `已自动同步到酒馆聊天第 ${res.floor} 楼（共 ${res.chatLength} 条）。` });
+            } else {
+                appendMessage({ kind: 'system', tone: 'warn', content: `自动同步到酒馆失败：${res?.message || res?.error || '未知错误'}` });
+            }
+        } catch (err) {
+            appendMessage({ kind: 'system', tone: 'warn', content: `自动同步到酒馆异常：${String(err?.message || err)}` });
         }
     }
 
@@ -2765,6 +2818,23 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                                 <input type="text" class="stdsh-model-input" id="stdsh-model-repeat-thresholds" inputmode="numeric" placeholder="3,5,8" autocomplete="off">
                             </label>
                         </div>
+                        <div class="stdsh-model-field stdsh-autosync-field" id="stdsh-autosync-field">
+                            <label class="stdsh-model-check">
+                                <input type="checkbox" id="stdsh-model-autosync">
+                                <span>自动同步到酒馆楼层（每轮助手最终回复自动追加到当前打开的酒馆聊天，等同自动执行 st_send_message；<b>高危写操作，默认关闭</b>。仅写当前聊天、只写助手回复，失败不影响对话）</span>
+                            </label>
+                            <div class="stdsh-autosync-sub" id="stdsh-autosync-subfield">
+                                <label class="stdsh-model-check">
+                                    <input type="checkbox" id="stdsh-model-autosync-skipmanual">
+                                    <span>本轮已主动调用 st_send_message 成功时不重复写入（防止重复楼层）</span>
+                                </label>
+                                <label class="stdsh-model-check">
+                                    <input type="checkbox" id="stdsh-model-autosync-stripintent">
+                                    <span>写入前剥离「意图分析 / 执行计划」思考区，只同步最终正文</span>
+                                </label>
+                            </div>
+                            <div class="stdsh-perm-warn" id="stdsh-autosync-warn" hidden>⚠ 开启后，助手每轮回复都会自动追加为当前酒馆聊天的新楼层并保存，无需逐条审批。请确认当前打开的是目标角色聊天；可随时关闭。</div>
+                        </div>
                         <div class="stdsh-model-field stdsh-perm-field">
                             <label class="stdsh-model-field-label">工具权限模式
                                 <span class="stdsh-perm-current" id="stdsh-perm-current">标准</span>
@@ -2897,6 +2967,11 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         modelStreamEl = root.querySelector('#stdsh-model-stream');
         modelIntentEl = root.querySelector('#stdsh-model-intent');
         modelAutoTitleEl = root.querySelector('#stdsh-model-autotitle');
+        modelAutoSyncEl = root.querySelector('#stdsh-model-autosync');
+        modelAutoSyncSkipEl = root.querySelector('#stdsh-model-autosync-skipmanual');
+        modelAutoSyncStripEl = root.querySelector('#stdsh-model-autosync-stripintent');
+        modelAutoSyncSubEl = root.querySelector('#stdsh-autosync-subfield');
+        modelAutoSyncWarnEl = root.querySelector('#stdsh-autosync-warn');
         modelRepeatGuardEl = root.querySelector('#stdsh-model-repeat-guard');
         modelRepeatThresholdsEl = root.querySelector('#stdsh-model-repeat-thresholds');
         modelPermCurrentEl = root.querySelector('#stdsh-perm-current');
@@ -3182,6 +3257,22 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             s.chatAutoTitle = modelAutoTitleEl.checked;
             saveSettings();
             registerStAdapter();
+        });
+        modelAutoSyncEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.stAutoSyncToChat = modelAutoSyncEl.checked;
+            saveSettings();
+            refreshAutoSyncUI();
+        });
+        modelAutoSyncSkipEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.stAutoSyncSkipManual = modelAutoSyncSkipEl.checked;
+            saveSettings();
+        });
+        modelAutoSyncStripEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.stAutoSyncStripIntent = modelAutoSyncStripEl.checked;
+            saveSettings();
         });
         modelRepeatGuardEl?.addEventListener('change', () => {
             const s = getSettings();
@@ -3584,6 +3675,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         unsubscribers = [];
         clearTimeout(draftSaveTimer);
         try { draftStore?.flush?.(); } catch { /* ignore */ }
+        // v0.58.0：扩展卸载时把防抖窗口内的会话立即落盘，避免最后一轮丢失。
+        try { ctx.persistence?.flushAll?.(); } catch { /* ignore */ }
         stopStBridge();
         try { stHostToolsUnregister?.(); } catch { /* ignore */ }
         stHostToolsUnregister = null;
