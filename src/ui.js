@@ -11,7 +11,7 @@ import { createAiGenerateView } from './ui/ai-generate.js';
 import { getStHost } from './dsh/st-context.js';
 import { mountWandEntry, setWandEntryVisible } from './ui/wand-entry.js';
 
-const VERSION = '0.51.0';
+const VERSION = '0.52.0';
 
 let panelEl = null;
 let overlayEl = null;

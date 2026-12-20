@@ -68,6 +68,15 @@ export const DEFAULT_SETTINGS = {
     sessionQueryEnabled: true,
     sessionReferenceLimit: 12,    // 跨会话引用默认最近消息条数
     sessionReferenceMaxChars: 6000,
+    // v0.52.0 通用联网工具（web_fetch/web_search；ST 服务端代理优先，密钥在 ST 侧）
+    webToolsEnabled: true,
+    webFetchEnabled: true,
+    webSearchEnabled: true,
+    webSearchProvider: 'searxng', // searxng/tavily/serper/zai/serpapi/duckduckgo
+    webSearxngBaseUrl: '',        // SearXNG 实例 baseUrl（provider=searxng 时必填）
+    webFetchMaxChars: 12000,
+    webSearchMaxResults: 8,
+    webSearchSummaryChars: 600,
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

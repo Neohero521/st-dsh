@@ -22,6 +22,7 @@ import { SkillService } from './skills.js';
 import { ToolPluginService } from './tool-plugins.js';
 import { McpServerService } from './mcp-client.js';
 import { SessionQueryService } from './session-query.js';
+import { WebToolsService } from './web-tools.js';
 import { PersistenceService } from './persistence.js';
 import { TodoService } from './todo.js';
 import { registerEchoTool } from '../tools/echo.js';
@@ -34,6 +35,7 @@ import { registerSkillTool } from '../tools/skill.js';
 import { registerToolPluginTool } from '../tools/tool-plugin.js';
 import { registerMcpTool } from '../tools/mcp.js';
 import { registerSessionQueryTools } from '../tools/session-query.js';
+import { registerWebTools } from '../tools/web.js';
 
 export { createContext } from './context.js';
 export { Context } from './context.js';
@@ -63,6 +65,8 @@ export { McpServerService, mcpPlugin, MCP_ERROR_CODES, publicMcpToolName, normal
 export { registerMcpTool, MCP_SERVER_LIST_NAME } from '../tools/mcp.js';
 export { SessionQueryService, sessionQueryPlugin, SESSION_QUERY_ERROR_CODES, normalizeSessionSummary, sessionMessages, searchSessionMessages, buildSessionReferenceText, rankSessionSummaries } from './session-query.js';
 export { registerSessionQueryTools, SESSION_SEARCH_NAME, SESSION_READ_NAME, SESSION_REFERENCE_NAME } from '../tools/session-query.js';
+export { WebToolsService, webToolsPlugin, WEB_TOOLS_ERROR_CODES, WEB_SEARCH_PROVIDERS, normalizeWebUrl, htmlToText, decodeHtmlEntities, extractHtmlTitle, parseSearxngResults, parseDuckDuckGoResults, normalizeSearchResponse, buildFetchOutput, buildSearchOutput } from './web-tools.js';
+export { registerWebTools, WEB_FETCH_NAME, WEB_SEARCH_NAME } from '../tools/web.js';
 export { compactSession, recoverStaleCompactionLocks, DEFAULT_KEEP_RECENT, SUMMARY_MAX_TOKENS, DEFAULT_TOOL_RESULT_MAX_CHARS, serializeEventsForSummary, heuristicSummary, buildCompactMessages } from './compact.js';
 export { pruneToolResultText, pruneSessionToolResults, getPrunedContentMap, codePointLength, PRUNE_MARKER, DEFAULT_PRUNE_CONFIG } from './tool-result-pruner.js';
 export { offloadImagesInContent, offloadSessionImages, getOffloadedSeqSet, blocksToPlainText, IMAGE_PLACEHOLDER } from './image-offload.js';
@@ -95,6 +99,8 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {boolean} [options.mcpTool=true] 是否注册 mcp_server_list 只读工具
  * @param {object} [options.sessionQuery] SessionQueryService 配置 { enabled, defaultLimit, maxReferenceChars, searchLimit }
  * @param {boolean} [options.sessionQueryTool=true] 是否注册 session_search/read/reference 只读工具
+ * @param {object} [options.webTools] WebToolsService 配置 { enabled, fetchEnabled, searchEnabled, searchProvider, searxngBaseUrl, fetchMaxChars, searchMaxResults, searchSummaryChars, timeoutMs, preferStProxy }
+ * @param {boolean} [options.webTool=true] 是否注册 web_fetch/web_search 只读工具
  * @param {object} [options.todo] TodoService 配置 { allowParallelInProgress }
  * @param {boolean} [options.todoTool=true] 是否注册 todo_write 工具
  * @param {boolean} [options.builtinTools=true] 是否注册 calculator/datetime 内置工具
@@ -137,6 +143,8 @@ export function mountDsh(ctx, options = {}) {
     root.plugin(McpServerService, options.mcp || {});
     // 会话结构化查询 + 跨会话引用服务（只读；session_search/read/reference 工具依赖它）
     root.plugin(SessionQueryService, options.sessionQuery || {});
+    // 通用联网服务（web_fetch/web_search；ST 服务端代理优先 + 多 provider 搜索归一）
+    root.plugin(WebToolsService, options.webTools || {});
 
     if (options.echo !== false) {
         registerEchoTool(root);
@@ -167,6 +175,9 @@ export function mountDsh(ctx, options = {}) {
     }
     if (options.sessionQueryTool !== false) {
         registerSessionQueryTools(root);
+    }
+    if (options.webTool !== false) {
+        registerWebTools(root);
     }
     return root;
 }

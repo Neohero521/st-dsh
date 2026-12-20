@@ -9,7 +9,7 @@ import { createContext, mountDsh } from './src/dsh/index.js';
 import { createStLlmAdapter } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.51.0';
+const VERSION = '0.52.0';
 
 function initialize() {
     loadSettings();
@@ -45,6 +45,16 @@ function initialize() {
             enabled: settings.sessionQueryEnabled !== false,
             defaultLimit: settings.sessionReferenceLimit || 30,
             maxReferenceChars: settings.sessionReferenceMaxChars || 6000,
+        },
+        webTools: {
+            enabled: settings.webToolsEnabled !== false,
+            fetchEnabled: settings.webFetchEnabled !== false,
+            searchEnabled: settings.webSearchEnabled !== false,
+            searchProvider: settings.webSearchProvider || 'searxng',
+            searxngBaseUrl: settings.webSearxngBaseUrl || '',
+            fetchMaxChars: Number(settings.webFetchMaxChars) || 12000,
+            searchMaxResults: Number(settings.webSearchMaxResults) || 8,
+            searchSummaryChars: Number(settings.webSearchSummaryChars) || 600,
         },
     });
 
