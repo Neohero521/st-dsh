@@ -63,6 +63,13 @@ export class ToolRegistry {
         };
     }
 
+    /** 按名注销（第三方插件热重载/卸载兜底）；返回是否曾存在。 */
+    unregister(name) {
+        const existed = this.entries.delete(name);
+        if (existed) this.ctx?.emit(TOOL_EVENTS.TOOLS_CHANGE, { name, removed: true });
+        return existed;
+    }
+
     get(name) {
         if (this.entries.has(name)) return this.entries.get(name);
         for (const included of this.includes) {
@@ -136,6 +143,10 @@ export class ToolsService {
 
     register(tool) {
         return this.registry.register(tool);
+    }
+
+    unregister(name) {
+        return this.registry.unregister(name);
     }
 
     get(name) {

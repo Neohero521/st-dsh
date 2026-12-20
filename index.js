@@ -9,7 +9,7 @@ import { createContext, mountDsh } from './src/dsh/index.js';
 import { createStLlmAdapter } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.48.0';
+const VERSION = '0.49.0';
 
 function initialize() {
     loadSettings();
@@ -32,6 +32,10 @@ function initialize() {
             enabled: settings.skillsEnabled !== false,
             catalogDescriptionMaxLength: Number(settings.skillsCatalogMaxLength) || 500,
             settingsSkills: Array.isArray(settings.skillsCustom) ? settings.skillsCustom : [],
+        },
+        toolPlugins: {
+            enabled: settings.toolPluginsEnabled !== false,
+            plugins: Array.isArray(settings.toolPlugins) ? settings.toolPlugins : [],
         },
     });
 

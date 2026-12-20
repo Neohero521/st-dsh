@@ -62,6 +62,15 @@ export const SKILL_EVENTS = {
     SKILL_LOADED: 'skill/loaded',
 };
 
+// 第三方工具插件域（P1-3 浏览器 ESM 插件热重载）。
+export const TOOL_PLUGIN_EVENTS = {
+    PLUGIN_INSTALLED: 'tool-plugin/installed',
+    PLUGIN_LOADED: 'tool-plugin/loaded',
+    PLUGIN_UNLOADED: 'tool-plugin/unloaded',
+    PLUGIN_REMOVED: 'tool-plugin/removed',
+    PLUGIN_ERROR: 'tool-plugin/error',
+};
+
 export const TOOL_EVENTS = {
     TOOLS_CHANGE: 'tools/change',
     TOOLS_PRE_EXECUTE: 'tools/pre-execute', // waterfall：allow / deny / ask
@@ -94,4 +103,5 @@ export const ALL_EVENTS = {
     ...TODO_EVENTS,
     ...SUBAGENT_EVENTS,
     ...SKILL_EVENTS,
+    ...TOOL_PLUGIN_EVENTS,
 };

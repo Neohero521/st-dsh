@@ -58,6 +58,9 @@ export const DEFAULT_SETTINGS = {
     skillsEnabled: true,          // 技能系统总开关（关闭后不注入目录、skill 工具返回 SKILLS_DISABLED）
     skillsCatalogMaxLength: 500,  // 目录中每条技能简介最大字符数（≥3）
     skillsCustom: [],             // 用户自定义技能：{name,description,content} 对象或 SKILL.md 字符串数组
+    // v0.49.0 第三方工具插件热重载（浏览器 ESM；模型只读 list，安装/重载/卸载仅 UI 显式授权）
+    toolPluginsEnabled: true,
+    toolPlugins: [],              // [{id,name,version,source,sourceType,enabled,installedAt}]
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

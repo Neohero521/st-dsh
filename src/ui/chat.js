@@ -12,6 +12,7 @@ import { renderMarkdown } from './markdown.js';
 import { extractIntentCard, intentCardSummary } from '../dsh/intent-card.js';
 import { PERMISSION_MODE_META, normalizePermissionMode } from '../dsh/permission-policy.js';
 import { extractUsageFromResponse } from '../dsh/token-meter.js';
+import { openToolPluginManager } from './tool-plugins.js';
 import { createCommandRegistry, matchCommands, matchCommandParams, commandArgHint, parseCommand } from './commands.js';
 import { exportSessionText, safeSessionFileName } from '../dsh/session-export.js';
 import { compactSession } from '../dsh/compact.js';
@@ -2605,6 +2606,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                         <p class="stdsh-hint">默认「读取当前预设」走 ST 原生完整预设管线 generateQuietPrompt（真正套用当前预设的提示词模板 / 采样 / 角色 / 世界书，不依赖酒馆助手，请求层非流式）；关闭它则走纯净 generateRaw（只发插件协议与历史，不套预设模板）。勾选「酒馆助手增强通道」且已装 JS-Slash-Runner 时改用酒馆助手 generate（真流式 / 结构化隔离）。若提示 reasoning_content / 模型退役 / Gone，请在酒馆「API 连接」更换模型。</p>
                     </div>
                     <div class="stdsh-model-actions">
+                        <button type="button" class="stdsh-btn" id="stdsh-model-plugins" title="管理第三方工具插件（安装 / 热重载 / 启停 / 卸载）">🧩 工具插件</button>
                         <button type="button" class="stdsh-btn primary" id="stdsh-model-done">完成</button>
                     </div>
                 </div>
@@ -2920,6 +2922,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         modelComposerBtn?.addEventListener('click', () => openModelPicker());
         root.querySelector('#stdsh-model-close')?.addEventListener('click', closeModelPicker);
         root.querySelector('#stdsh-model-done')?.addEventListener('click', closeModelPicker);
+        root.querySelector('#stdsh-model-plugins')?.addEventListener('click', () => {
+            try { openToolPluginManager(ctx, { getSettings, saveSettings }); }
+            catch (err) { console.error('[st-dsh] 工具插件管理打开失败：', err); }
+        });
         modelModalEl?.addEventListener('click', (e) => { if (e.target === modelModalEl) closeModelPicker(); });
         root.addEventListener('keydown', (e) => {
             if (e.key === 'Escape' && modelModalEl && !modelModalEl.hidden) { e.preventDefault(); closeModelPicker(); }

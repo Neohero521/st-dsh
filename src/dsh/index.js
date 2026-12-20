@@ -19,6 +19,7 @@ import { CompactionService } from './compaction-service.js';
 import { PlanModeService } from './plan-mode.js';
 import { SubagentService } from './subagent.js';
 import { SkillService } from './skills.js';
+import { ToolPluginService } from './tool-plugins.js';
 import { PersistenceService } from './persistence.js';
 import { TodoService } from './todo.js';
 import { registerEchoTool } from '../tools/echo.js';
@@ -28,6 +29,7 @@ import { registerAskUserTool } from '../tools/ask-user.js';
 import { registerExitPlanModeTool } from '../tools/exit-plan-mode.js';
 import { registerSubagentTool } from '../tools/subagent.js';
 import { registerSkillTool } from '../tools/skill.js';
+import { registerToolPluginTool } from '../tools/tool-plugin.js';
 
 export { createContext } from './context.js';
 export { Context } from './context.js';
@@ -51,6 +53,8 @@ export { SubagentService, subagentPlugin, SUBAGENT_ERROR_CODES, DEFAULT_MAX_DEPT
 export { registerSubagentTool, SUBAGENT_TOOL_NAME } from '../tools/subagent.js';
 export { SkillService, skillPlugin, SKILL_ERROR_CODES, SKILL_CATALOG_SECTION, SKILL_CATALOG_ORDER, DEFAULT_CATALOG_DESC_MAX, isSkillName, normalizeSkillName, parseSkillFrontmatter, normalizeSkill, projectSkillSummary, renderSkillCatalog, renderSkillContent } from './skills.js';
 export { registerSkillTool, SKILL_TOOL_NAME } from '../tools/skill.js';
+export { ToolPluginService, toolPluginPlugin, TOOL_PLUGIN_ERROR_CODES, isPluginId, normalizePluginId, normalizePluginMeta, extractPluginManifest, projectPluginInfo } from './tool-plugins.js';
+export { registerToolPluginTool, TOOL_PLUGIN_LIST_NAME } from '../tools/tool-plugin.js';
 export { compactSession, recoverStaleCompactionLocks, DEFAULT_KEEP_RECENT, SUMMARY_MAX_TOKENS, DEFAULT_TOOL_RESULT_MAX_CHARS, serializeEventsForSummary, heuristicSummary, buildCompactMessages } from './compact.js';
 export { pruneToolResultText, pruneSessionToolResults, getPrunedContentMap, codePointLength, PRUNE_MARKER, DEFAULT_PRUNE_CONFIG } from './tool-result-pruner.js';
 export { offloadImagesInContent, offloadSessionImages, getOffloadedSeqSet, blocksToPlainText, IMAGE_PLACEHOLDER } from './image-offload.js';
@@ -77,6 +81,8 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {boolean} [options.subagentTool=true] 是否注册 subagent 委派工具
  * @param {object} [options.skills] SkillService 配置 { enabled, catalog, catalogDescriptionMaxLength, builtin, settingsSkills }
  * @param {boolean} [options.skillTool=true] 是否注册 skill 技能加载工具（关闭时目录段联动不注入）
+ * @param {object} [options.toolPlugins] ToolPluginService 配置 { enabled, autoLoad, plugins }
+ * @param {boolean} [options.toolPluginTool=true] 是否注册 tool_plugin_list 只读工具
  * @param {object} [options.todo] TodoService 配置 { allowParallelInProgress }
  * @param {boolean} [options.todoTool=true] 是否注册 todo_write 工具
  * @param {boolean} [options.builtinTools=true] 是否注册 calculator/datetime 内置工具
@@ -113,6 +119,8 @@ export function mountDsh(ctx, options = {}) {
     root.plugin(SubagentService, options.subagents || {});
     // 技能系统服务（渐进披露：目录段进系统提示，skill 工具按名加载正文；skill 工具依赖它）
     root.plugin(SkillService, { catalog: options.skillTool !== false, ...(options.skills || {}) });
+    // 第三方工具插件服务（浏览器 ESM 热重载；tool_plugin_list 只读工具依赖它）
+    root.plugin(ToolPluginService, options.toolPlugins || {});
 
     if (options.echo !== false) {
         registerEchoTool(root);
@@ -134,6 +142,9 @@ export function mountDsh(ctx, options = {}) {
     }
     if (options.skillTool !== false) {
         registerSkillTool(root);
+    }
+    if (options.toolPluginTool !== false) {
+        registerToolPluginTool(root);
     }
     return root;
 }
