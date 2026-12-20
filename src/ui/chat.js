@@ -4,7 +4,7 @@
 // 底部输入框与发送/中止、订阅内核 session/event 与 approval/request 实时渲染。
 // 所有类名 stdsh- 前缀；移动端由 style.css 的 bottom-sheet 规则适配。
 
-import { SESSION_EVENTS, APPROVAL_EVENTS, TODO_EVENTS, AGENT_EVENTS, STREAM_PHASE } from '../dsh/events.js';
+import { SESSION_EVENTS, APPROVAL_EVENTS, USER_QUESTIONS_EVENTS, TODO_EVENTS, AGENT_EVENTS, STREAM_PHASE } from '../dsh/events.js';
 import { getSettings, saveSettings } from '../settings.js';
 import { createStLlmAdapter } from '../planner.js';
 import { escapeHtml, formatMessageText, reduceSessionEvents, deriveTitle, summarizeToolArgs, riskLabel, reduceTodos } from './chat-model.js';
@@ -58,6 +58,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     const toolCardEls = new Map();
     // requestId -> 审批卡片 DOM
     const approvalCardEls = new Map();
+    // requestId -> 澄清提问卡片 DOM
+    const questionCardEls = new Map();
     // 斜杠命令注册表（mount 时创建，依赖当前视图句柄）
     let commandRegistry = null;
     // 流式打字机临时气泡（瞬态，END/持久 assistant/message/切换会话时清理）
@@ -543,6 +545,136 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (node) { node.remove(); approvalCardEls.delete(requestId); }
     }
 
+    /* ------------------------------ 澄清提问卡片（ask_user_question） ------------------------------ */
+
+    const QUESTION_INTENT_META = {
+        general: { title: '向你确认', badge: '澄清', cls: 'stdsh-q-badge-general' },
+        'plan-review': { title: '计划审批', badge: '待批准', cls: 'stdsh-q-badge-plan' },
+        approval: { title: '需要确认', badge: '确认', cls: 'stdsh-q-badge-approval' },
+    };
+
+    function markQuestionDone(node, label) {
+        node.classList.add('stdsh-question-resolved');
+        node.querySelectorAll('button,input').forEach((el) => { el.disabled = true; });
+        const actions = node.querySelector('.stdsh-q-actions');
+        if (actions) actions.innerHTML = `<span class="stdsh-q-done">${escapeHtml(label)}</span>`;
+    }
+
+    function renderQuestionCard(req) {
+        if (!scrollEl) return;
+        if (questionCardEls.has(req.requestId)) return;
+        const meta = QUESTION_INTENT_META[req.intent] || QUESTION_INTENT_META.general;
+        const node = h('div', 'stdsh-question');
+        node.dataset.requestId = req.requestId;
+        node.innerHTML = `
+            <div class="stdsh-q-head">
+                <span class="stdsh-q-title">💬 ${escapeHtml(meta.title)}</span>
+                <span class="stdsh-q-badge ${meta.cls}">${escapeHtml(meta.badge)}</span>
+            </div>
+            <div class="stdsh-q-body"></div>
+            <div class="stdsh-q-actions">
+                <button type="button" class="stdsh-btn primary" data-q-action="submit">提交答案</button>
+                <button type="button" class="stdsh-btn" data-q-action="skip">跳过</button>
+                <button type="button" class="stdsh-btn stdsh-btn-danger" data-q-action="cancel">取消</button>
+            </div>`;
+
+        const body = node.querySelector('.stdsh-q-body');
+        // qid -> Set<label>，记录多选/单选选中态
+        const selected = new Map();
+        for (const q of req.questions || []) {
+            const item = h('div', 'stdsh-q-item');
+            item.dataset.qid = q.id;
+            let html = '';
+            if (q.header) html += `<div class="stdsh-q-header">${escapeHtml(q.header)}</div>`;
+            html += `<div class="stdsh-q-text">${escapeHtml(q.question)}</div>`;
+            if (q.detail) html += `<div class="stdsh-q-detail">${escapeHtml(q.detail)}</div>`;
+            if (Array.isArray(q.options) && q.options.length) {
+                html += `<div class="stdsh-q-options" data-multi="${q.multiSelect ? '1' : '0'}">`;
+                for (const opt of q.options) {
+                    html += `
+                        <button type="button" class="stdsh-q-option" data-label="${escapeHtml(opt.label)}" aria-pressed="false">
+                            <span class="stdsh-q-mark">${q.multiSelect ? '☐' : '○'}</span>
+                            <span class="stdsh-q-option-label">${escapeHtml(opt.label)}</span>
+                            ${opt.description ? `<span class="stdsh-q-option-desc">${escapeHtml(opt.description)}</span>` : ''}
+                        </button>`;
+                }
+                html += `</div>`;
+            }
+            html += `<input class="stdsh-q-custom" type="text" maxlength="4000" placeholder="其他自由输入（可选）" />`;
+            item.innerHTML = html;
+            body.appendChild(item);
+            selected.set(q.id, new Set());
+        }
+        node._selected = selected;
+
+        // 选项点击：多选 toggle，单选互斥
+        node.querySelectorAll('.stdsh-q-option').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const item = btn.closest('.stdsh-q-item');
+                const qid = item.dataset.qid;
+                const multi = item.querySelector('.stdsh-q-options')?.dataset.multi === '1';
+                const set = selected.get(qid);
+                const label = btn.dataset.label;
+                if (!set) return;
+                if (multi) {
+                    if (set.has(label)) {
+                        set.delete(label);
+                        btn.classList.remove('selected');
+                        btn.setAttribute('aria-pressed', 'false');
+                    } else {
+                        set.add(label);
+                        btn.classList.add('selected');
+                        btn.setAttribute('aria-pressed', 'true');
+                    }
+                } else {
+                    set.clear();
+                    item.querySelectorAll('.stdsh-q-option').forEach((b) => {
+                        b.classList.remove('selected');
+                        b.setAttribute('aria-pressed', 'false');
+                    });
+                    set.add(label);
+                    btn.classList.add('selected');
+                    btn.setAttribute('aria-pressed', 'true');
+                }
+            });
+        });
+
+        // 提交 / 跳过 / 取消
+        node.querySelectorAll('button[data-q-action]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const action = btn.dataset.qAction;
+                node.dataset.localResolved = '1';
+                if (action === 'submit') {
+                    const answers = {};
+                    // DOM 顺序与 questions 顺序一致；按 item 取 qid 与自由输入，避免 qid 特殊字符的选择器转义。
+                    node.querySelectorAll('.stdsh-q-item').forEach((item) => {
+                        const qid = item.dataset.qid;
+                        const set = selected.get(qid) || new Set();
+                        const input = item.querySelector('.stdsh-q-custom');
+                        answers[qid] = { selected: [...set], custom: input ? input.value : '' };
+                    });
+                    ctx.questions?.resolve(req.requestId, answers);
+                    markQuestionDone(node, '已提交答案');
+                } else if (action === 'skip') {
+                    ctx.questions?.skip(req.requestId);
+                    markQuestionDone(node, '已跳过');
+                } else if (action === 'cancel') {
+                    ctx.questions?.cancel(req.requestId);
+                    markQuestionDone(node, '已取消');
+                }
+            });
+        });
+
+        questionCardEls.set(req.requestId, node);
+        scrollEl.appendChild(node);
+        scrollToBottom();
+    }
+
+    function removeQuestionCard(requestId) {
+        const node = questionCardEls.get(requestId);
+        if (node) { node.remove(); questionCardEls.delete(requestId); }
+    }
+
     /* ------------------------------ Todo 任务面板 ------------------------------ */
 
     function renderTodoPanel(session) {
@@ -795,6 +927,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         scrollEl.innerHTML = '';
         toolCardEls.clear();
         approvalCardEls.clear();
+        questionCardEls.clear();
         // 切换/重渲染会话：瞬态打字机气泡随旧 DOM 一起丢弃，重置引用
         streamingEl = null;
         streamingTextEl = null;
@@ -902,6 +1035,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         }
         toolCardEls.clear();
         approvalCardEls.clear();
+        questionCardEls.clear();
         restoreDraftForSession(session.id);
         renderQueueDock();
         refreshSessionList(currentSessionId);
@@ -1269,6 +1403,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         }
         toolCardEls.clear();
         approvalCardEls.clear();
+        questionCardEls.clear();
         renderTodoPanel(session);
         try { ctx.persistence?.saveSession?.(session); } catch { /* 持久化可选 */ }
     }
@@ -1890,6 +2025,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             removeApprovalCard(requestId);
         };
 
+        const onQuestionRequest = (req) => renderQuestionCard(req);
+        const onQuestionResolved = ({ requestId } = {}) => {
+            const node = questionCardEls.get(requestId);
+            // 本地点击提交/跳过/取消时已把卡片更新为结果并保留；仅外部取消/超时/无 UI 才移除。
+            if (node && node.dataset.localResolved === '1') return;
+            removeQuestionCard(requestId);
+        };
+
         const onTodoChanged = ({ session } = {}) => {
             if (currentSessionId && session?.id !== currentSessionId) return;
             const cur = ctx.sessions?.get?.(currentSessionId) || session;
@@ -1919,11 +2062,15 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         ctx.on(SESSION_EVENTS.SESSION_EVENT, onSessionEvent);
         ctx.on(APPROVAL_EVENTS.APPROVAL_REQUEST, onApprovalRequest);
         ctx.on(APPROVAL_EVENTS.APPROVAL_RESOLVED, onApprovalResolved);
+        ctx.on(USER_QUESTIONS_EVENTS.QUESTIONS_REQUEST, onQuestionRequest);
+        ctx.on(USER_QUESTIONS_EVENTS.QUESTIONS_RESOLVED, onQuestionResolved);
         ctx.on(TODO_EVENTS.TODO_CHANGED, onTodoChanged);
         ctx.on(AGENT_EVENTS.AGENT_STREAM, onStreamEvent);
         unsubscribers.push(() => ctx.off(SESSION_EVENTS.SESSION_EVENT, onSessionEvent));
         unsubscribers.push(() => ctx.off(APPROVAL_EVENTS.APPROVAL_REQUEST, onApprovalRequest));
         unsubscribers.push(() => ctx.off(APPROVAL_EVENTS.APPROVAL_RESOLVED, onApprovalResolved));
+        unsubscribers.push(() => ctx.off(USER_QUESTIONS_EVENTS.QUESTIONS_REQUEST, onQuestionRequest));
+        unsubscribers.push(() => ctx.off(USER_QUESTIONS_EVENTS.QUESTIONS_RESOLVED, onQuestionResolved));
         unsubscribers.push(() => ctx.off(TODO_EVENTS.TODO_CHANGED, onTodoChanged));
         unsubscribers.push(() => ctx.off(AGENT_EVENTS.AGENT_STREAM, onStreamEvent));
     }

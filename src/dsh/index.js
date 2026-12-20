@@ -11,11 +11,13 @@ import { LlmService } from './llm.js';
 import { AgentRegistry } from './agents.js';
 import { AgentLoopService } from './agent-loop.js';
 import { ApprovalService } from './approval.js';
+import { UserQuestionsService } from './user-questions.js';
 import { PersistenceService } from './persistence.js';
 import { TodoService } from './todo.js';
 import { registerEchoTool } from '../tools/echo.js';
 import { registerTodoTool } from '../tools/todo.js';
 import { registerBuiltinTools } from '../tools/builtin.js';
+import { registerAskUserTool } from '../tools/ask-user.js';
 
 export { createContext } from './context.js';
 export { Context } from './context.js';
@@ -27,6 +29,8 @@ export { LlmService } from './llm.js';
 export { AgentRegistry, AgentHandle } from './agents.js';
 export { AgentLoopService } from './agent-loop.js';
 export { ApprovalService, APPROVAL_DECISIONS, approvalPlugin } from './approval.js';
+export { UserQuestionsService, QUESTION_INTENTS, QUESTION_RESOLVE_KINDS, userQuestionsPlugin, normalizeQuestion, validateQuestions, normalizeAnswers, projectUserQuestions, buildQuestionRequest, formatAnswersForModel } from './user-questions.js';
+export { registerAskUserTool, ASK_USER_TOOL_NAME } from '../tools/ask-user.js';
 export { PersistenceService, MemoryStorage, LocalStorageBackend, summarizeTitle, persistencePlugin } from './persistence.js';
 export { TodoService, normalizeTodos, replayTodos, todoPlugin, TODO_STATUSES } from './todo.js';
 export { registerTodoTool, TODO_WRITE_TOOL_NAME } from '../tools/todo.js';
@@ -39,10 +43,12 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {object} [options.loop] AgentLoopService 配置 { maxSteps, maxParallelToolCalls }
  * @param {boolean} [options.echo=true] 是否注册内置 echo 工具
  * @param {object} [options.approval] ApprovalService 配置 { autoApproveLow, defaultDenyHigh }
+ * @param {object} [options.questions] UserQuestionsService 配置 { defaultTimeoutMs, noUiPolicy }
  * @param {object} [options.persistence] PersistenceService 配置 { enabled, backend, debounceMs }
  * @param {object} [options.todo] TodoService 配置 { allowParallelInProgress }
  * @param {boolean} [options.todoTool=true] 是否注册 todo_write 工具
  * @param {boolean} [options.builtinTools=true] 是否注册 calculator/datetime 内置工具
+ * @param {boolean} [options.askUserTool=true] 是否注册 ask_user_question 澄清提问工具
  * @returns {import('./context.js').Context}
  */
 export function mountDsh(ctx, options = {}) {
@@ -56,6 +62,8 @@ export function mountDsh(ctx, options = {}) {
     root.plugin(AgentLoopService, options.loop || {});
     // 审批在工具管线之后挂载（pre-execute 监听器按注册顺序执行，approval 需在 execute 前决策）
     root.plugin(ApprovalService, options.approval || {});
+    // 澄清提问服务（ask_user_question 工具依赖它，需在注册工具前挂载）
+    root.plugin(UserQuestionsService, options.questions || {});
     // 任务清单服务（todo_write 工具依赖它，需在注册工具前挂载）
     root.plugin(TodoService, options.todo || {});
     // 持久化订阅 session/event，放在最后挂载以覆盖全部会话事件
@@ -69,6 +77,9 @@ export function mountDsh(ctx, options = {}) {
     }
     if (options.builtinTools !== false) {
         registerBuiltinTools(root);
+    }
+    if (options.askUserTool !== false) {
+        registerAskUserTool(root);
     }
     return root;
 }

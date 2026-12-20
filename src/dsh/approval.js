@@ -53,6 +53,8 @@ export class ApprovalService {
         ctx.on(TOOL_EVENTS.TOOLS_PRE_EXECUTE, async (payload, next) => {
             const tool = payload.definition;
             if (!tool) return next(); // 未知工具交给后续 UNKNOWN_TOOL 分支
+            // 交互类工具（如 ask_user_question）本身即向用户提问，不再走工具审批，避免二次打断。
+            if (tool.interactive) return next();
             const risk = normalizeRisk(tool.risk);
             const decision = await this.request({
                 tool,

@@ -57,10 +57,19 @@ export const APPROVAL_EVENTS = {
     APPROVAL_RESOLVED: 'approval/resolved',   // emit：决策完成（allowed/rejected/cancelled）
 };
 
+// 通用澄清提问域（对应 dsh interaction/user-questions + tool-ask-user 的浏览器精简版）。
+// 模型通过 ask_user_question 工具挂起 turn，UI 渲染结构化问题卡，用户提交后答案回灌工具结果。
+export const USER_QUESTIONS_EVENTS = {
+    QUESTIONS_REQUEST: 'user-questions/request',     // emit：UI 监听后渲染提问卡
+    QUESTIONS_RESOLVED: 'user-questions/resolved',  // emit：答案提交（ok/skipped/timedOut/cancelled）
+    QUESTIONS_CANCELLED: 'user-questions/cancelled', // emit：turn 中止等外部取消
+};
+
 export const ALL_EVENTS = {
     ...SESSION_EVENTS,
     ...AGENT_EVENTS,
     ...TOOL_EVENTS,
     ...APPROVAL_EVENTS,
+    ...USER_QUESTIONS_EVENTS,
     ...TODO_EVENTS,
 };

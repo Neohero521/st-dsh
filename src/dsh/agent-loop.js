@@ -157,6 +157,9 @@ export class AgentLoopService {
             ctx.emit(AGENT_EVENTS.AGENT_REQUEST_ERROR, { agent, error: err });
             session.append(SESSION_EVENTS.TURN_END, { agentId: agent.id, outcome: aborted ? 'aborted' : 'error', error: errorMessage });
             return { ok: false, error: errorMessage, aborted, steps, session };
+        } finally {
+            // turn 结束（正常完成 / 中止 / 异常）时清理仍挂起的澄清提问，避免 Promise 泄漏。
+            try { ctx.questions?.cancelAll?.('turn-ended'); } catch { /* ignore */ }
         }
     }
 }

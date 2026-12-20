@@ -1055,6 +1055,53 @@ body.stdsh-lock {
 }
 .stdsh-approval-done { font-size: 12.5px; font-weight: 600; opacity: 0.85; }
 
+/* 澄清提问卡片（ask_user_question） */
+.stdsh-question {
+    align-self: stretch;
+    border: 1px solid rgba(120, 170, 255, 0.45);
+    border-radius: 12px;
+    background: linear-gradient(180deg, rgba(90, 140, 255, 0.12), rgba(90, 140, 255, 0.05));
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.stdsh-question-resolved { opacity: 0.72; }
+.stdsh-q-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.stdsh-q-title { font-size: 13px; font-weight: 700; color: #a9c6ff; }
+.stdsh-q-badge { font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+.stdsh-q-badge-general { background: rgba(120, 170, 255, 0.18); color: #b9d2ff; }
+.stdsh-q-badge-plan { background: rgba(255, 200, 80, 0.2); color: #ffd479; }
+.stdsh-q-badge-approval { background: rgba(255, 120, 120, 0.22); color: #ff9b9b; }
+.stdsh-q-body { display: flex; flex-direction: column; gap: 12px; }
+.stdsh-q-item { display: flex; flex-direction: column; gap: 7px; }
+.stdsh-q-header { font-size: 11.5px; font-weight: 700; color: #8fb0e8; letter-spacing: 0.04em; }
+.stdsh-q-text { font-size: 13.5px; font-weight: 600; line-height: 1.5; color: #e8eefc; }
+.stdsh-q-detail { font-size: 12px; line-height: 1.5; color: #9fb0cc; }
+.stdsh-q-options { display: flex; flex-direction: column; gap: 7px; }
+.stdsh-q-option {
+    display: flex; align-items: flex-start; gap: 9px; width: 100%; text-align: left;
+    padding: 10px 12px; min-height: 44px; border-radius: 10px;
+    border: 1px solid rgba(140, 170, 230, 0.28); background: rgba(20, 28, 48, 0.5);
+    color: #dce6fb; font-size: 13px; line-height: 1.45; cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+.stdsh-q-option:active { background: rgba(90, 140, 255, 0.18); }
+.stdsh-q-option.selected { border-color: rgba(120, 170, 255, 0.85); background: rgba(90, 140, 255, 0.2); }
+.stdsh-q-mark { flex: 0 0 auto; font-size: 14px; line-height: 1.4; color: #8fb0e8; }
+.stdsh-q-option.selected .stdsh-q-mark { color: #a9c6ff; }
+.stdsh-q-option-label { font-weight: 600; }
+.stdsh-q-option-desc { display: block; font-size: 11.5px; color: #93a4c4; margin-top: 2px; font-weight: 400; }
+.stdsh-q-custom {
+    width: 100%; box-sizing: border-box; padding: 10px 12px; min-height: 44px;
+    border-radius: 10px; border: 1px solid rgba(140, 170, 230, 0.28); background: rgba(10, 16, 30, 0.6);
+    color: #e8eefc; font-size: 16px;
+}
+.stdsh-q-custom:focus { outline: none; border-color: rgba(120, 170, 255, 0.8); }
+.stdsh-q-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.stdsh-q-actions .stdsh-btn { flex: 1 1 auto; min-width: 0; }
+.stdsh-q-done { font-size: 12.5px; font-weight: 600; opacity: 0.85; color: #b9d2ff; }
+
 /* 输入区 */
 .stdsh-composer {
     flex: 0 0 auto;
