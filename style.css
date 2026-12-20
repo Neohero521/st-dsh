@@ -4532,6 +4532,149 @@ select.stdsh-model-input { appearance: auto; }
     .stdsh-overlay.open { display: none; }
 }
 
+/* ============================================================
+   v0.60.3 移动端专项修复层（2026-12-20）
+   依据 Windows CDP v060e 真机级巡检（320/360/390/414/430/768/844 横屏 + 截图目检）：
+   1) 手机竖屏恢复当前会话名可见（旧层 display:none 致按钮占位空白、热区仅 25px）
+   2) 触屏/窄屏触控目标统一 ≥40px（ID 选择器压过旧父类高特异性规则）
+   3) 601–1100px 平板竖屏由右侧浮窗改为贴底 sheet，避免上下露出 ST 原生栏
+   4) 手机横屏矮屏压缩 token/状态/会话/标签头部，把高度还给消息流
+   5) body 级长模态底部操作栏 sticky，保存/完成常驻可点
+   6) /@ 弹层移动实色背景避免与背后 hero 叠印；粗指针隐藏细滚动条
+   纯 CSS 层，不改 DOM/JS 行为；桌面宽屏精细指针不受影响。
+   ============================================================ */
+
+/* 1) 手机竖屏：当前会话按钮恢复标题显示，按钮整体达到触控高度 */
+@media (max-width: 600px) and (orientation: portrait) {
+    .stdsh-session-current .stdsh-session-title {
+        display: block;
+        flex: 1 1 auto;
+        min-width: 0;
+        max-width: none;
+        font-size: 12.5px;
+        font-weight: 600;
+        opacity: 0.92;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    #stdsh-session-current { min-height: 40px; padding: 6px 10px; }
+    .stdsh-session-bar .stdsh-icon-btn { width: 40px; height: 40px; }
+}
+
+/* 2) 触控目标统一 ≥40px：触屏设备（含平板）或窄屏；ID 选择器覆盖旧父类高特异性尺寸 */
+@media (pointer: coarse), (max-width: 600px) {
+    #stdsh-close,
+    #stdsh-model-close,
+    #stdsh-feedback-close,
+    #stdsh-drawer-close,
+    .stdsh-panel-header .stdsh-icon-btn,
+    .stdsh-model-head .stdsh-icon-btn,
+    .stdsh-drawer-head .stdsh-icon-btn,
+    .stdsh-header-actions .stdsh-icon-btn,
+    .stdsh-session-bar .stdsh-icon-btn,
+    .stdsh-st-pop-head .stdsh-icon-btn { width: 40px; height: 40px; }
+
+    #stdsh-st-pill,
+    #stdsh-token-meter-toggle,
+    #stdsh-drawer-archived-toggle,
+    #stdsh-perm-audit-toggle,
+    .stdsh-drawer-new-btn { min-height: 40px; }
+
+    #stdsh-st-pill { padding: 6px 13px; }
+    #stdsh-token-meter-toggle { padding: 8px 10px; }
+    #stdsh-drawer-archived-toggle { padding: 6px 8px; }
+    #stdsh-perm-audit-toggle { padding: 7px 14px; }
+}
+
+/* 3) 平板竖屏（601–1100px，iPad mini/竖屏大折叠/安卓平板）：贴底 sheet，不再右侧悬浮 */
+@media (min-width: 601px) and (max-width: 1100px) and (orientation: portrait) {
+    .stdsh-panel {
+        left: 0;
+        right: 0;
+        top: auto;
+        bottom: 0;
+        width: 100%;
+        max-width: 100%;
+        height: min(92dvh, 880px);
+        max-height: 92dvh;
+        border-radius: 22px 22px 0 0;
+        border-left: none;
+        border-right: none;
+        border-bottom: none;
+        padding-left: env(safe-area-inset-left, 0px);
+        padding-right: env(safe-area-inset-right, 0px);
+        box-shadow: 0 -18px 60px rgba(0, 0, 0, 0.62);
+    }
+    .stdsh-panel::before {
+        content: "";
+        display: block;
+        width: 42px;
+        height: 4px;
+        margin: 8px auto 2px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.28);
+        flex: 0 0 auto;
+    }
+    .stdsh-panel-header { padding-top: 5px; }
+}
+
+/* 4) 手机横屏矮屏（≤500px 高）：压缩头部，把纵向空间还给消息流 */
+@media (max-height: 500px) and (orientation: landscape) {
+    #stdsh-tab-chat .stdsh-chat {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+    .stdsh-token-meter { display: none; }
+    .stdsh-st-bar { padding: 2px 8px; }
+    #stdsh-st-pill { min-height: 30px; padding: 3px 10px; font-size: 11px; }
+    .stdsh-session-bar { padding: 4px 8px; gap: 5px; }
+    .stdsh-session-bar .stdsh-icon-btn { width: 34px; height: 34px; }
+    .stdsh-panel-header { padding: 6px 12px 5px; }
+    .stdsh-tabs { padding: 4px 8px; }
+    .stdsh-tab { min-height: 32px; padding: 4px 6px; }
+    .stdsh-chat-scroll { flex: 1 1 auto; min-height: 0; padding: 6px 10px; gap: 8px; }
+    .stdsh-composer { padding: 4px 10px calc(4px + env(safe-area-inset-bottom)); }
+}
+
+/* 5) body 级长模态（联网/插件/MCP/轨迹/目标）：底部操作栏 sticky，保存/完成常驻 */
+@media (max-width: 1000px) {
+    .stdsh-modal-mask--top .stdsh-modal-actions {
+        position: sticky;
+        bottom: 0;
+        z-index: 3;
+        margin-top: 12px;
+        padding: 10px 0 calc(10px + env(safe-area-inset-bottom));
+        background: linear-gradient(180deg, rgba(13, 17, 29, 0), rgba(13, 17, 29, 0.98) 30%);
+    }
+}
+
+/* 6) / @ 弹层在窄屏用实色底，避免背后 hero 文字透叠；粗指针隐藏细滚动条（仍可滚动） */
+@media (max-width: 600px) {
+    .stdsh-cmd-popup,
+    .stdsh-mention-popup {
+        background: #121726;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+    }
+}
+@media (pointer: coarse) {
+    .stdsh-chat-scroll,
+    .stdsh-session-list,
+    .stdsh-model-field,
+    .stdsh-modal,
+    .stdsh-modal-mask--top > .stdsh-modal,
+    .stdsh-log,
+    .stdsh-aigen,
+    .stdsh-st-popover,
+    .stdsh-cmd-popup,
+    .stdsh-mention-popup { scrollbar-width: none; }
+    .stdsh-panel ::-webkit-scrollbar,
+    .stdsh-modal-mask ::-webkit-scrollbar { width: 0; height: 0; }
+}
+
 
 
 

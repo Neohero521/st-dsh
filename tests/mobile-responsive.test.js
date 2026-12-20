@@ -176,7 +176,7 @@ test('ui.js 面板含对话/AI补全/日志三 tab 并挂载 chat 视图，保�
         'export function togglePanel',
         'export async function runSelfTest',
         'export function initUI',
-        "VERSION = '0.60.2'",
+        "VERSION = '0.60.3'",
     ];
     const missing = required.filter((token) => !ui.includes(token));
     assert.deepEqual(missing, [], `ui.js 缺少三 tab/导出标记：${missing.join(', ')}`);
@@ -811,5 +811,53 @@ test('v0.60.2 全量巡检修复：timeline 关闭清回放 / 会话抽屉 Escap
     assert.ok(
         /@media\s*\(min-width:\s*601px\)\s*and\s*\(pointer:\s*fine\)[\s\S]*?\.stdsh-overlay\.open\s*\{[^}]*display:\s*none/.test(css),
         '桌面精细指针应隐藏 .stdsh-overlay.open',
+    );
+});
+
+test('v0.60.3 移动端专项：会话名恢复 / 平板 sheet / 横屏压缩 / 触控目标 / 模态常驻操作 / 弹层实色', () => {
+    const css = fs.readFileSync(path.join(repoRoot, 'style.css'), 'utf8');
+    const layer = css.slice(css.indexOf('v0.60.3 移动端专项修复层'));
+    assert.ok(layer.length > 200, '应包含 v0.60.3 移动端修复层');
+
+    // 1) 手机竖屏恢复当前会话标题（旧 display:none 会让按钮占位空白、热区过小）
+    assert.ok(
+        /\.stdsh-session-current\s+\.stdsh-session-title\s*\{[^}]*display:\s*block/.test(layer),
+        '手机竖屏应恢复当前会话标题显示',
+    );
+    assert.ok(/#stdsh-session-current\s*\{[^}]*min-height:\s*40px/.test(layer), '当前会话按钮应达到 40px 触控高度');
+
+    // 2) 平板竖屏（601–1100px）贴底 sheet，不再右侧悬浮
+    assert.ok(
+        /@media\s*\(min-width:\s*601px\)\s*and\s*\(max-width:\s*1100px\)\s*and\s*\(orientation:\s*portrait\)[\s\S]*?\.stdsh-panel\s*\{[\s\S]*?bottom:\s*0[\s\S]*?width:\s*100%/.test(layer),
+        '平板竖屏 panel 应改为贴底满宽 sheet',
+    );
+
+    // 3) 手机横屏矮屏隐藏 token meter 并压缩头部，消息流保留 flex 高度
+    assert.ok(
+        /@media\s*\(max-height:\s*500px\)\s*and\s*\(orientation:\s*landscape\)[\s\S]*?\.stdsh-token-meter\s*\{\s*display:\s*none/.test(layer),
+        '横屏矮屏应隐藏 token meter',
+    );
+    assert.ok(
+        /@media\s*\(max-height:\s*500px\)\s*and\s*\(orientation:\s*landscape\)[\s\S]*?\.stdsh-chat-scroll\s*\{[^}]*flex:\s*1\s+1\s+auto/.test(layer),
+        '横屏消息流应保持 flex 填充',
+    );
+
+    // 4) 触控目标：#stdsh-close 等 ID 在 coarse/窄屏媒体块达到 40px
+    assert.ok(
+        /@media\s*\(pointer:\s*coarse\),\s*\(max-width:\s*600px\)[\s\S]*?#stdsh-close[\s\S]*?width:\s*40px;\s*height:\s*40px/.test(layer),
+        '触屏/窄屏主关闭钮应达到 40px',
+    );
+    assert.ok(/#stdsh-st-pill[\s\S]*?min-height:\s*40px/.test(layer), '状态胶囊应达到 40px');
+
+    // 5) body 级长模态底部操作栏 sticky 常驻
+    assert.ok(
+        /\.stdsh-modal-mask--top\s+\.stdsh-modal-actions\s*\{[^}]*position:\s*sticky/.test(layer),
+        '长模态操作栏应 sticky 常驻',
+    );
+
+    // 6) 窄屏 /@ 弹层实色背景，避免与背后 hero 文字叠印
+    assert.ok(
+        /@media\s*\(max-width:\s*600px\)[\s\S]*?\.stdsh-cmd-popup,\s*\.stdsh-mention-popup\s*\{[^}]*background:\s*#121726/.test(layer),
+        '窄屏命令/@ 弹层应使用实色背景',
     );
 });
