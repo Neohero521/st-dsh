@@ -804,15 +804,21 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 const action = actionMap.get(actionId);
                 const actionValue = action ? action.value : actionId;
                 const values = collectValues();
-                const res = ctx.actionCards?.submit(req.requestId, { actionId, actionValue, values });
-                if (res && res.ok === false) { showError((res.errors || []).join('；')); return; }
+                // 先乐观标记本地结算：submit 成功时服务会同步 emit resolved，
+                // onActionResolved 据此保留卡片；校验失败（不 emit、不结算）则回滚标记以便重试。
                 node.dataset.localResolved = '1';
+                const res = ctx.actionCards?.submit(req.requestId, { actionId, actionValue, values });
+                if (res && res.ok === false) {
+                    delete node.dataset.localResolved;
+                    showError((res.errors || []).join('；'));
+                    return;
+                }
                 markActionDone(node, `已选择：${btn.textContent.trim()}`);
             });
         });
         node.querySelector('button[data-ac-skip]')?.addEventListener('click', () => {
-            ctx.actionCards?.skip(req.requestId);
             node.dataset.localResolved = '1';
+            ctx.actionCards?.skip(req.requestId);
             markActionDone(node, '已跳过');
         });
 
