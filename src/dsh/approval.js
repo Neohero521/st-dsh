@@ -75,6 +75,21 @@ export class ApprovalService {
             // 交互类工具（如 ask_user_question）本身即向用户提问，不再走工具审批，避免二次打断。
             if (tool.interactive) return next();
             const risk = normalizeRisk(tool.risk);
+            // 委派子代理权限固定（对齐 dsh approvalPolicy='never'）：子 agent 内本需审批（ask）的工具
+            // 在委派边界直接拒绝，不弹卡打断父 turn；父会话 full 模式下策略本身 action=allow，不受此短路影响。
+            if (payload.agent?.agentOptions?.delegated === true) {
+                const delegatedMode = this.getSessionMode(payload.session?.id);
+                const delegatedPolicy = resolveToolPolicy({ mode: this.permissionMode, risk, sessionMode: delegatedMode });
+                let delegatedAction = delegatedPolicy.action;
+                if (!this._modeExplicit && risk === 'low') {
+                    delegatedAction = this.config.autoApproveLow ? 'allow' : 'ask';
+                }
+                if (delegatedAction === 'ask') {
+                    return {
+                        deny: `委派子代理权限固定：工具 ${tool.name}（${risk}）需审批，已在委派边界自动拒绝；请在子任务结果中说明该限制，由父代理决定是否改用其他方式。`,
+                    };
+                }
+            }
             const decision = await this.request({
                 tool,
                 name: tool.name,

@@ -122,6 +122,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let planBannerEl = null;
     let planBannerExitEl = null;
     let modelPlanEl = null;
+    let modelSubagentEl = null;
     let renderHistoryTimer = null;
     let modelComposerBtn = null;
 
@@ -1607,6 +1608,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         if (modelIntentEl) modelIntentEl.checked = settings.chatIntentFirst !== false;
         if (modelAutoTitleEl) modelAutoTitleEl.checked = settings.chatAutoTitle !== false;
         if (modelPlanEl) modelPlanEl.checked = refreshPlanModeUI();
+        if (modelSubagentEl) modelSubagentEl.checked = settings.subagentEnabled !== false;
         refreshPermissionPicker();
         updateTavernHelperEnabled();
         modelModalEl.removeAttribute('hidden');
@@ -2561,6 +2563,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                             <input type="checkbox" id="stdsh-model-plan">
                             <span>计划模式（仅规划与只读勘察，模型提交完整计划经你批准后才执行；激活后输入框上方显示横幅，也可用 /plan 切换）</span>
                         </label>
+                        <label class="stdsh-model-check">
+                            <input type="checkbox" id="stdsh-model-subagent">
+                            <span>子代理委派（允许模型用 subagent 工具派生独立上下文的子代理并行处理子任务；子代理权限固定，需审批的写操作自动拒绝）</span>
+                        </label>
                         <div class="stdsh-model-field stdsh-perm-field">
                             <label class="stdsh-model-field-label">工具权限模式
                                 <span class="stdsh-perm-current" id="stdsh-perm-current">标准</span>
@@ -2713,6 +2719,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         planBannerEl = root.querySelector('#stdsh-plan-banner');
         planBannerExitEl = root.querySelector('#stdsh-plan-banner-exit');
         modelPlanEl = root.querySelector('#stdsh-model-plan');
+        modelSubagentEl = root.querySelector('#stdsh-model-subagent');
         modelComposerBtn = root.querySelector('#stdsh-chat-model');
         todoPanelEl = root.querySelector('#stdsh-todo-panel');
         todoListEl = root.querySelector('#stdsh-todo-list');
@@ -3013,6 +3020,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         compactNowEl?.addEventListener('click', () => { void compactCurrent(); });
         planBannerExitEl?.addEventListener('click', () => { setPlanModeActive(false, 'banner-exit'); });
         modelPlanEl?.addEventListener('change', () => { setPlanModeActive(!!modelPlanEl.checked, 'model-picker'); });
+        modelSubagentEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.subagentEnabled = !!modelSubagentEl.checked;
+            saveSettings();
+            try { ctx.subagents?.configure?.({ enabled: s.subagentEnabled }); } catch { /* 服务未挂载时仅持久化 */ }
+        });
         refreshCompactSettings();
         refreshPlanModeUI();
         try { refreshTokenMeter(); } catch { /* 初始刷新失败不阻断 */ }

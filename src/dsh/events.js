@@ -50,6 +50,12 @@ export const AGENT_EVENTS = {
     AGENT_INBOX: 'agent/inbox/spliced',
 };
 
+// 子代理委派域（in-process spawn：主代理派生隔离上下文的子 agent，P1-1）。
+export const SUBAGENT_EVENTS = {
+    SUBAGENT_START: 'subagent/start',
+    SUBAGENT_END: 'subagent/end',
+};
+
 export const TOOL_EVENTS = {
     TOOLS_CHANGE: 'tools/change',
     TOOLS_PRE_EXECUTE: 'tools/pre-execute', // waterfall：allow / deny / ask
@@ -80,4 +86,5 @@ export const ALL_EVENTS = {
     ...APPROVAL_EVENTS,
     ...USER_QUESTIONS_EVENTS,
     ...TODO_EVENTS,
+    ...SUBAGENT_EVENTS,
 };

@@ -48,6 +48,12 @@ export const DEFAULT_SETTINGS = {
     compactToolResultMaxChars: 12000, // v0.45.0 工具结果裁剪阈值（Unicode 码点）
     compactImageOffload: true,  // v0.45.0 压缩时把旧窗口图片转占位文本（保留最近窗口图片）
     planMode: false,            // v0.46.0 计划模式偏好（默认关）；实际激活以当前会话 plan/mode 持久事件为准，/plan 或模型弹窗勾选切换
+    // v0.47.0 in-process 子代理委派（subagent 工具）
+    subagentEnabled: true,        // 允许主代理派生隔离上下文的子代理（默认开；关闭后工具返回 SUBAGENT_DISABLED）
+    subagentMaxDepth: 1,          // 子代理递归深度上限（0=禁止委派；默认 1 层，子代理不能再派生孙代理）
+    subagentMaxConcurrent: 4,     // 并行子代理上限（spawnMany / 一条消息多个调用）
+    subagentDefaultMaxSteps: 8,   // 子代理默认最大 agent step 数
+    subagentTimeoutMs: 600000,    // 单个子代理超时（毫秒，上限 600000）
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

@@ -305,6 +305,8 @@ export class PersistenceService {
     /** 立即保存一个会话（写会话 JSON + 更新索引）。 */
     saveSession(session) {
         if (!session?.id) return false;
+        // 子代理临时会话（ephemeral）仅在内存中隔离运行，不落盘、不进会话列表。
+        if (session?.meta?.ephemeral) return false;
         try {
             const data = session.toJSON ? session.toJSON() : { id: session.id, meta: session.meta || {}, events: session.events || [] };
             this.backend.set(SESSION_KEY(session.id), JSON.stringify(data));

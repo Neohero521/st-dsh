@@ -17,6 +17,7 @@ import { SessionTitleService } from './session-title.js';
 import { TokenMeterService } from './token-meter.js';
 import { CompactionService } from './compaction-service.js';
 import { PlanModeService } from './plan-mode.js';
+import { SubagentService } from './subagent.js';
 import { PersistenceService } from './persistence.js';
 import { TodoService } from './todo.js';
 import { registerEchoTool } from '../tools/echo.js';
@@ -24,6 +25,7 @@ import { registerTodoTool } from '../tools/todo.js';
 import { registerBuiltinTools } from '../tools/builtin.js';
 import { registerAskUserTool } from '../tools/ask-user.js';
 import { registerExitPlanModeTool } from '../tools/exit-plan-mode.js';
+import { registerSubagentTool } from '../tools/subagent.js';
 
 export { createContext } from './context.js';
 export { Context } from './context.js';
@@ -43,6 +45,8 @@ export { SessionTitleService, sessionTitlePlugin, TITLE_SOURCES, normalizeTitle,
 export { TokenMeterService, tokenMeterPlugin, TOKEN_METER_EVENTS, DEFAULT_CONTEXT_WINDOW, COMPACT_WARN_RATIO, COMPACT_CRITICAL_RATIO, estimateTextTokens, estimateContentTokens, estimateMessageTokens, estimateMessagesTokens, extractUsageFromResponse, normalizeContextWindow, computePressure } from './token-meter.js';
 export { CompactionService, compactionPlugin, COMPACTION_SERVICE_EVENTS } from './compaction-service.js';
 export { PlanModeService, planModePlugin, PLAN_POLICY_ORDER, PLAN_POLICY_TEXT, validatePlanMarkdown } from './plan-mode.js';
+export { SubagentService, subagentPlugin, SUBAGENT_ERROR_CODES, DEFAULT_MAX_DEPTH, DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_STEPS, DEFAULT_TIMEOUT_MS, delegationDepthOf, resolveChildDepth, resolveChildAgentOptions, buildChildSessionMeta, normalizeSubagentName, normalizeSubagentTask, projectChildResult, SUBAGENT_DELEGATION_CONTEXT } from './subagent.js';
+export { registerSubagentTool, SUBAGENT_TOOL_NAME } from '../tools/subagent.js';
 export { compactSession, recoverStaleCompactionLocks, DEFAULT_KEEP_RECENT, SUMMARY_MAX_TOKENS, DEFAULT_TOOL_RESULT_MAX_CHARS, serializeEventsForSummary, heuristicSummary, buildCompactMessages } from './compact.js';
 export { pruneToolResultText, pruneSessionToolResults, getPrunedContentMap, codePointLength, PRUNE_MARKER, DEFAULT_PRUNE_CONFIG } from './tool-result-pruner.js';
 export { offloadImagesInContent, offloadSessionImages, getOffloadedSeqSet, blocksToPlainText, IMAGE_PLACEHOLDER } from './image-offload.js';
@@ -65,6 +69,8 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {object} [options.tokenMeter] TokenMeterService 配置 { defaultContextWindow, warnRatio, criticalRatio, imageTokens }
  * @param {object} [options.compaction] CompactionService 配置 { enabled, autoCompact, autoCompactRatio, keepRecent, pruneToolResults, toolResultMaxChars, imageOffload, maxTokens, cooldownMs }
  * @param {object} [options.planMode] PlanModeService 配置 { enabled, defaultActive, policyText }
+ * @param {object} [options.subagents] SubagentService 配置 { enabled, maxDepth, maxConcurrent, defaultMaxSteps, timeoutMs }
+ * @param {boolean} [options.subagentTool=true] 是否注册 subagent 委派工具
  * @param {object} [options.todo] TodoService 配置 { allowParallelInProgress }
  * @param {boolean} [options.todoTool=true] 是否注册 todo_write 工具
  * @param {boolean} [options.builtinTools=true] 是否注册 calculator/datetime 内置工具
@@ -97,6 +103,8 @@ export function mountDsh(ctx, options = {}) {
     root.plugin(CompactionService, options.compaction || {});
     // 计划模式服务（plan:policy 段 order50 + plan/mode 持久事件；exit_plan_mode 工具依赖它与 questions）
     root.plugin(PlanModeService, options.planMode || {});
+    // 子代理委派服务（in-process spawn：独立子会话 + 并行 + 深度/权限边界；subagent 工具依赖它）
+    root.plugin(SubagentService, options.subagents || {});
 
     if (options.echo !== false) {
         registerEchoTool(root);
@@ -112,6 +120,9 @@ export function mountDsh(ctx, options = {}) {
     }
     if (options.exitPlanTool !== false) {
         registerExitPlanModeTool(root);
+    }
+    if (options.subagentTool !== false) {
+        registerSubagentTool(root);
     }
     return root;
 }

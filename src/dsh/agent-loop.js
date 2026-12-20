@@ -69,7 +69,12 @@ export class AgentLoopService {
                 try { ctx.planMode?.applyPolicy?.(session); } catch { /* 计划策略注入失败不阻断主循环 */ }
 
                 // 冻结本步工具集（对应 ToolStep = ctx.tools.getAll(agent)）
-                const tools = toolsSvc ? toolsSvc.getAll() : [];
+                // 子代理可经 agentOptions.toolAllowlist 限定工具白名单（委派最小权限）；主 agent 无此选项时全量。
+                const allTools = toolsSvc ? toolsSvc.getAll() : [];
+                const allowlist = Array.isArray(agent.agentOptions?.toolAllowlist) ? agent.agentOptions.toolAllowlist : null;
+                const tools = allowlist && allowlist.length
+                    ? allTools.filter(tool => allowlist.includes(tool.name))
+                    : allTools;
                 const toolSchemas = tools.map(tool => (tool.projectSchema ? tool.projectSchema() : tool));
                 const systemPrompt = promptSvc ? promptSvc.assemble(tools) : '';
                 const messages = [
