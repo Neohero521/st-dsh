@@ -1,18 +1,26 @@
 // src/dsh/compact.js
-// 会话上下文压缩（语义参考 deepseek-harness packages/core/session compaction，MIT 精简移植）。
+// 会话上下文压缩（语义参考 deepseek-harness packages/compaction，MIT 精简移植）。
 //
 // 追加式日志：不物理删除旧事件，而是 append 一条 compaction/summary
 // （data.throughSeq 标记被覆盖的 seq 边界）；Session.deriveMessages() 投影时
 // 跳过 throughSeq 及之前的 surface 事件，并把摘要作为 system 消息注入模型上下文。
 // 完整事件日志仍保留在 session.events 中，可导出/审计/在 UI 展开查看。
 //
+// v0.45.0 增强（P0-5）：
+//   - compaction/start + compaction/end 持久锁：互斥（手动优先），崩溃遗留 start 可检测/恢复；
+//   - 摘要前先做长工具结果头尾裁剪（tool/result-pruned）与旧窗口图片转占位（image/offload）；
+//   - 自动压缩 source='auto'（阈值由 CompactionService 判定），手动 /compact source='manual'。
+//
 // 真实 st 后端走 ctx.llm.complete 生成摘要；未配置模型或 LLM 调用失败时回退启发式抽取兜底，
 // 保证 /compact 始终有可用结果，不阻断用户操作。
 
 import { SESSION_EVENTS } from './events.js';
+import { pruneSessionToolResults } from './tool-result-pruner.js';
+import { offloadSessionImages } from './image-offload.js';
 
 export const DEFAULT_KEEP_RECENT = 6;
 export const SUMMARY_MAX_TOKENS = 1024;
+export const DEFAULT_TOOL_RESULT_MAX_CHARS = 12000;
 
 /** 把待压缩事件序列化为纯文本 transcript（供 LLM 摘要）。 */
 export function serializeEventsForSummary(events = []) {
@@ -80,7 +88,7 @@ export function buildCompactMessages(events) {
 }
 
 /**
- * 对一个 Session 执行压缩：选窗口 → 生成摘要（LLM 或启发式）→ append compaction 事件。
+ * 对一个 Session 执行压缩：锁互斥 → 选窗口 → 裁剪/图片占位 → 生成摘要 → append 事件 → 释放锁。
  * 不经过 agent-loop、不追加 TURN 事件，避免污染对话流。
  * @param {import('./session.js').Session} session
  * @param {object} [options]
@@ -89,58 +97,153 @@ export function buildCompactMessages(events) {
  * @param {number} [options.keepRecent=6]
  * @param {number} [options.maxTokens=1024]
  * @param {AbortSignal} [options.signal]
- * @returns {Promise<{ok:boolean, reason?:string, throughSeq?:number, compressedCount?:number, summary?:string, usedLlm?:boolean, seq?:number}>}
+ * @param {'manual'|'auto'} [options.source='manual'] 手动 / 自动
+ * @param {string} [options.trigger] 触发原因（manual / pressure / context-overflow）
+ * @param {number|null} [options.turn] 自动压缩所属 step（手动为 null）
+ * @param {boolean} [options.pruneToolResults=true] 摘要前裁剪超长工具结果
+ * @param {number} [options.toolResultMaxChars=12000] 工具结果裁剪阈值（码点）
+ * @param {boolean} [options.imageOffload=true] 旧窗口图片转占位
+ * @returns {Promise<{ok:boolean, reason?:string, throughSeq?:number, compressedCount?:number, summary?:string, usedLlm?:boolean, seq?:number, startSeq?:number, summarySeq?:number, pruned?:object, offloadedImages?:number}>}
  */
 export async function compactSession(session, options = {}) {
     if (!session || typeof session.planCompaction !== 'function') {
         return { ok: false, reason: 'no-session' };
     }
+
+    // 1) 锁互斥：已有未闭合压缩（手动/自动）时拒绝，保证手动优先、不并发。
+    const openLocks = typeof session.getOpenCompactionLocks === 'function' ? session.getOpenCompactionLocks() : [];
+    if (openLocks.length > 0) {
+        return { ok: false, reason: 'busy', lockStartSeq: openLocks[0]?.seq || null };
+    }
+
     const keepRecent = Number(options.keepRecent) > 0 ? Number(options.keepRecent) : DEFAULT_KEEP_RECENT;
     const plan = session.planCompaction({ keepRecent });
     if (!plan || !plan.oldEvents.length) {
         return { ok: false, reason: 'nothing-to-compact' };
     }
 
+    const source = options.source === 'auto' ? 'auto' : 'manual';
+    const turn = options.turn === null || options.turn === undefined ? null : Number(options.turn);
+    const trigger = options.trigger || (source === 'auto' ? 'pressure' : 'manual');
+    const startedAt = Date.now();
+
+    // 2) 先登记持久锁（start）；进程中途崩溃后可由 recoverStaleCompactionLocks 检测并闭合。
+    const startEvent = session.append(SESSION_EVENTS.COMPACTION_START, {
+        turn, source, trigger, keepRecent, startedAt,
+    });
+    const startSeq = startEvent.seq;
+
     let summary = '';
     let usedLlm = false;
-    const llm = options.llm;
-    const provider = options.provider || 'st';
-    // 仅在注入了可用 LLM 服务时调用模型生成摘要；否则走启发式兜底。
-    const useLlm = !!llm && typeof llm.complete === 'function';
-    if (useLlm) {
-        try {
-            const resp = await llm.complete({
-                provider,
-                messages: buildCompactMessages(plan.oldEvents),
-                maxTokens: Number(options.maxTokens) || SUMMARY_MAX_TOKENS,
-                signal: options.signal,
-            });
-            const text = String(resp?.content || '').trim();
-            if (text) {
-                summary = text;
-                usedLlm = true;
-            }
-        } catch (err) {
-            if (options.signal?.aborted) throw err;
-            // LLM 失败不阻断：回退启发式
-            summary = '';
-        }
-    }
-    if (!summary) summary = heuristicSummary(plan.oldEvents);
+    let pruneResult = { pruned: [], charsRemoved: 0 };
+    let offloadedImages = 0;
 
-    const event = session.appendCompaction({
-        throughSeq: plan.throughSeq,
-        summary,
-        compressedCount: plan.compressedCount,
-        model: usedLlm ? provider : 'heuristic',
-        keepRecent,
-    });
-    return {
-        ok: true,
-        throughSeq: plan.throughSeq,
-        compressedCount: plan.compressedCount,
-        summary,
-        usedLlm,
-        seq: event.seq,
-    };
+    try {
+        // 3a) 摘要前先裁剪超长工具结果（对齐上游 prune → 重测 → 摘要）。
+        if (options.pruneToolResults !== false) {
+            try {
+                pruneResult = pruneSessionToolResults(session, {
+                    thresholdChars: Number(options.toolResultMaxChars) || DEFAULT_TOOL_RESULT_MAX_CHARS,
+                    coveredSeq: plan.coveredSeq || 0,
+                });
+            } catch {
+                pruneResult = { pruned: [], charsRemoved: 0 };
+            }
+        }
+
+        // 3b) 旧窗口内图片转占位（仅摘要范围，保留最近窗口的图片）。
+        if (options.imageOffload !== false) {
+            try {
+                const offloadResult = offloadSessionImages(session, { seqs: plan.oldEvents.map(e => e.seq) });
+                offloadedImages = offloadResult.offloadedCount;
+            } catch {
+                offloadedImages = 0;
+            }
+        }
+
+        // 4) 生成摘要（LLM 优先，失败回退启发式）。
+        const llm = options.llm;
+        const provider = options.provider || 'st';
+        const useLlm = !!llm && typeof llm.complete === 'function';
+        if (useLlm) {
+            try {
+                const resp = await llm.complete({
+                    provider,
+                    messages: buildCompactMessages(plan.oldEvents),
+                    maxTokens: Number(options.maxTokens) || SUMMARY_MAX_TOKENS,
+                    signal: options.signal,
+                });
+                const text = String(resp?.content || '').trim();
+                if (text) {
+                    summary = text;
+                    usedLlm = true;
+                }
+            } catch (err) {
+                if (options.signal?.aborted) throw err;
+                // LLM 失败不阻断：回退启发式
+                summary = '';
+            }
+        }
+        if (!summary) summary = heuristicSummary(plan.oldEvents);
+
+        // 5) 写摘要事件（追加式遮蔽边界）。
+        const summaryEvent = session.appendCompaction({
+            throughSeq: plan.throughSeq,
+            summary,
+            compressedCount: plan.compressedCount,
+            model: usedLlm ? provider : 'heuristic',
+            keepRecent,
+        });
+
+        // 6) 释放锁（成功）。
+        session.append(SESSION_EVENTS.COMPACTION_END, {
+            turn,
+            ok: true,
+            source,
+            trigger,
+            summarySeq: summaryEvent.seq,
+            throughSeq: plan.throughSeq,
+            compressedCount: plan.compressedCount,
+            prunedCharsRemoved: pruneResult.charsRemoved,
+            prunedCount: pruneResult.pruned.length,
+            offloadedImages,
+            finishedAt: Date.now(),
+        });
+
+        return {
+            ok: true,
+            startSeq,
+            summarySeq: summaryEvent.seq,
+            throughSeq: plan.throughSeq,
+            compressedCount: plan.compressedCount,
+            summary,
+            usedLlm,
+            seq: summaryEvent.seq,
+            pruned: pruneResult,
+            offloadedImages,
+        };
+    } catch (err) {
+        // 取消：闭合锁后原样抛出（对齐上游取消保留 abort 原因）。
+        if (options.signal?.aborted || err?.name === 'AbortError') {
+            try {
+                session.append(SESSION_EVENTS.COMPACTION_END, { turn, ok: false, source, error: 'aborted', aborted: true });
+            } catch { /* ignore */ }
+            throw err;
+        }
+        // 其他失败：闭合锁（失败也释放，避免虚假持锁），返回失败结果而不抛。
+        try {
+            session.append(SESSION_EVENTS.COMPACTION_END, {
+                turn, ok: false, source, trigger,
+                error: String(err?.message || err),
+                finishedAt: Date.now(),
+            });
+        } catch { /* ignore */ }
+        return { ok: false, reason: 'summary-failed', error: String(err?.message || err), startSeq };
+    }
+}
+
+/** 崩溃遗留锁恢复（委托 Session 方法；供 UI/服务在重建会话后调用）。 */
+export function recoverStaleCompactionLocks(session) {
+    if (!session || typeof session.recoverStaleCompactionLocks !== 'function') return 0;
+    return session.recoverStaleCompactionLocks();
 }

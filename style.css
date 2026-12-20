@@ -3110,3 +3110,27 @@ select.stdsh-model-input { appearance: auto; }
     .stdsh-token-meter-grid { grid-template-columns: repeat(2, 1fr); gap: 6px; }
     .stdsh-token-meter-text { min-width: 56px; font-size: 10.5px; }
 }
+
+/* ------------------------------ v0.45.0 自动压缩控件 ------------------------------ */
+.stdsh-compact-controls {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+    margin-top: 10px; padding-top: 10px;
+    border-top: 1px dashed var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+}
+.stdsh-compact-check { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; opacity: 0.88; cursor: pointer; min-height: 30px; }
+.stdsh-compact-check input[type="checkbox"] { width: 16px; height: 16px; accent-color: #5b8cff; }
+.stdsh-compact-check select {
+    min-height: 30px; padding: 2px 6px; border-radius: 7px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    background: rgba(0, 0, 0, 0.25); color: inherit; font-size: 12px;
+}
+.stdsh-compact-now {
+    margin-left: auto; min-height: 32px; padding: 4px 14px; border-radius: 8px;
+    border: 1px solid rgba(91, 140, 255, 0.55); background: rgba(91, 140, 255, 0.16);
+    color: #a9c2ff; font-size: 12px; font-weight: 650; cursor: pointer;
+}
+.stdsh-compact-now:active { transform: translateY(1px); }
+@media (max-width: 640px) {
+    .stdsh-compact-controls { gap: 6px 10px; }
+    .stdsh-compact-now { margin-left: 0; width: 100%; }
+}

@@ -15,6 +15,7 @@ import { PERMISSION_MODES, PERMISSION_MODE_META, PERMISSION_MODE_ORDER, normaliz
 import { UserQuestionsService } from './user-questions.js';
 import { SessionTitleService } from './session-title.js';
 import { TokenMeterService } from './token-meter.js';
+import { CompactionService } from './compaction-service.js';
 import { PersistenceService } from './persistence.js';
 import { TodoService } from './todo.js';
 import { registerEchoTool } from '../tools/echo.js';
@@ -37,6 +38,10 @@ export { UserQuestionsService, QUESTION_INTENTS, QUESTION_RESOLVE_KINDS, userQue
 export { registerAskUserTool, ASK_USER_TOOL_NAME } from '../tools/ask-user.js';
 export { SessionTitleService, sessionTitlePlugin, TITLE_SOURCES, normalizeTitle, buildTitlePrompt, pickFirstUserText, shouldAutoTitle } from './session-title.js';
 export { TokenMeterService, tokenMeterPlugin, TOKEN_METER_EVENTS, DEFAULT_CONTEXT_WINDOW, COMPACT_WARN_RATIO, COMPACT_CRITICAL_RATIO, estimateTextTokens, estimateContentTokens, estimateMessageTokens, estimateMessagesTokens, extractUsageFromResponse, normalizeContextWindow, computePressure } from './token-meter.js';
+export { CompactionService, compactionPlugin, COMPACTION_SERVICE_EVENTS } from './compaction-service.js';
+export { compactSession, recoverStaleCompactionLocks, DEFAULT_KEEP_RECENT, SUMMARY_MAX_TOKENS, DEFAULT_TOOL_RESULT_MAX_CHARS, serializeEventsForSummary, heuristicSummary, buildCompactMessages } from './compact.js';
+export { pruneToolResultText, pruneSessionToolResults, getPrunedContentMap, codePointLength, PRUNE_MARKER, DEFAULT_PRUNE_CONFIG } from './tool-result-pruner.js';
+export { offloadImagesInContent, offloadSessionImages, getOffloadedSeqSet, blocksToPlainText, IMAGE_PLACEHOLDER } from './image-offload.js';
 export { PersistenceService, MemoryStorage, LocalStorageBackend, summarizeTitle, persistencePlugin } from './persistence.js';
 export { TodoService, normalizeTodos, replayTodos, todoPlugin, TODO_STATUSES } from './todo.js';
 export { registerTodoTool, TODO_WRITE_TOOL_NAME } from '../tools/todo.js';
@@ -54,6 +59,7 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {object} [options.persistence] PersistenceService 配置 { enabled, backend, debounceMs }
  * @param {object} [options.titles] SessionTitleService 配置 { enabled, maxChars, generate }
  * @param {object} [options.tokenMeter] TokenMeterService 配置 { defaultContextWindow, warnRatio, criticalRatio, imageTokens }
+ * @param {object} [options.compaction] CompactionService 配置 { enabled, autoCompact, autoCompactRatio, keepRecent, pruneToolResults, toolResultMaxChars, imageOffload, maxTokens, cooldownMs }
  * @param {object} [options.todo] TodoService 配置 { allowParallelInProgress }
  * @param {boolean} [options.todoTool=true] 是否注册 todo_write 工具
  * @param {boolean} [options.builtinTools=true] 是否注册 calculator/datetime 内置工具
@@ -81,6 +87,8 @@ export function mountDsh(ctx, options = {}) {
     root.plugin(SessionTitleService, options.titles || {});
     // 上下文/token 计量（usage 锚定 + 估算回退 + 压缩阈值信号；ST 窗口/usage 由 UI 装配层注入）
     root.plugin(TokenMeterService, options.tokenMeter || {});
+    // 上下文压缩服务（自动阈值 / 手动入口 / 崩溃锁恢复；运行时取 tokenMeter 信号与 compact 编排）
+    root.plugin(CompactionService, options.compaction || {});
 
     if (options.echo !== false) {
         registerEchoTool(root);

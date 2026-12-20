@@ -126,9 +126,13 @@ test('compactSession：未注入 LLM 时走启发式摘要并追加事件', asyn
     assert.equal(result.usedLlm, false);
     assert.match(result.summary, /用户诉求/);
     assert.ok(result.compressedCount > 0);
-    const last = s.events.at(-1);
-    assert.equal(last.type, SESSION_EVENTS.COMPACTION_SUMMARY);
+    const summaryEvents = s.events.filter(e => e.type === SESSION_EVENTS.COMPACTION_SUMMARY);
+    const last = summaryEvents.at(-1);
+    assert.ok(last, '应追加 compaction/summary');
     assert.equal(last.data.model, 'heuristic');
+    // v0.45.0 锁配对：start → summary → end
+    assert.ok(s.events.some(e => e.type === SESSION_EVENTS.COMPACTION_START));
+    assert.equal(s.events.at(-1).type, SESSION_EVENTS.COMPACTION_END);
 });
 
 test('compactSession：无 LLM 时回退启发式', async () => {
@@ -156,7 +160,9 @@ test('compactSession：st 后端调用 llm.complete 并采用其摘要', async (
     assert.equal(calls[0].provider, 'st');
     assert.equal(calls[0].maxTokens, 512);
     assert.ok(Array.isArray(calls[0].messages) && calls[0].messages.length >= 1);
-    assert.equal(s.events.at(-1).data.model, 'st');
+    const summaryEv = [...s.events].reverse().find(e => e.type === SESSION_EVENTS.COMPACTION_SUMMARY);
+    assert.ok(summaryEv, '应追加 compaction/summary');
+    assert.equal(summaryEv.data.model, 'st');
 });
 
 test('compactSession：LLM 抛错时回退启发式且不阻断', async () => {

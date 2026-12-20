@@ -18,6 +18,10 @@ export const SESSION_EVENTS = {
     TOOL_RESULT: 'tool/result',
     TODO_WRITE: 'todo/write', // 任务清单整体快照（log-only UI 状态，不进模型历史，对齐 dsh todo/write）
     COMPACTION_SUMMARY: 'compaction/summary', // 上下文压缩摘要（追加式，data.throughSeq 标记被覆盖边界，对齐官方 compaction/summary）
+    COMPACTION_START: 'compaction/start', // 压缩锁开始（turn=null 手动；崩溃遗留 start 无匹配 end 可检测，对齐官方 compaction/start）
+    COMPACTION_END: 'compaction/end',     // 压缩锁释放（ok/error；失败也闭合，避免虚假持锁，对齐官方 compaction/end）
+    TOOL_RESULT_PRUNED: 'tool/result-pruned', // 长工具结果头尾裁剪的持久替换记录（原事件保留，deriveMessages 按 callId 取最新裁剪）
+    IMAGE_OFFLOAD: 'image/offload',       // 图片转占位的持久决策（data.targets=[{seq,imageIndexes}]，对齐官方 image/offload）
     SESSION_TITLE: 'session/title', // 会话标题更新（追加式 log-only 事件，data.title/source；不进模型历史）
     APPROVAL_AUDIT: 'approval/audit', // 权限审计（full 档自动放行中高危）：追加式持久事件，随会话落盘，不进模型历史
 };

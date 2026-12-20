@@ -54,6 +54,16 @@ export class AgentLoopService {
 
                 session.append(SESSION_EVENTS.STEP_START, { step });
 
+                // P0-5 自动压缩：在组装本步 messages 前按 token 压力触发；
+                // 手动压缩进行中自动让位，未达阈值/忙/失败均不阻断 turn。
+                try {
+                    await ctx.getService('compaction')?.maybeAutoCompact?.(session, {
+                        turn: step,
+                        trigger: 'pressure',
+                        signal,
+                    });
+                } catch { /* 自动压缩异常不阻断主循环 */ }
+
                 // 冻结本步工具集（对应 ToolStep = ctx.tools.getAll(agent)）
                 const tools = toolsSvc ? toolsSvc.getAll() : [];
                 const toolSchemas = tools.map(tool => (tool.projectSchema ? tool.projectSchema() : tool));

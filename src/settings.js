@@ -42,6 +42,11 @@ export const DEFAULT_SETTINGS = {
     permissionMode: 'standard', // v0.43.0 工具权限模式：safe=低危也审批 / standard=低危自动·中高危确认 / full=全自动·中高危审计（纯浏览器扩展，无 OS 沙箱）
     tokenMeterEnabled: true,    // v0.44.0 对话顶部上下文用量进度条（usage 锚定优先，无 usage 时启发式估算）
     tokenContextWindow: 0,      // v0.44.0 手动上下文窗口（0=自动读 ST/未知按 32k 保守估算）
+    autoCompact: true,          // v0.45.0 上下文超阈值自动压缩（agent-loop step 前触发；手动 /compact 优先、互斥）
+    autoCompactRatio: 0.9,      // v0.45.0 自动压缩触发占用比（0.8-0.95，默认 critical 0.9）
+    compactPruneToolResults: true,   // v0.45.0 压缩前裁剪超长工具结果（保留头尾 + 中间裁剪标记）
+    compactToolResultMaxChars: 12000, // v0.45.0 工具结果裁剪阈值（Unicode 码点）
+    compactImageOffload: true,  // v0.45.0 压缩时把旧窗口图片转占位文本（保留最近窗口图片）
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

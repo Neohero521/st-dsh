@@ -114,6 +114,12 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     let tokenMeterWindowInputEl = null;
     let tokenMeterToggleEl = null;
     let tokenMeterRefreshTimer = null;
+    let compactAutoEl = null;
+    let compactRatioEl = null;
+    let compactPruneEl = null;
+    let compactImageEl = null;
+    let compactNowEl = null;
+    let renderHistoryTimer = null;
     let modelComposerBtn = null;
 
     // v0.10.0 @ 引用弹层
@@ -1040,6 +1046,9 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         setBusy(false);
         closeSessionDrawer();
         refreshTokenMeter();
+        // 切换到从持久化重建的会话时，闭合崩溃遗留的压缩锁（start 无 end）。
+        try { ctx.compaction?.recoverSession?.(session); } catch { /* 锁恢复失败不阻断切换 */ }
+        refreshCompactSettings();
     }
 
     function newSession() {
@@ -1496,6 +1505,24 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         tokenMeterRefreshTimer = setTimeout(() => { tokenMeterRefreshTimer = null; refreshTokenMeter(); }, 300);
     }
 
+    function refreshCompactSettings() {
+        const s = getSettings();
+        if (compactAutoEl) compactAutoEl.checked = s.autoCompact !== false;
+        if (compactRatioEl) compactRatioEl.value = String(Number(s.autoCompactRatio) || 0.9);
+        if (compactPruneEl) compactPruneEl.checked = s.compactPruneToolResults !== false;
+        if (compactImageEl) compactImageEl.checked = s.compactImageOffload !== false;
+    }
+
+    /** 自动压缩在 turn 中落盘后防抖全量重绘（插入压缩卡片），避免高频重建。 */
+    function scheduleRenderHistory() {
+        if (renderHistoryTimer) clearTimeout(renderHistoryTimer);
+        renderHistoryTimer = setTimeout(() => {
+            renderHistoryTimer = null;
+            const session = currentSession();
+            if (session) { try { renderHistory(session); } catch { /* 重绘失败不阻断 */ } }
+        }, 250);
+    }
+
     function openModelPicker() {
         if (!modelModalEl) return;
         const settings = getSettings();
@@ -1863,6 +1890,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                 llm: ctx.llm,
                 provider: 'st',
                 keepRecent: Number(settings.compactKeepRecent) || 6,
+                source: 'manual',
+                pruneToolResults: settings.compactPruneToolResults !== false,
+                toolResultMaxChars: Number(settings.compactToolResultMaxChars) || 12000,
+                imageOffload: settings.compactImageOffload !== false,
             });
             if (!result.ok) {
                 if (result.reason === 'nothing-to-compact') {
@@ -2235,6 +2266,19 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                     else if (d.outcome === 'error') appendMessage({ kind: 'system', tone: 'error', content: `■ turn 异常结束：${d.error || ''}` });
                     refreshSessionList(currentSessionId);
                     break;
+                case SESSION_EVENTS.COMPACTION_END:
+                    // 自动压缩在 turn 中完成：提示 + 防抖重绘压缩卡片 + 刷新用量条/会话列表。
+                    if (d.ok && d.source === 'auto') {
+                        appendMessage({
+                            kind: 'system', tone: 'info',
+                            content: `上下文超阈值，已自动压缩 ${Number(d.compressedCount) || 0} 条历史事件`
+                                + `${d.prunedCharsRemoved ? `，裁剪工具结果约 ${d.prunedCharsRemoved} 字符` : ''}`
+                                + `${d.offloadedImages ? `，图片转占位 ${d.offloadedImages} 张` : ''}。`,
+                        });
+                        scheduleRenderHistory();
+                        refreshSessionList(currentSessionId);
+                    }
+                    break;
                 default:
                     break;
             }
@@ -2358,6 +2402,20 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                     <label class="stdsh-token-meter-window-edit">模型上下文窗口（0=自动读取 / 未知按 32k 估算）
                         <input type="number" id="stdsh-token-meter-window-input" min="0" step="1024" inputmode="numeric" placeholder="自动">
                     </label>
+                    <div class="stdsh-compact-controls">
+                        <label class="stdsh-compact-check"><input type="checkbox" id="stdsh-compact-auto"> 超阈值自动压缩</label>
+                        <label class="stdsh-compact-check">触发阈值
+                            <select id="stdsh-compact-ratio">
+                                <option value="0.8">80%</option>
+                                <option value="0.85">85%</option>
+                                <option value="0.9" selected>90%</option>
+                                <option value="0.95">95%</option>
+                            </select>
+                        </label>
+                        <label class="stdsh-compact-check"><input type="checkbox" id="stdsh-compact-prune"> 裁剪长工具结果</label>
+                        <label class="stdsh-compact-check"><input type="checkbox" id="stdsh-compact-image"> 图片转占位</label>
+                        <button type="button" class="stdsh-compact-now" id="stdsh-compact-now">立即压缩</button>
+                    </div>
                 </div>
             </div>
             <div class="stdsh-chat-scroll" id="stdsh-chat-scroll" aria-live="polite"></div>
@@ -2566,6 +2624,11 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         tokenMeterAdviceEl = root.querySelector('#stdsh-token-meter-advice');
         tokenMeterWindowInputEl = root.querySelector('#stdsh-token-meter-window-input');
         tokenMeterToggleEl = root.querySelector('#stdsh-token-meter-toggle');
+        compactAutoEl = root.querySelector('#stdsh-compact-auto');
+        compactRatioEl = root.querySelector('#stdsh-compact-ratio');
+        compactPruneEl = root.querySelector('#stdsh-compact-prune');
+        compactImageEl = root.querySelector('#stdsh-compact-image');
+        compactNowEl = root.querySelector('#stdsh-compact-now');
         modelComposerBtn = root.querySelector('#stdsh-chat-model');
         todoPanelEl = root.querySelector('#stdsh-todo-panel');
         todoListEl = root.querySelector('#stdsh-todo-list');
@@ -2838,6 +2901,32 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
             saveSettings();
             refreshTokenMeter();
         });
+        compactAutoEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.autoCompact = !!compactAutoEl.checked;
+            saveSettings();
+            ctx.compaction?.configure?.({ autoCompact: s.autoCompact });
+        });
+        compactRatioEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.autoCompactRatio = Number(compactRatioEl.value) || 0.9;
+            saveSettings();
+            ctx.compaction?.configure?.({ autoCompactRatio: s.autoCompactRatio });
+        });
+        compactPruneEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.compactPruneToolResults = !!compactPruneEl.checked;
+            saveSettings();
+            ctx.compaction?.configure?.({ pruneToolResults: s.compactPruneToolResults });
+        });
+        compactImageEl?.addEventListener('change', () => {
+            const s = getSettings();
+            s.compactImageOffload = !!compactImageEl.checked;
+            saveSettings();
+            ctx.compaction?.configure?.({ imageOffload: s.compactImageOffload });
+        });
+        compactNowEl?.addEventListener('click', () => { void compactCurrent(); });
+        refreshCompactSettings();
         try { refreshTokenMeter(); } catch { /* 初始刷新失败不阻断 */ }
 
         inputEl.addEventListener('keydown', (e) => {

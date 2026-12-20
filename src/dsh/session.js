@@ -6,6 +6,8 @@
 //   - deriveMessages() 把模型可见事件投影成聊天消息（model-visible means logged）。
 
 import { SESSION_EVENTS } from './events.js';
+import { getPrunedContentMap } from './tool-result-pruner.js';
+import { getOffloadedSeqSet, offloadImagesInContent, blocksToPlainText } from './image-offload.js';
 
 let idCounter = 0;
 export function createSessionId() {
@@ -121,6 +123,7 @@ export class Session {
         if (!oldEvents.length) return null;
         return {
             throughSeq: oldEvents[oldEvents.length - 1].seq,
+            coveredSeq,
             oldEvents,
             recentEvents: eligible.slice(keepStart),
             compressedCount: oldEvents.length,
@@ -139,6 +142,52 @@ export class Session {
     }
 
     /**
+     * 返回当前未闭合的 compaction/start 锁（start 之后无匹配 end）。
+     * 运行时用于互斥（手动/自动压缩不并发）；进程重启后从持久化重建的会话，
+     * 所有未闭合 start 都视为崩溃遗留，应由 recoverStaleCompactionLocks 闭合。
+     * @returns {Array<object>} 未闭合的 start 事件（按日志顺序）
+     */
+    getOpenCompactionLocks() {
+        const stack = [];
+        for (const e of this.events) {
+            if (e.type === SESSION_EVENTS.COMPACTION_START) {
+                stack.push(e);
+            } else if (e.type === SESSION_EVENTS.COMPACTION_END) {
+                const turn = e.data?.turn ?? null;
+                let idx = -1;
+                for (let i = stack.length - 1; i >= 0; i -= 1) {
+                    if ((stack[i].data?.turn ?? null) === turn) { idx = i; break; }
+                }
+                if (idx >= 0) stack.splice(idx, 1);
+                else if (stack.length) stack.pop();
+            }
+        }
+        return stack;
+    }
+
+    /**
+     * 崩溃恢复：把遗留的未闭合 start 全部补一条 compaction/end(ok:false,recovered) 释放锁。
+     * 仅应在从持久化重建会话（loadSession/switchSession）后调用；运行时真锁不要自动闭合。
+     * @returns {number} 闭合的遗留锁数量
+     */
+    recoverStaleCompactionLocks() {
+        const open = this.getOpenCompactionLocks();
+        let recovered = 0;
+        for (const start of open) {
+            this.append(SESSION_EVENTS.COMPACTION_END, {
+                turn: start.data?.turn ?? null,
+                ok: false,
+                error: 'stale-lock-recovered',
+                recovered: true,
+                recoveredAt: Date.now(),
+                source: start.data?.source || null,
+            });
+            recovered += 1;
+        }
+        return recovered;
+    }
+
+    /**
      * 从日志投影模型历史。
      * 支持 system/user/assistant/tool 四种角色；assistant 可带 toolCalls。
      * 存在 compaction/summary 时：摘要作为 system 消息置于最前，seq<=throughSeq 的旧事件跳过（已被摘要覆盖）。
@@ -148,6 +197,9 @@ export class Session {
             .find(e => e.type === SESSION_EVENTS.COMPACTION_SUMMARY);
         const coveredSeq = lastCompact?.data?.throughSeq || 0;
         const messages = [];
+        // 工具结果裁剪映射（callId → 最新裁剪文本）与图片 offload 的消息 seq 集合。
+        const prunedMap = getPrunedContentMap(this);
+        const offloadedSeqs = getOffloadedSeqSet(this);
         if (lastCompact && String(lastCompact.data?.summary || '').trim()) {
             messages.push({
                 role: 'system',
@@ -162,24 +214,43 @@ export class Session {
                 case SESSION_EVENTS.SYSTEM_MESSAGE:
                     if (d.content) messages.push({ role: 'system', content: String(d.content) });
                     break;
-                case SESSION_EVENTS.USER_MESSAGE:
-                    messages.push({ role: 'user', content: String(d.content ?? '') });
+                case SESSION_EVENTS.USER_MESSAGE: {
+                    let userContent = d.content ?? '';
+                    if (offloadedSeqs.has(event.seq) && Array.isArray(userContent)) {
+                        userContent = blocksToPlainText(offloadImagesInContent(userContent).content);
+                    } else if (typeof userContent !== 'string') {
+                        userContent = String(userContent);
+                    }
+                    messages.push({ role: 'user', content: userContent });
                     break;
-                case SESSION_EVENTS.ASSISTANT_MESSAGE:
+                }
+                case SESSION_EVENTS.ASSISTANT_MESSAGE: {
+                    let assistantContent = d.content ?? '';
+                    if (offloadedSeqs.has(event.seq) && Array.isArray(assistantContent)) {
+                        assistantContent = blocksToPlainText(offloadImagesInContent(assistantContent).content);
+                    } else if (typeof assistantContent !== 'string') {
+                        assistantContent = String(assistantContent);
+                    }
                     messages.push({
                         role: 'assistant',
-                        content: String(d.content ?? ''),
+                        content: assistantContent,
                         ...(Array.isArray(d.toolCalls) && d.toolCalls.length ? { tool_calls: d.toolCalls } : {}),
                     });
                     break;
-                case SESSION_EVENTS.TOOL_RESULT:
+                }
+                case SESSION_EVENTS.TOOL_RESULT: {
+                    const pruned = prunedMap.get(d.callId);
+                    const toolContent = pruned
+                        ? pruned.content
+                        : (typeof d.content === 'string' ? d.content : JSON.stringify(d.content ?? ''));
                     messages.push({
                         role: 'tool',
                         name: d.name,
                         tool_call_id: d.callId,
-                        content: typeof d.content === 'string' ? d.content : JSON.stringify(d.content ?? ''),
+                        content: toolContent,
                     });
                     break;
+                }
                 default:
                     break;
             }
