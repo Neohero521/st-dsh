@@ -64,6 +64,10 @@ export const DEFAULT_SETTINGS = {
     // v0.50.0 MCP 客户端（Streamable HTTP；模型只读 list，连接/添加仅 UI 显式操作）
     mcpEnabled: true,
     mcpServers: [],               // [{id,name,url,transport,risk,headers,enabled,toolTimeoutMs}]
+    // v0.51.0 会话结构化查询 + 跨会话 @引用（只读工具 + composer @ 历史会话）
+    sessionQueryEnabled: true,
+    sessionReferenceLimit: 12,    // 跨会话引用默认最近消息条数
+    sessionReferenceMaxChars: 6000,
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */

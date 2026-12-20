@@ -9,7 +9,7 @@ import { createContext, mountDsh } from './src/dsh/index.js';
 import { createStLlmAdapter } from './src/planner.js';
 import { initUI, togglePanel, runSelfTest } from './src/ui.js';
 
-const VERSION = '0.50.0';
+const VERSION = '0.51.0';
 
 function initialize() {
     loadSettings();
@@ -40,6 +40,11 @@ function initialize() {
         mcp: {
             enabled: settings.mcpEnabled !== false,
             servers: Array.isArray(settings.mcpServers) ? settings.mcpServers : [],
+        },
+        sessionQuery: {
+            enabled: settings.sessionQueryEnabled !== false,
+            defaultLimit: settings.sessionReferenceLimit || 30,
+            maxReferenceChars: settings.sessionReferenceMaxChars || 6000,
         },
     });
 

@@ -27,6 +27,7 @@ import { getStHost, readStSnapshot, serializeChatTail, truncateChars } from '../
 import {
     loadMentionSources, filterMentionSources, detectMentionToken,
     insertMentionToken, mentionMarkerFor, buildMentionInjection, resolveMentions,
+    normalizeSessionSources,
 } from './mentions.js';
 import { getHeroPreset, renderHeroChipsHtml } from './hero-presets.js';
 
@@ -860,7 +861,14 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
     async function ensureMentionSources() {
         if (mentionSourcesLoaded) return mentionSources;
         try {
-            mentionSources = loadMentionSources();
+            const base = loadMentionSources();
+            let sessions = [];
+            try {
+                sessions = normalizeSessionSources(ctx.sessionQuery?.listSessions?.({ limit: 20 }) || []);
+            } catch {
+                sessions = [];
+            }
+            mentionSources = [...base, ...sessions];
         } catch {
             mentionSources = [];
         }
@@ -898,7 +906,8 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         let lastKind = '';
         matches.forEach((s, i) => {
             if (s.kind !== lastKind) {
-                const group = h('div', 'stdsh-mention-group', s.kind === 'character' ? '角色卡' : '世界书');
+                const groupLabel = s.kind === 'character' ? '角色卡' : s.kind === 'worldbook' ? '世界书' : '历史会话';
+                const group = h('div', 'stdsh-mention-group', groupLabel);
                 mentionPopupEl.appendChild(group);
                 lastKind = s.kind;
             }
@@ -1836,7 +1845,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                     return;
                 }
             }
-            const { blocks } = await resolveMentions(text, mentionSources);
+            const { blocks } = await resolveMentions(text, mentionSources, null, { sessionQuery: ctx.sessionQuery });
             const item = sendQueue?.enqueue(text, { mentionBlocks: blocks, sessionId: currentSessionId });
             if (item) {
                 inputHistory?.push(text);
@@ -1873,7 +1882,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         // 普通消息：先解析 @ 引用（世界书可能异步加载），再进入 agent turn
         sendLock = true;
         try {
-            const { blocks } = await resolveMentions(text, mentionSources);
+            const { blocks } = await resolveMentions(text, mentionSources, null, { sessionQuery: ctx.sessionQuery });
             inputHistory?.push(text);
             inputEl.value = '';
             clearDraftForSession();

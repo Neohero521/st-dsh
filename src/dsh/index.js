@@ -21,6 +21,7 @@ import { SubagentService } from './subagent.js';
 import { SkillService } from './skills.js';
 import { ToolPluginService } from './tool-plugins.js';
 import { McpServerService } from './mcp-client.js';
+import { SessionQueryService } from './session-query.js';
 import { PersistenceService } from './persistence.js';
 import { TodoService } from './todo.js';
 import { registerEchoTool } from '../tools/echo.js';
@@ -32,6 +33,7 @@ import { registerSubagentTool } from '../tools/subagent.js';
 import { registerSkillTool } from '../tools/skill.js';
 import { registerToolPluginTool } from '../tools/tool-plugin.js';
 import { registerMcpTool } from '../tools/mcp.js';
+import { registerSessionQueryTools } from '../tools/session-query.js';
 
 export { createContext } from './context.js';
 export { Context } from './context.js';
@@ -59,6 +61,8 @@ export { ToolPluginService, toolPluginPlugin, TOOL_PLUGIN_ERROR_CODES, isPluginI
 export { registerToolPluginTool, TOOL_PLUGIN_LIST_NAME } from '../tools/tool-plugin.js';
 export { McpServerService, mcpPlugin, MCP_ERROR_CODES, publicMcpToolName, normalizeMcpServerConfig, extractMcpText, parseJsonRpcResponse, projectMcpServerInfo } from './mcp-client.js';
 export { registerMcpTool, MCP_SERVER_LIST_NAME } from '../tools/mcp.js';
+export { SessionQueryService, sessionQueryPlugin, SESSION_QUERY_ERROR_CODES, normalizeSessionSummary, sessionMessages, searchSessionMessages, buildSessionReferenceText, rankSessionSummaries } from './session-query.js';
+export { registerSessionQueryTools, SESSION_SEARCH_NAME, SESSION_READ_NAME, SESSION_REFERENCE_NAME } from '../tools/session-query.js';
 export { compactSession, recoverStaleCompactionLocks, DEFAULT_KEEP_RECENT, SUMMARY_MAX_TOKENS, DEFAULT_TOOL_RESULT_MAX_CHARS, serializeEventsForSummary, heuristicSummary, buildCompactMessages } from './compact.js';
 export { pruneToolResultText, pruneSessionToolResults, getPrunedContentMap, codePointLength, PRUNE_MARKER, DEFAULT_PRUNE_CONFIG } from './tool-result-pruner.js';
 export { offloadImagesInContent, offloadSessionImages, getOffloadedSeqSet, blocksToPlainText, IMAGE_PLACEHOLDER } from './image-offload.js';
@@ -89,6 +93,8 @@ export { registerBuiltinTools, evaluateExpression, describeDateTime } from '../t
  * @param {boolean} [options.toolPluginTool=true] 是否注册 tool_plugin_list 只读工具
  * @param {object} [options.mcp] McpServerService 配置 { enabled, autoConnect, servers, fetchImpl }
  * @param {boolean} [options.mcpTool=true] 是否注册 mcp_server_list 只读工具
+ * @param {object} [options.sessionQuery] SessionQueryService 配置 { enabled, defaultLimit, maxReferenceChars, searchLimit }
+ * @param {boolean} [options.sessionQueryTool=true] 是否注册 session_search/read/reference 只读工具
  * @param {object} [options.todo] TodoService 配置 { allowParallelInProgress }
  * @param {boolean} [options.todoTool=true] 是否注册 todo_write 工具
  * @param {boolean} [options.builtinTools=true] 是否注册 calculator/datetime 内置工具
@@ -129,6 +135,8 @@ export function mountDsh(ctx, options = {}) {
     root.plugin(ToolPluginService, options.toolPlugins || {});
     // MCP 客户端服务（Streamable HTTP 服务器连接 + 工具桥接；mcp_server_list 只读工具依赖它）
     root.plugin(McpServerService, options.mcp || {});
+    // 会话结构化查询 + 跨会话引用服务（只读；session_search/read/reference 工具依赖它）
+    root.plugin(SessionQueryService, options.sessionQuery || {});
 
     if (options.echo !== false) {
         registerEchoTool(root);
@@ -156,6 +164,9 @@ export function mountDsh(ctx, options = {}) {
     }
     if (options.mcpTool !== false) {
         registerMcpTool(root);
+    }
+    if (options.sessionQueryTool !== false) {
+        registerSessionQueryTools(root);
     }
     return root;
 }

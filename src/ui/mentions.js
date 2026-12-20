@@ -37,9 +37,29 @@ export function normalizeWorldBookSources(names) {
         }));
 }
 
-/** 合并角色卡 + 世界书源。 */
-export function combineMentionSources(characters, worldNames) {
-    return [...normalizeCharacterSources(characters), ...normalizeWorldBookSources(worldNames)];
+/** 归一化历史会话源（P1-5 跨会话 @引用）。 */
+export function normalizeSessionSources(sessions) {
+    if (!Array.isArray(sessions)) return [];
+    return sessions
+        .filter(s => s && s.id)
+        .map(s => ({
+            kind: 'session',
+            id: `sess_${s.id}`,
+            sessionId: String(s.id),
+            name: String(s.title || '未命名会话'),
+            subtitle: '历史会话',
+            preview: String(s.preview || ''),
+            updatedAt: s.updatedAt || null,
+        }));
+}
+
+/** 合并角色卡 + 世界书 + 历史会话源。 */
+export function combineMentionSources(characters, worldNames, sessions) {
+    return [
+        ...normalizeCharacterSources(characters),
+        ...normalizeWorldBookSources(worldNames),
+        ...normalizeSessionSources(sessions),
+    ];
 }
 
 /** 按名称/副标题模糊过滤，角色卡优先，限制数量。 */
@@ -51,7 +71,7 @@ export function filterMentionSources(sources, query = '', limit = 20) {
             String(s.name || '').toLowerCase().includes(q) ||
             String(s.subtitle || '').toLowerCase().includes(q))
         : list;
-    const rank = s => (s.kind === 'character' ? 0 : 1);
+    const rank = s => (s.kind === 'character' ? 0 : s.kind === 'worldbook' ? 1 : 2);
     return matched
         .slice()
         .sort((a, b) => rank(a) - rank(b) || String(a.name).localeCompare(String(b.name), 'zh'))
@@ -77,6 +97,7 @@ export function detectMentionToken(text, caret = null) {
 export function mentionMarkerFor(source) {
     if (!source) return '';
     if (source.kind === 'worldbook') return `@[世界书:${source.name}]`;
+    if (source.kind === 'session') return `@[会话:${source.name}]`;
     return `@[${source.name}]`;
 }
 
@@ -100,10 +121,11 @@ export function parseMentionMarkers(text) {
     while ((m = re.exec(String(text ?? ''))) !== null) {
         const raw = m[1].trim();
         const isWorld = raw.startsWith('世界书:');
+        const isSession = raw.startsWith('会话:');
         out.push({
             raw,
-            kind: isWorld ? 'worldbook' : 'character',
-            name: isWorld ? raw.slice('世界书:'.length).trim() : raw,
+            kind: isWorld ? 'worldbook' : isSession ? 'session' : 'character',
+            name: isWorld ? raw.slice('世界书:'.length).trim() : isSession ? raw.slice('会话:'.length).trim() : raw,
             index: m.index,
             marker: m[0],
         });
@@ -182,13 +204,14 @@ export function loadMentionSources(host) {
  * 未匹配到的标记原样保留（不阻断发送）。
  * @returns {Promise<{text:string, blocks:Array<{kind:string,name:string,content:string}>}>}
  */
-export async function resolveMentions(text, sources = [], host = null) {
+export async function resolveMentions(text, sources = [], host = null, deps = {}) {
     const markers = parseMentionMarkers(text);
     if (!markers.length) return { text: String(text ?? ''), blocks: [] };
     let ctx = host;
     if (!ctx && typeof window !== 'undefined') {
         try { ctx = window.SillyTavern?.getContext?.() || window.getContext?.() || null; } catch { ctx = null; }
     }
+    const sessionQuery = deps?.sessionQuery || null;
     const blocks = [];
     for (const marker of markers) {
         const source = sources.find(s => s.kind === marker.kind && s.name === marker.name);
@@ -203,6 +226,18 @@ export async function resolveMentions(text, sources = [], host = null) {
                     entries = book?.entries ?? null;
                 }
                 blocks.push({ kind: 'worldbook', name: source.name, content: serializeWorldBookSource(source.name, entries) });
+            } else if (source.kind === 'session') {
+                // P1-5 跨会话引用：经 SessionQueryService 生成摘要/消息文本；服务缺失或会话不存在则跳过
+                if (sessionQuery && typeof sessionQuery.referenceSession === 'function') {
+                    const ref = sessionQuery.referenceSession(source.sessionId, {
+                        mode: 'summary',
+                        limit: deps.sessionReferenceLimit || 12,
+                        maxChars: deps.sessionReferenceMaxChars || 6000,
+                    });
+                    if (ref && ref.text) {
+                        blocks.push({ kind: 'session', name: source.name, content: ref.text });
+                    }
+                }
             }
         } catch {
             // 单个引用加载失败不阻断发送，跳过该块

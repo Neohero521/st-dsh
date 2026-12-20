@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    normalizeCharacterSources, normalizeWorldBookSources, combineMentionSources,
+    normalizeCharacterSources, normalizeWorldBookSources, normalizeSessionSources, combineMentionSources,
     filterMentionSources, detectMentionToken, mentionMarkerFor, insertMentionToken,
     parseMentionMarkers, serializeCharacterSource, normalizeWorldEntries,
     serializeWorldBookSource, buildMentionInjection, resolveMentions,
@@ -157,4 +157,57 @@ test('resolveMentions：世界书加载失败不阻断，跳过该块', async ()
     const host = { async loadWorldInfo() { throw new Error('404'); } };
     const { blocks } = await resolveMentions('@[世界书:坏书]', sources, host);
     assert.deepEqual(blocks, []);
+});
+
+test('normalizeSessionSources：历史会话源归一', () => {
+    const out = normalizeSessionSources([
+        { id: 's1', title: '旧会话', preview: 'pv', updatedAt: 123 },
+        null,
+        { title: '无 id' },
+    ]);
+    assert.equal(out.length, 1);
+    assert.equal(out[0].kind, 'session');
+    assert.equal(out[0].sessionId, 's1');
+    assert.equal(out[0].name, '旧会话');
+    assert.equal(out[0].subtitle, '历史会话');
+    assert.deepEqual(normalizeSessionSources(null), []);
+});
+
+test('combineMentionSources：角色/世界书/会话三源顺序', () => {
+    const all = combineMentionSources([{ name: 'A' }], ['W'], [{ id: 's1', title: 'S' }]);
+    assert.deepEqual(all.map((s) => s.kind), ['character', 'worldbook', 'session']);
+});
+
+test('filterMentionSources：会话排在角色/世界书之后', () => {
+    const sources = [
+        { kind: 'session', name: '会话', subtitle: '历史会话' },
+        { kind: 'character', name: '角色', subtitle: '角色卡' },
+        { kind: 'worldbook', name: '世界', subtitle: '世界书' },
+    ];
+    assert.deepEqual(filterMentionSources(sources, '').map((s) => s.kind), ['character', 'worldbook', 'session']);
+});
+
+test('mentionMarkerFor / parseMentionMarkers：会话标记', () => {
+    assert.equal(mentionMarkerFor({ kind: 'session', name: '旧会话' }), '@[会话:旧会话]');
+    const marks = parseMentionMarkers('参考 @[会话:旧会话]');
+    assert.equal(marks[0].kind, 'session');
+    assert.equal(marks[0].name, '旧会话');
+});
+
+test('resolveMentions：会话经 sessionQuery 生成引用块；无服务时跳过', async () => {
+    const sources = [{ kind: 'session', name: '旧会话', sessionId: 's1' }];
+    const sessionQuery = {
+        referenceSession(id, opts) {
+            assert.equal(id, 's1');
+            assert.equal(opts.mode, 'summary');
+            return { ok: true, text: '【历史会话引用：旧会话】\n[user] 记住' };
+        },
+    };
+    const { blocks } = await resolveMentions('@[会话:旧会话]', sources, null, { sessionQuery });
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0].kind, 'session');
+    assert.match(blocks[0].content, /历史会话引用/);
+
+    const none = await resolveMentions('@[会话:旧会话]', sources, null, {});
+    assert.deepEqual(none.blocks, []);
 });
