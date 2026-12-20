@@ -15,6 +15,7 @@ import { extractUsageFromResponse } from '../dsh/token-meter.js';
 import { openToolPluginManager } from './tool-plugins.js';
 import { openMcpServerManager } from './mcp-servers.js';
 import { openWebToolsManager } from './web-tools.js';
+import { openTimelineModal } from './timeline.js';
 import { createCommandRegistry, matchCommands, matchCommandParams, commandArgHint, parseCommand } from './commands.js';
 import { exportSessionText, safeSessionFileName } from '../dsh/session-export.js';
 import { compactSession } from '../dsh/compact.js';
@@ -2620,6 +2621,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                         <button type="button" class="stdsh-btn" id="stdsh-model-plugins" title="管理第三方工具插件（安装 / 热重载 / 启停 / 卸载）">🧩 工具插件</button>
                         <button type="button" class="stdsh-btn" id="stdsh-model-mcp" title="管理 MCP 服务器（Streamable HTTP 连接 / 工具桥接）">🔌 MCP 服务器</button>
                         <button type="button" class="stdsh-btn" id="stdsh-model-web" title="联网工具设置（网页抓取 / 网络搜索，ST 代理优先）">🌐 联网</button>
+                        <button type="button" class="stdsh-btn" id="stdsh-model-timeline" title="轨迹时间线（会话事件折叠 / 过滤 / 回放）">🕒 轨迹</button>
                         <button type="button" class="stdsh-btn primary" id="stdsh-model-done">完成</button>
                     </div>
                 </div>
@@ -2946,6 +2948,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         root.querySelector('#stdsh-model-web')?.addEventListener('click', () => {
             try { openWebToolsManager(ctx, { getSettings, saveSettings }); }
             catch (err) { console.error('[st-dsh] 联网设置打开失败：', err); }
+        });
+        root.querySelector('#stdsh-model-timeline')?.addEventListener('click', () => {
+            try { openTimelineModal(ctx, { getSettings, saveSettings, getCurrentSessionId: () => currentSessionId }); }
+            catch (err) { console.error('[st-dsh] 轨迹时间线打开失败：', err); }
         });
         modelModalEl?.addEventListener('click', (e) => { if (e.target === modelModalEl) closeModelPicker(); });
         root.addEventListener('keydown', (e) => {

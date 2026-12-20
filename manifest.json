@@ -1,7 +1,7 @@
 {
   "display_name": "ST DSH · 酒馆内的 DeepSeek Harness",
   "name": "st-dsh",
-  "version": "0.52.0",
+  "version": "0.53.0",
   "author": "Neohero521",
   "description": "酒馆内的 dsh：高保真移植 DeepSeek Harness 内核（Cordis 风格 Context/Service/Events、Session 追加日志、Tools 防护管线、Agent turn/step 状态机、systemPrompt 段装配、llm 适配器接缝），纯扩展安装，零服务端改动。",
   "loading_order": 101,
