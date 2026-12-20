@@ -71,6 +71,16 @@ export const TOOL_PLUGIN_EVENTS = {
     PLUGIN_ERROR: 'tool-plugin/error',
 };
 
+// MCP 客户端域（P1-4 Streamable HTTP 服务器连接与工具同步）。
+export const MCP_EVENTS = {
+    SERVER_ADDED: 'mcp/server-added',
+    SERVER_CONNECTED: 'mcp/server-connected',
+    SERVER_DISCONNECTED: 'mcp/server-disconnected',
+    SERVER_REMOVED: 'mcp/server-removed',
+    SERVER_ERROR: 'mcp/server-error',
+    TOOLS_SYNCED: 'mcp/tools-synced',
+};
+
 export const TOOL_EVENTS = {
     TOOLS_CHANGE: 'tools/change',
     TOOLS_PRE_EXECUTE: 'tools/pre-execute', // waterfall：allow / deny / ask
@@ -104,4 +114,5 @@ export const ALL_EVENTS = {
     ...SUBAGENT_EVENTS,
     ...SKILL_EVENTS,
     ...TOOL_PLUGIN_EVENTS,
+    ...MCP_EVENTS,
 };

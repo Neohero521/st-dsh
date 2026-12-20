@@ -13,6 +13,7 @@ import { extractIntentCard, intentCardSummary } from '../dsh/intent-card.js';
 import { PERMISSION_MODE_META, normalizePermissionMode } from '../dsh/permission-policy.js';
 import { extractUsageFromResponse } from '../dsh/token-meter.js';
 import { openToolPluginManager } from './tool-plugins.js';
+import { openMcpServerManager } from './mcp-servers.js';
 import { createCommandRegistry, matchCommands, matchCommandParams, commandArgHint, parseCommand } from './commands.js';
 import { exportSessionText, safeSessionFileName } from '../dsh/session-export.js';
 import { compactSession } from '../dsh/compact.js';
@@ -2607,6 +2608,7 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
                     </div>
                     <div class="stdsh-model-actions">
                         <button type="button" class="stdsh-btn" id="stdsh-model-plugins" title="管理第三方工具插件（安装 / 热重载 / 启停 / 卸载）">🧩 工具插件</button>
+                        <button type="button" class="stdsh-btn" id="stdsh-model-mcp" title="管理 MCP 服务器（Streamable HTTP 连接 / 工具桥接）">🔌 MCP 服务器</button>
                         <button type="button" class="stdsh-btn primary" id="stdsh-model-done">完成</button>
                     </div>
                 </div>
@@ -2925,6 +2927,10 @@ export function createChatView(ctx, { onBusyChange, onStatsChange } = {}) {
         root.querySelector('#stdsh-model-plugins')?.addEventListener('click', () => {
             try { openToolPluginManager(ctx, { getSettings, saveSettings }); }
             catch (err) { console.error('[st-dsh] 工具插件管理打开失败：', err); }
+        });
+        root.querySelector('#stdsh-model-mcp')?.addEventListener('click', () => {
+            try { openMcpServerManager(ctx, { getSettings, saveSettings }); }
+            catch (err) { console.error('[st-dsh] MCP 管理打开失败：', err); }
         });
         modelModalEl?.addEventListener('click', (e) => { if (e.target === modelModalEl) closeModelPicker(); });
         root.addEventListener('keydown', (e) => {

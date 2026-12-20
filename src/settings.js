@@ -61,6 +61,9 @@ export const DEFAULT_SETTINGS = {
     // v0.49.0 第三方工具插件热重载（浏览器 ESM；模型只读 list，安装/重载/卸载仅 UI 显式授权）
     toolPluginsEnabled: true,
     toolPlugins: [],              // [{id,name,version,source,sourceType,enabled,installedAt}]
+    // v0.50.0 MCP 客户端（Streamable HTTP；模型只读 list，连接/添加仅 UI 显式操作）
+    mcpEnabled: true,
+    mcpServers: [],               // [{id,name,url,transport,risk,headers,enabled,toolTimeoutMs}]
 };
 
 /** 读取并合并默认设置；返回宿主上的设置对象引用。 */
